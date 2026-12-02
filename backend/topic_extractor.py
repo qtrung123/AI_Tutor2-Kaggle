@@ -7,11 +7,34 @@ from typing import Callable
 
 # 6: invalidates restored pre-refresh rows (e.g. stale topic_document_overview) so startup re-extracts them once.
 # 7: PDFs whose plain extraction lost heading lines are re-loaded with layout extraction (backend.ingest.load_pdf_pages).
-TOPIC_SCHEMA_VERSION = 7
+# 8: numbered code/table/math lines, bullet items and list/table blocks are no longer headings; single-word and
+#    lowercase-connector headings are detected; incoherent or late numbering no longer hides unnumbered headings;
+#    the first topic also covers any text before its heading.
+TOPIC_SCHEMA_VERSION = 8
 _HIERARCHY_CACHE: dict[tuple[str, int], tuple[list[dict], list["HeadingCandidate"]]] = {}
 _HIGH_CONFIDENCE = 0.85
 # A heading must govern at least this many characters to count as a meaningful section.
 MIN_MEANINGFUL_SPAN = 120
+# Numbered headings are the major level only if the first one starts within this fraction of the document;
+# numbering that only begins near the end is a nested list (e.g. steps of a closing section).
+MIN_STRUCTURED_COVERAGE = 0.5
+# Consecutive lines that all look like headings (or carry consecutive line numbers) form a list, table or code
+# listing rather than section structure.
+MIN_LIST_RUN = 3
+# Lowercase connector words that do not count against title case ("How to Solve an Algorithms Problem").
+_MINOR_WORDS = frozenset(
+    "a an and as at but by for from in into nor of on or per the to via vs with".split()
+)
+# Line-leading bullet glyphs: a bullet item is list content, never a section heading.
+_BULLET_PREFIX = re.compile(r"^\s*[•●▪◦∗■□➢►▸‣⁃·–—]")
+# Code or math inside a numbered line's title: assignment/comparison, comments, brackets, math relations, and a
+# call with short arguments glued to its name ("f(n)", "get_at(i)", "O(1)"). A glued acronym or long phrase
+# ("Time(SRT)", "Allocator(kernel memory allocator)") is PDF spacing loss, and "fork()" names a function.
+_CODE_OR_MATH = re.compile(r"[=#;{}\[\]≈≤≥≠∈∉∑∏∫√→←⇒\\]|\w\((?![A-Z]{2,}\))[^()]{1,12}\)|//|::")
+# A section needs body text beyond its heading line (the same margin evidence uses for heading_with_body).
+MIN_SECTION_BODY = 16
+_LEADING_INTEGER = re.compile(r"^\s*(\d+)[.)]?\s+\S")
+_LIST_ITEM_START = re.compile(r"^\s*(?:[•●▪◦∗■□➢►▸‣⁃·–—*-]|\d+[.)])\s*\S")
 
 @dataclass(frozen=True)
 class HeadingCandidate:
@@ -66,6 +89,14 @@ def _structure(line: str) -> tuple[str, tuple[int, ...], int]:
         return "dotted", path, len(path)
     return "unnumbered", (), 1
 
+def _is_numbered_title(text: str) -> bool:
+    """A numbered heading's title starts with a letter and holds no code or math: this rejects code-listing
+    line numbers ("10 (a, b) = pairs[k]"), numeric table rows ("1000 1 ≈ 10") and numbered equations."""
+    numbered = re.match(r"^\s*\d+(?:\.\d+)*[.)]?\s+(.*)$", text)
+    title = numbered.group(1).strip() if numbered else ""
+    return bool(title) and title[0].isalpha() and not _CODE_OR_MATH.search(title)
+
+
 def _looks_like_heading(line: str) -> bool:
     text = _display_heading(line)
     words = text.split()
@@ -73,15 +104,62 @@ def _looks_like_heading(line: str) -> bool:
         return False
     if re.fullmatch(r"(?:page\s*)?\d+(?:\s*(?:of|/)\s*\d+)?", text, re.IGNORECASE):
         return False
-    if _structure(text)[0] != "unnumbered":
-        return True
+    if _BULLET_PREFIX.match(text):
+        return False
+    family = _structure(text)[0]
+    if family != "unnumbered":
+        return family != "dotted" or _is_numbered_title(text)
     if any(len(word) > 32 for word in words):
         return False
     letters = [character for character in text if character.isalpha()]
     if len(words) >= 2 and letters and text.upper() == text and len(letters) >= 4:
         return True
-    title_words = sum(word[:1].isupper() for word in words if word[:1].isalpha())
-    return 2 <= len(words) <= 10 and title_words >= max(2, len(words) - 1) and not text.endswith((".", ";", ","))
+    # Lowercase connectors ("to", "an", "of") do not count against title case.
+    significant = [word for word in words if word.casefold() not in _MINOR_WORDS]
+    title_words = sum(word[:1].isupper() for word in significant if word[:1].isalpha())
+    return 2 <= len(words) <= 10 and title_words >= max(2, len(significant) - 1) and not text.endswith((".", ";", ","))
+
+
+def _is_single_word_heading(line: str, previous: str, following: str) -> bool:
+    """A lone capitalized word is a heading only with structural evidence around it: the next line opens a
+    list item, or it stands between a finished sentence (or the page start) and a new capitalized sentence."""
+    text = _display_heading(line)
+    if not re.fullmatch(r"[^\W\d_]{4,}", text) or not text[0].isupper() or not following:
+        return False
+    if _LIST_ITEM_START.match(following):
+        return True
+    return ((not previous or previous.rstrip().endswith((".", "!", "?", ":")))
+            and following[:1].isupper() and len(following.split()) >= 4)
+
+
+def _consecutive_runs(kinds: list[str | None]) -> set[int]:
+    """Indexes inside runs of at least MIN_LIST_RUN consecutive lines of the same non-None kind. A list or
+    table column repeats one kind of line; a heading followed by a numbered item is not a list."""
+    members, start = set(), 0
+    for index in range(1, len(kinds) + 1):
+        if index < len(kinds) and kinds[index] is not None and kinds[index] == kinds[start]:
+            continue
+        if kinds[start] is not None and index - start >= MIN_LIST_RUN:
+            members.update(range(start, index))
+        start = index
+    return members
+
+
+def _numbered_listing_lines(lines: list[str]) -> set[int]:
+    """Lines inside a run of consecutive lines whose leading integers count up by one (1, 2, 3, ...): a code
+    listing or a numbered table, not section structure. Dotted section numbers (1.1) never match."""
+    numbers = [int(match.group(1)) if (match := _LEADING_INTEGER.match(line)) else None for line in lines]
+    steps = [index > 0 and numbers[index] is not None and numbers[index - 1] is not None
+             and numbers[index] == numbers[index - 1] + 1 for index in range(len(numbers))]
+    members, start = set(), None
+    for index in range(len(numbers) + 1):
+        if index < len(numbers) and steps[index]:
+            start = index - 1 if start is None else start
+            continue
+        if start is not None and index - start >= MIN_LIST_RUN:
+            members.update(range(start, index))
+        start = None
+    return members
 
 def _stable_id(kind: str, parent: str, candidate: HeadingCandidate, occurrence: int) -> str:
     identity = "|".join((parent, candidate.family, ".".join(map(str, candidate.number_path)), candidate.normalized, str(occurrence)))
@@ -100,17 +178,33 @@ class TopicExtractor:
         candidates, page_occurrences = [], {}
         document_base = 0
         for page_index, document in enumerate(documents):
-            content, offset = document.page_content or "", 0
+            content, offset, lines = document.page_content or "", 0, []
             for raw_line in content.splitlines(keepends=True):
                 raw_name = raw_line.strip()
-                name, normalized = _display_heading(raw_name), normalize_heading(raw_name)
-                if normalized and _looks_like_heading(raw_name):
-                    family, number_path, level = _structure(name)
-                    local_start = offset + max(raw_line.find(raw_name), 0)
-                    candidate = HeadingCandidate(name, normalized, page_index, local_start, level, family, number_path, document_base + local_start)
-                    candidates.append(candidate)
-                    page_occurrences.setdefault(normalized, set()).add(page_index)
+                lines.append((raw_name, offset + max(raw_line.find(raw_name), 0)))
                 offset += len(raw_line)
+            names = [raw_name for raw_name, _start in lines]
+            listing = _numbered_listing_lines(names)
+            flags = [
+                index not in listing and bool(normalize_heading(raw_name)) and (
+                    _looks_like_heading(raw_name) or _is_single_word_heading(
+                        raw_name, names[index - 1] if index else "", names[index + 1] if index + 1 < len(names) else "")
+                )
+                for index, raw_name in enumerate(names)
+            ]
+            structures = [_structure(_display_heading(raw_name)) for raw_name in names]
+            # Three or more heading-like lines of one kind in a row are a list or table column, not
+            # sections; explicit Part/Chapter/Unit/Module/Section labels are kept.
+            blocks = _consecutive_runs([structure[0] if flag else None for structure, flag in zip(structures, flags)])
+            for index, ((raw_name, local_start), is_heading) in enumerate(zip(lines, flags)):
+                name = _display_heading(raw_name)
+                family, number_path, level = structures[index]
+                if not is_heading or (index in blocks and family in ("dotted", "unnumbered")):
+                    continue
+                normalized = normalize_heading(raw_name)
+                candidate = HeadingCandidate(name, normalized, page_index, local_start, level, family, number_path, document_base + local_start)
+                candidates.append(candidate)
+                page_occurrences.setdefault(normalized, set()).add(page_index)
             document_base += len(content) + 1
         repeated_headers = {
             normalized for normalized, pages in page_occurrences.items()
@@ -131,18 +225,26 @@ class TopicExtractor:
     @staticmethod
     def _select_major_candidates(headings: list[HeadingCandidate], document_length: int) -> tuple[list[HeadingCandidate], float]:
         structured = [heading for heading in headings if heading.family != "unnumbered"]
+        unnumbered = len(structured) < len(headings)
         if structured:
             labeled = [heading for heading in structured if heading.family != "dotted"]
             if labeled:
                 top_rank = min(_LABEL_RANK[heading.family] for heading in labeled)
                 selected = [heading for heading in labeled if _LABEL_RANK[heading.family] == top_rank]
                 coherent = len(selected) >= 2 and len({heading.family for heading in selected}) == 1
-                return selected, 0.97 if coherent else 0.78
-            minimum_depth = min(len(heading.number_path) for heading in structured)
-            selected = [heading for heading in structured if len(heading.number_path) == minimum_depth]
-            roots = [heading.number_path[0] for heading in selected if heading.number_path]
-            coherent = len(selected) >= 2 and roots == sorted(roots) and len(roots) == len(set(roots))
-            return selected, 0.96 if coherent else 0.76
+                confidence = 0.97 if coherent else 0.78
+            else:
+                minimum_depth = min(len(heading.number_path) for heading in structured)
+                selected = [heading for heading in structured if len(heading.number_path) == minimum_depth]
+                roots = [heading.number_path[0] for heading in selected if heading.number_path]
+                coherent = len(selected) >= 2 and roots == sorted(roots) and len(roots) == len(set(roots))
+                confidence = 0.96 if coherent else 0.76
+            first_offset = min(heading.document_offset for heading in selected)
+            covers = document_length - first_offset >= MIN_STRUCTURED_COVERAGE * document_length
+            # Numbering is the major level only when it is coherent and spans the document. Otherwise (or
+            # with no unnumbered headings to fall back to) it does not hide the unnumbered headings.
+            if (coherent and covers) or not unnumbered:
+                return selected, confidence
         if not headings:
             return [], 0.0
         ordered = sorted(headings, key=lambda item: item.document_offset)
@@ -188,6 +290,10 @@ class TopicExtractor:
                 subordinate = [h for h in headings if heading.document_offset < h.document_offset < end_offset and h.document_offset not in selected_offsets]
             else:
                 subordinate = [h for h, role, parent in llm_assignments if role == "subtopic" and parent is heading]
+            # A last heading with no body before the next topic (e.g. a trailing table row) introduces
+            # nothing; as a subtopic it would claim the topic's text yet hold no evidence of its own.
+            if subordinate and end_offset - subordinate[-1].document_offset < len(subordinate[-1].name) + MIN_SECTION_BODY:
+                subordinate = subordinate[:-1]
             occurrence = topic_occurrences.get(heading.normalized, 0) + 1
             topic_occurrences[heading.normalized] = occurrence
             topic_id = _stable_id("topic", "document", heading, occurrence)
@@ -199,6 +305,11 @@ class TopicExtractor:
                 sub_occurrences[subheading.normalized] = sub_occurrence
                 subtopics.append({"subtopic_id": _stable_id("subtopic", topic_id, subheading, sub_occurrence), "name": subheading.name, "start_page": subheading.page_index + 1, "end_page": (sub_end.page_index + 1) if sub_end else max(1, len(documents)), "boundary": {"start": _location(subheading), "end": _location(sub_end) if sub_end else end_location, "interval": "half-open"}, "structure_confidence": round(max(0.5, confidence - 0.08), 2)})
             topics.append({"topic_id": topic_id, "name": heading.name, "subtopics": subtopics, "start_page": heading.page_index + 1, "end_page": end_location["page"], "boundary": {"start": _location(heading), "end": end_location, "interval": "half-open"}, "structure_confidence": confidence})
+        if topics and selected[0].document_offset > 0:
+            # Text before the first topic heading (title block, introduction) belongs to the first topic, so
+            # boundary-clipped evidence never drops it. The topic_id is unchanged: it derives from the heading.
+            topics[0]["boundary"]["start"] = {"page": 1, "page_index": 0, "char_offset": 0, "document_offset": 0}
+            topics[0]["start_page"] = 1
         result = (topics, headings)
         if cache_key:
             if len(_HIERARCHY_CACHE) >= 128:

@@ -4,7 +4,7 @@ import re
 
 from backend.llm_backend import ChatOllama
 
-from backend.document_retrieval import get_topic_chunks
+from backend.document_retrieval import get_schema_topic_evidence, get_topic_chunks
 from backend.flashcard_store import get_compatible_flashcards, save_flashcards
 from backend.indexed_document_store import get_indexed_document
 from backend.llm_json import parse_json_object
@@ -301,7 +301,16 @@ def generate_flashcards(owner_id: str, document_id: str, topic_ids: list[str] | 
             return {"status": "not_generated", "document_id": document_id, "model_id": public_model,
                     "language": requested_language, "cards": [], "cache_hit": False, "llm_calls": 0}
 
-    groups = [(topic, get_topic_chunks(document_id, str(topic["topic_id"]), owner_id)) for topic in selected]
+    # Same evidence contract as Summary/Quiz: a schema topic is kept at ingest when its boundary
+    # overlaps indexed text, but map_chunks gives each chunk only one primary topic_id, so a short
+    # topic can own no chunk of its own. Boundary-clipped evidence finds it; legacy topics without a
+    # boundary still use their primary topic_id chunks.
+    groups = [(
+        topic,
+        get_schema_topic_evidence(document_id, topic, owner_id)
+        if isinstance(topic.get("boundary"), dict)
+        else get_topic_chunks(document_id, str(topic["topic_id"]), owner_id),
+    ) for topic in selected]
     if any(not chunks for _, chunks in groups):
         raise ValueError("One or more selected topics have no indexed evidence.")
 

@@ -126,7 +126,7 @@ class TopicSchemaRefreshTests(unittest.TestCase):
         return path
 
     def test_startup_refreshes_a_restored_stale_user_upload_without_re_embedding(self):
-        self.assertEqual(TOPIC_SCHEMA_VERSION, 7)
+        self.assertEqual(TOPIC_SCHEMA_VERSION, 8)
         self.index_legacy_text()
         self.index_pdf()
         self.make_stale(PDF_NAME)  # restored row: schema 5, topic_document_overview, same file hash
