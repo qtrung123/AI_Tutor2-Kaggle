@@ -19,7 +19,9 @@ from config import DEFAULT_GENERATION_MODEL, GENERATION_KEEP_ALIVE
 # v5: contiguous, de-duplicated topic evidence; topics without subsections get a complete overview note;
 # grounding rules for tables, code and formulas; a synthesis that links topics sharing an example. v4
 # summaries are deliberately not listed below, so every document's summary is regenerated once.
-SUMMARY_VERSION = "full_document_summary_v5_complete_grounded_linked_notes"
+# v6: a topic without extracted subtopics but with enough evidence gets evidence-derived subsections,
+# also in multi-topic documents; v5 summaries are not listed below, so they are regenerated once.
+SUMMARY_VERSION = "full_document_summary_v6_per_topic_derived_sections"
 # Earlier formats a saved summary is still served in. v4 changed the notes only for documents with no
 # detected structure (one topic without subtopics); topic batching changed how notes are requested,
 # not their shape. So a structured document's v3 summary stays valid instead of forcing every user to
@@ -27,6 +29,12 @@ SUMMARY_VERSION = "full_document_summary_v5_complete_grounded_linked_notes"
 PREVIOUS_STRUCTURED_SUMMARY_VERSIONS = ("full_document_summary_v3_structured_study_notes_low_value_filter",)
 MAX_CHARS_PER_CHUNK = 1200
 MAX_DERIVED_SECTIONS = 6
+# A topic without extracted subtopics gets evidence-derived subsections only from this much evidence on;
+# shorter topics (a title block, a closing licence page, a short definition) keep one overview note.
+MIN_DERIVED_SECTION_EVIDENCE_CHARS = 600
+# A derived subsection whose meaningful words are at least this share of the overview's or an earlier
+# subsection's words repeats it and is dropped.
+DERIVED_SECTION_REDUNDANCY_RATIO = 0.8
 DERIVE_SECTIONS_MARKER = "DERIVE_FROM_EVIDENCE"
 # Topic notes are generated a few topics per call: asked for ten topics in one JSON reply, Qwen 2.5 7B
 # may close the list after the first object ("returned 1 topic summaries for 10 requested"). Each
@@ -138,18 +146,29 @@ def _derives_sections(topics: list[dict]) -> bool:
     return len(topics) == 1 and not topics[0].get("subtopics")
 
 
+def _derive_flags(topic_evidence: list[tuple[dict, list[dict]]]) -> list[bool]:
+    """Per topic, whether its subsections are derived from its evidence: a topic without extracted
+    subtopics whose evidence is long enough to hold several ideas (or the only topic of an unstructured
+    document). Short topics and topics with subtopics keep the required-subtopic contract."""
+    unstructured = _derives_sections([topic for topic, _chunks in topic_evidence])
+    return [not topic.get("subtopics") and (
+        unstructured or len(_evidence_text(chunks).strip()) >= MIN_DERIVED_SECTION_EVIDENCE_CHARS
+    ) for topic, chunks in topic_evidence]
+
+
 def accepted_summary_versions(topics: list[dict]) -> tuple[str, ...]:
     """The summary formats that count as this document's current summary (newest format first)."""
     return (SUMMARY_VERSION,) if _derives_sections(topics) else (SUMMARY_VERSION, *PREVIOUS_STRUCTURED_SUMMARY_VERSIONS)
 
 
-def _topic_prompt(document_id: str, topic_evidence: list[tuple[dict, list[dict]]], derive: bool | None = None) -> str:
-    # `derive` is decided for the whole document: a one-topic batch of a structured document is not
-    # an unstructured document.
-    if derive is None:
-        derive = _derives_sections([topic for topic, _chunks in topic_evidence])
+def _topic_prompt(document_id: str, topic_evidence: list[tuple[dict, list[dict]]],
+                  derive: bool | list[bool] | None = None) -> str:
+    # `derive` is per topic (see _derive_flags); one bool applies to every block. A one-topic batch of a
+    # structured document is decided by that topic's own evidence, not by the batch size.
+    flags = (_derive_flags(topic_evidence) if derive is None
+             else [derive] * len(topic_evidence) if isinstance(derive, bool) else list(derive))
     sections = []
-    for topic, chunks in topic_evidence:
+    for (topic, chunks), derive in zip(topic_evidence, flags):
         evidence = []
         for chunk in chunks:
             metadata = chunk.get("metadata") or {}
@@ -178,10 +197,9 @@ def _topic_prompt(document_id: str, topic_evidence: list[tuple[dict, list[dict]]
     joined_sections = "\n\n".join(sections)
     derive_instructions = "\n" + render_prompt(
         "summary/derive_sections_instructions.txt", marker=DERIVE_SECTIONS_MARKER, max_sections=MAX_DERIVED_SECTIONS,
-    ) + "\n" if derive else ""
-    subsection_identity = load_prompt(
-        "summary/subsection_identity_derived.txt" if derive else "summary/subsection_identity_required.txt"
-    )
+    ) + "\n" if any(flags) else ""
+    identity = "derived" if all(flags) else "required" if not any(flags) else "mixed"
+    subsection_identity = load_prompt(f"summary/subsection_identity_{identity}.txt")
     return render_prompt(
         "summary/topic_notes.txt",
         derive_instructions=derive_instructions,
@@ -271,7 +289,7 @@ def _bind_optional_subtopics(raw_items, expected_subtopics: list[dict]) -> tuple
 
 
 def _bind_derived_sections(raw_items, evidence_text: str) -> list[tuple[dict, dict]]:
-    """Accept model-derived headings for an unstructured document only when they are grounded and distinct."""
+    """Accept model-derived headings for a topic without extracted subtopics only when they are grounded and distinct."""
     evidence_lower = evidence_text.lower()
     bound, seen = [], set()
     for item in raw_items if isinstance(raw_items, list) else []:
@@ -347,10 +365,19 @@ def _validated_topic_summary(index: int, item: dict, topics: list[dict], evidenc
     else:
         bound_subsections, _ = _bind_optional_subtopics(raw_subsections, list(topic.get("subtopics") or []))
     normalized_subsections = []
+    seen_tokens = [_tokens(overview) - _TRIVIAL_SUBTOPIC_WORDS]
     for subtopic, subsection in bound_subsections:
         content = _normalized_subsection_content(subsection)
         if _is_low_value_subsection(subtopic, content):
             continue
+        if derive:
+            # A derived subsection must add material: drop one that repeats the overview or an earlier one.
+            content_tokens = _tokens(_content_text(content)) - _TRIVIAL_SUBTOPIC_WORDS
+            if len(content_tokens) >= 3 and any(
+                    len(content_tokens & seen) >= DERIVED_SECTION_REDUNDANCY_RATIO * len(content_tokens)
+                    for seen in seen_tokens):
+                continue
+            seen_tokens.append(content_tokens)
         # Derived sections get backend-owned IDs numbered after filtering, so they stay contiguous.
         subtopic_id = str(subtopic.get("subtopic_id") or f"{topic['topic_id']}_section_{len(normalized_subsections) + 1}")
         normalized_subsections.append({
@@ -383,8 +410,8 @@ def _validated_topic_summary(index: int, item: dict, topics: list[dict], evidenc
 def _validated_topic_summaries(raw_topics, topics: list[dict], evidence: list[tuple[dict, list[dict]]]) -> list[dict]:
     bound, _ = _bind_topic_responses(raw_topics, topics)
     evidence_tokens = [_tokens(_evidence_text(chunks)) for _topic, chunks in evidence]
-    derive = _derives_sections(topics)
-    return [_validated_topic_summary(index, item, topics, evidence, evidence_tokens, derive)
+    flags = _derive_flags(evidence)
+    return [_validated_topic_summary(index, item, topics, evidence, evidence_tokens, flags[index])
             for index, item in enumerate(bound)]
 
 
@@ -425,21 +452,24 @@ def _fit_topic_evidence(document_id: str, topic: dict, chunks: list[dict], deriv
     return chunks[:1]
 
 
-def _topic_batches(document_id: str, evidence: list[tuple[dict, list[dict]]], derive: bool) -> tuple[list[list[int]], list[tuple[dict, list[dict]]], int]:
+def _topic_batches(document_id: str, evidence: list[tuple[dict, list[dict]]],
+                   derive: bool | list[bool]) -> tuple[list[list[int]], list[tuple[dict, list[dict]]], int]:
     """Group topic indexes (source order) into calls of at most SUMMARY_TOPICS_PER_CALL topics whose
     prompt fits the context left after the reserved output. Returns (batches, prompt evidence,
-    number of topics whose evidence had to be sampled to fit)."""
+    number of topics whose evidence had to be sampled to fit). `derive` is per topic, or one bool for all."""
+    flags = [derive] * len(evidence) if isinstance(derive, bool) else list(derive)
     budget = SUMMARY_NUM_CTX - SUMMARY_TOPICS_PER_CALL * SUMMARY_OUTPUT_TOKENS_PER_TOPIC
     prompt_evidence, trimmed = [], 0
-    for topic, chunks in evidence:
-        fitted = _fit_topic_evidence(document_id, topic, chunks, derive, budget)
+    for (topic, chunks), flag in zip(evidence, flags):
+        fitted = _fit_topic_evidence(document_id, topic, chunks, flag, budget)
         trimmed += len(fitted) != len(chunks)
         prompt_evidence.append((topic, fitted))
     batches: list[list[int]] = []
     for index in range(len(prompt_evidence)):
         current = batches[-1] if batches else None
         if current and len(current) < SUMMARY_TOPICS_PER_CALL and _token_estimate(
-                _topic_prompt(document_id, [prompt_evidence[i] for i in [*current, index]], derive)) <= budget:
+                _topic_prompt(document_id, [prompt_evidence[i] for i in [*current, index]],
+                              [flags[i] for i in [*current, index]])) <= budget:
             current.append(index)
         else:
             batches.append([index])
@@ -456,9 +486,9 @@ def _generate_topic_summaries(llm, document_id: str, topics: list[dict], evidenc
     """Topic notes for every topic, in source order, a batch at a time. A batch's reply keeps every
     valid topic; only the topics it missed (omitted, duplicated, malformed JSON, failed validation)
     are asked for once more. Nothing is returned unless every topic has validated notes."""
-    derive = _derives_sections(topics)
+    flags = _derive_flags(evidence)   # decided from the full evidence, before any prompt sampling
     evidence_tokens = [_tokens(_evidence_text(chunks)) for _topic, chunks in evidence]
-    batches, prompt_evidence, trimmed = _topic_batches(document_id, evidence, derive)
+    batches, prompt_evidence, trimmed = _topic_batches(document_id, evidence, flags)
     validated: dict[int, dict] = {}
     usage: dict = {}
     calls = retries = 0
@@ -474,7 +504,8 @@ def _generate_topic_summaries(llm, document_id: str, topics: list[dict], evidenc
             started = time.perf_counter()
             response, items, failure = None, {}, ""
             try:
-                response = llm.invoke(_topic_prompt(document_id, [prompt_evidence[index] for index in pending], derive))
+                response = llm.invoke(_topic_prompt(document_id, [prompt_evidence[index] for index in pending],
+                                                    [flags[index] for index in pending]))
                 _add_usage(usage, response)
                 items = _usable_topic_items(parse_json_object(response.content, "Summary").get("topics"), requested_ids)
             except Exception as error:   # malformed/truncated JSON or a raised model/runtime failure
@@ -484,7 +515,8 @@ def _generate_topic_summaries(llm, document_id: str, topics: list[dict], evidenc
                 if item is None:
                     continue
                 try:
-                    validated[index] = _validated_topic_summary(index, item, topics, evidence, evidence_tokens, derive)
+                    validated[index] = _validated_topic_summary(index, item, topics, evidence, evidence_tokens,
+                                                                flags[index])
                 except ValueError as error:
                     errors.append(str(error))
             missing = [index for index in pending if index not in validated]
