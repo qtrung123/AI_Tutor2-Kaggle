@@ -168,7 +168,7 @@ class SummaryFeatureTests(unittest.TestCase):
             FakeResponse('{"topics":[{"topic_id":"usable","overview":"Usable grounded evidence is summarized.","subsections":[]}]}', 20, 10),
             FakeResponse('{"overview":"Grounded document overview.","key_takeaways":["One","Two","Three","Four"]}', 10, 5),
         ]
-        with patch.object(summary_service, "get_schema_topic_evidence", side_effect=lambda _d, t, _o: (
+        with patch.object(summary_service, "_summary_topic_evidence", side_effect=lambda _d, t, _o: (
             [{"content": "Usable grounded evidence", "metadata": {"chunk_id": "c1"}}]
             if t["topic_id"] == "usable" else []
         )), patch.object(summary_service, "ChatOllama", FakeLlm), \
@@ -344,7 +344,7 @@ class SummaryFeatureTests(unittest.TestCase):
             FakeResponse('{"overview":"Grounded document overview.","key_takeaways":["One","Two","Three","Four"]}', 100, 50),
         ]
         FakeLlm.prompts = []
-        with patch.object(summary_service, "get_schema_topic_evidence", side_effect=lambda _d, t, _o: evidence_by_topic[t["topic_id"]]), \
+        with patch.object(summary_service, "_summary_topic_evidence", side_effect=lambda _d, t, _o: evidence_by_topic[t["topic_id"]]), \
              patch.object(summary_service, "ChatOllama", FakeLlm), \
              patch.object(summary_service, "resolve_generation_model", return_value="runtime-model"):
             result = summary_service.generate_document_summary(self.alice, "lecture.pdf", regenerate=True)

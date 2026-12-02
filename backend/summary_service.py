@@ -11,11 +11,15 @@ from backend.indexed_document_store import get_indexed_document
 from backend.llm_json import parse_json_object
 from backend.model_registry import resolve_generation_model
 from backend.prompt_loader import load_prompt, render_prompt
-from backend.document_retrieval import get_schema_topic_evidence, get_topic_chunks
+from backend.assessment_planner import _clip_to_boundary
+from backend.document_retrieval import get_document_chunks, get_topic_chunks
 from backend.summary_store import get_compatible_summary, save_summary
 from config import DEFAULT_GENERATION_MODEL, GENERATION_KEEP_ALIVE
 
-SUMMARY_VERSION = "full_document_summary_v4_derived_sections_for_unstructured_documents"
+# v5: contiguous, de-duplicated topic evidence; topics without subsections get a complete overview note;
+# grounding rules for tables, code and formulas; a synthesis that links topics sharing an example. v4
+# summaries are deliberately not listed below, so every document's summary is regenerated once.
+SUMMARY_VERSION = "full_document_summary_v5_complete_grounded_linked_notes"
 # Earlier formats a saved summary is still served in. v4 changed the notes only for documents with no
 # detected structure (one topic without subtopics); topic batching changed how notes are requested,
 # not their shape. So a structured document's v3 summary stays valid instead of forcing every user to
@@ -54,6 +58,68 @@ _TRIVIAL_SUBTOPIC_WORDS = {
     "concept", "concepts", "covered", "covers", "described", "describes", "details", "discussed",
     "discusses", "explained", "explains", "important", "information", "overview", "section",
 }
+
+
+def _subtopic_pieces(fragment: dict, subtopics: list[dict]) -> list[tuple[int, int, str]]:
+    """Split one page-local fragment, in source order, at its subtopic boundaries: (start, end, subtopic_id),
+    with "" for topic-level text between or around subtopics."""
+    start = int(fragment["metadata"]["start_index"])
+    end = start + len(fragment["content"])
+    spans = []
+    for subtopic in subtopics:
+        clipped, _overlap = _clip_to_boundary(fragment, subtopic["boundary"])
+        if clipped:
+            spans.append((int(clipped["metadata"]["evidence_char_start"]), int(clipped["metadata"]["evidence_char_end"]),
+                          str(subtopic.get("subtopic_id") or "")))
+    pieces, cursor = [], start
+    for span_start, span_end, subtopic_id in sorted(spans):
+        if span_start > cursor:
+            pieces.append((cursor, span_start, ""))
+        span_start = max(span_start, cursor)
+        if span_end > span_start:
+            pieces.append((span_start, span_end, subtopic_id))
+            cursor = span_end
+    if cursor < end:
+        pieces.append((cursor, end, ""))
+    return pieces
+
+
+def _summary_topic_evidence(document_id: str, topic: dict, owner_id: str) -> list[dict]:
+    """Summary's evidence: every character of the topic's boundary, once, in source order.
+
+    Quiz/Flashcards' membership seeds (get_schema_topic_evidence) repeat the CHUNK_OVERLAP text of
+    consecutive chunks, drop a chunk's topic-level text when the chunk also touches a subtopic, and label
+    fragments with the chunk's primary subtopic. Notes need contiguous text instead, so each chunk is
+    clipped to the topic boundary, the part an earlier chunk already covered is cut off, and the rest is
+    split at subtopic boundaries and labeled with the subtopic it belongs to (TOPIC_LEVEL otherwise)."""
+    if not isinstance(topic.get("boundary"), dict):
+        return get_topic_chunks(document_id, str(topic["topic_id"]), owner_id)
+    subtopics = [item for item in topic.get("subtopics") or [] if isinstance(item.get("boundary"), dict)]
+    covered: dict[int, int] = {}   # page -> end offset already emitted (chunks arrive in source order)
+    evidence = []
+    for chunk in get_document_chunks(document_id, owner_id):
+        clipped, _overlap = _clip_to_boundary(chunk, topic["boundary"])
+        if not clipped:
+            continue
+        metadata = clipped["metadata"]
+        page = int(metadata.get("page", 0) or 0)
+        chunk_start = int((chunk.get("metadata") or {}).get("start_index", 0) or 0)
+        start = max(int(metadata["evidence_char_start"]), covered.get(page, 0))
+        end = int(metadata["evidence_char_end"])
+        if end <= start:
+            continue
+        covered[page] = end
+        content = str(chunk.get("content") or "")
+        fragment = {"content": content[start - chunk_start:end - chunk_start], "metadata": {**metadata, "start_index": start}}
+        for piece_start, piece_end, subtopic_id in _subtopic_pieces(fragment, subtopics):
+            text = content[piece_start - chunk_start:piece_end - chunk_start]
+            if text.strip():
+                evidence.append({"content": text, "metadata": {
+                    **metadata, "subtopic_id": subtopic_id, "evidence_subtopic_id": subtopic_id,
+                    "evidence_char_start": piece_start, "evidence_char_end": piece_end,
+                    "evidence_is_clipped": True,
+                }})
+    return evidence
 
 
 def _usage(response) -> dict:
@@ -481,12 +547,7 @@ def generate_document_summary(owner_id: str, document_id: str, model_id: str | N
             return {"status": "not_generated", "document_id": document_id, "model_id": selected_model, "cache_hit": False}
 
     retrieval_started = time.perf_counter()
-    evidence = [(
-        topic,
-        get_schema_topic_evidence(document_id, topic, owner_id)
-        if isinstance(topic.get("boundary"), dict)
-        else get_topic_chunks(document_id, str(topic["topic_id"]), owner_id),
-    ) for topic in topics]
+    evidence = [(topic, _summary_topic_evidence(document_id, topic, owner_id)) for topic in topics]
     evidence = [(topic, chunks) for topic, chunks in evidence if chunks]
     topics = [topic for topic, _chunks in evidence]
     if not topics:
