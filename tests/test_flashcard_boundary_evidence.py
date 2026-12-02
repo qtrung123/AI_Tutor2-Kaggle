@@ -16,7 +16,9 @@ from unittest.mock import patch
 
 from langchain_core.documents import Document
 
-from backend import auth_store, document_retrieval, flashcard_service, flashcard_store, indexed_document_store
+from backend import (
+    auth_store, document_retrieval, flashcard_service, flashcard_store, indexed_document_store, summary_service,
+)
 from backend.assessment_planner import resolve_topic_evidence
 from backend.ingest import split_documents
 from backend.topic_extractor import TopicExtractor
@@ -101,7 +103,9 @@ class FlashcardBoundaryEvidenceTests(unittest.TestCase):
 
     def generate(self, topic_ids=None):
         GroundedFakeLlm.calls = []
+        # Since flashcards v3 the boundary evidence is read through summary_service (contiguous evidence).
         with patch.object(document_retrieval, "get_document_chunks", return_value=self.records), \
+             patch.object(summary_service, "get_document_chunks", return_value=self.records), \
              patch.object(document_retrieval, "get_topic_chunks", side_effect=self.primary_chunks), \
              patch.object(flashcard_service, "get_topic_chunks", side_effect=self.primary_chunks), \
              patch.object(flashcard_service, "ChatOllama", GroundedFakeLlm), \

@@ -156,8 +156,9 @@ class FlashcardReliabilityTests(unittest.TestCase):
         self.assertEqual(cached["cards"][0]["front"], EN_QA["front"])
 
     def test_output_is_capped_at_max_cards_per_topic(self):
+        # Letter labels: since v3 a number absent from the evidence makes a card unsupported.
         many_cards = [
-            {"front": f"What is fact {index}?", "back": f"Fact {index} is true.", "source_chunk_ids": ["a1"]}
+            {"front": f"What is fact {chr(65 + index)}?", "back": f"Fact {chr(65 + index)} is true.", "source_chunk_ids": ["a1"]}
             for index in range(FLASHCARD_MAX_CARDS_PER_TOPIC + 5)
         ]
         result = self.generate([_cards_response(many_cards)])

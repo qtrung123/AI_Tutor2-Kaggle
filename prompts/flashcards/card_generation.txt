@@ -8,13 +8,31 @@ just restate or translate the front.
 {language_instructions}
 Preserve precise technical terms and identifiers exactly as written regardless of the study
 language (for example eCos, TinyOS, HAL, FIFO, mutex, semaphore, FPGA, ASIC, API).
-Prioritize important definitions, concepts, characteristics, mechanisms, components, and comparisons.
+Make cards about, in this order of priority: definitions; principles and properties; the steps of a procedure or
+algorithm; what a worked example or code listing does and the result it reaches; formulas, bounds, and stated
+results; mechanisms, components, and comparisons the evidence states.
+Never make a card about administrative material: institution, instructor, or author names, course codes, dates,
+URLs, licensing or copyright text, page headers and footers. Every topic block below contains study content, even a
+short one: give each block at least one card about its subject matter and ignore any administrative lines inside it.
+One card, one fact. The front asks a single self-contained question that names its subject, so it makes sense on
+its own (never "this topic", "the above", or "the example" without saying which), and never asks two things at once.
+The back answers that question directly, in one or two short sentences (at most about 40 words). Split a list of
+several facts into separate cards instead of one broad card.
 Use ONLY evidence from the card's own TOPIC block. Never transfer facts between topics or add outside facts.
+Every front and back must be stated in, or directly shown by, its cited evidence:
+- Tables: PDF extraction can print independent columns side by side on one line. Never pair items from different
+columns as related unless a header or the text states how they relate.
+- Code: ask only about what the code visibly does (its inputs, loops, checks, and return values) and keep
+identifiers exactly as written; do not add behavior, complexity, or results the evidence does not state.
+- Formulas and numbers: copy expressions and numbers exactly as written (PDF text can flatten an exponent into a
+trailing digit); never compute, round, or invent a number.
 Include source_chunk_ids that directly support each card. A subtopic_id is optional and must come from evidence metadata.
-Do not pad to an exact count. Avoid duplicates or near-duplicates. Never copy a raw header, footer, page number, or email address into a card. Return one topic group per input block, in the same order.
+Do not pad to an exact count. Avoid duplicates or near-duplicates: never ask the same question twice, even with a
+different answer. Never copy a raw header, footer, page number, or email address into a card. Return one topic group
+per input block, in the same order.
 Generate at most {max_cards_per_topic} cards per topic block -- fewer is fine, prioritize
-the most important content over exhaustive coverage. Stop as soon as each topic's most important
-content is covered; never repeat a card or a near-identical card to reach a higher count.
+the most important content over exhaustive coverage. A short block deserves only a few cards. Stop as soon as each
+topic's most important content is covered; never repeat a card or a near-identical card to reach a higher count.
 Return JSON only, with no extra text before or after it, in exactly this shape:
 {{"topics":[{{"topic_id":"id","cards":[{{"front":"...","back":"...",
 "subtopic_id":"optional","source_chunk_ids":["..."]}}]}}]}}

@@ -4,7 +4,8 @@ import re
 
 from backend.llm_backend import ChatOllama
 
-from backend.document_retrieval import get_schema_topic_evidence, get_topic_chunks
+from backend import summary_service
+from backend.document_retrieval import get_topic_chunks
 from backend.flashcard_store import get_compatible_flashcards, save_flashcards
 from backend.indexed_document_store import get_indexed_document
 from backend.llm_json import parse_json_object
@@ -19,8 +20,66 @@ from config import (
 # v2: fixes the English-front/Vietnamese-back bilingual bug, the whitespace-corruption bug, and
 # adds language-aware generation -- bumped so any pre-existing v1 cache (including malformed
 # cards) is never reused; see FLASHCARD_LANGUAGES / generate_flashcards.
-FLASHCARD_VERSION = "grounded_flashcards_v2"
+# v3: contiguous de-duplicated topic evidence; one-fact cards; administrative-only topics get no cards;
+# unsupported numbers, multi-question fronts, overlong backs and repeated questions are rejected.
+# v2 sets are not reused.
+FLASHCARD_VERSION = "grounded_flashcards_v3"
 MAX_CHARS_PER_CHUNK = 1400
+# A back longer than this is a multi-fact answer, not one recall item.
+FLASHCARD_MAX_BACK_WORDS = 60
+_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
+# Administrative-only detection is deliberately conservative: a topic is skipped only when, after its own
+# heading lines and clearly administrative lines are removed, at most this many words remain. Any sentence
+# of subject matter keeps the topic, however short, so no knowledge is dropped on a guess.
+ADMINISTRATIVE_MAX_CONTENT_WORDS = 3
+_ADMINISTRATIVE_LINE = re.compile(
+    r"https?://|\bwww\.|[\w.+-]+@[\w-]+\.\w|©|\bcopyright\b|\ball rights reserved\b|\blicen[cs]e[ds]?\b"
+    r"|\bterms of (?:use|service)\b|\bcreative commons\b|\bcit(?:e|ing)\b[^.\n]*\bmaterials?\b"
+    r"|^\s*(?:instructors?|lecturers?|professors?|authors?|teaching assistants?|prepared by|presented by)\s*[:\-]",
+    re.IGNORECASE,
+)
+_DATE_ONLY_LINE = re.compile(
+    r"^\s*(?:(?:spring|summer|fall|autumn|winter|semester|term|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may"
+    r"|june?|july?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+)?(?:\d{1,2},?\s+)?"
+    r"(?:19|20)\d{2}\s*$",
+    re.IGNORECASE,
+)
+_INSTITUTION_WORD = re.compile(r"\b(?:university|institute|college|academy|school of|department of|faculty of)\b",
+                               re.IGNORECASE)
+_CONTENT_WORD = re.compile(r"[^\W\d_]{2,}")
+
+
+def _line_key(text: str) -> str:
+    return " ".join(re.sub(r"[^\w\s]", " ", str(text).casefold()).split())
+
+
+def _is_administrative_line(line: str) -> bool:
+    """URLs, e-mail, copyright/licence/citation text, people labels, date-only lines, and short
+    institution-name lines. Generic markers only; nothing document-specific."""
+    if _ADMINISTRATIVE_LINE.search(line) or _DATE_ONLY_LINE.match(line):
+        return True
+    return bool(_INSTITUTION_WORD.search(line)) and len(line.split()) <= 8
+
+
+def _is_administrative_only(topic: dict, chunks: list[dict]) -> bool:
+    """Whether a topic's evidence holds no subject matter at all (a title block, a licence or citation
+    page): it has at least one clearly administrative line, and at most ADMINISTRATIVE_MAX_CONTENT_WORDS
+    words remain outside its heading lines and administrative lines. Short text without any administrative
+    marker ("TCP is reliable.") is subject matter. When in doubt it returns False, so the topic gets cards."""
+    headings = {_line_key(topic.get("name") or "")} | {
+        _line_key(item.get("name") or "") for item in topic.get("subtopics") or []}
+    content_words, administrative_lines = 0, 0
+    for chunk in chunks:
+        for line in str(chunk.get("content") or "").splitlines():
+            if not line.strip() or _line_key(line) in headings:
+                continue
+            if _is_administrative_line(line):
+                administrative_lines += 1
+                continue
+            content_words += len(_CONTENT_WORD.findall(line))
+            if content_words > ADMINISTRATIVE_MAX_CONTENT_WORDS:
+                return False
+    return administrative_lines > 0
 FLASHCARD_LANGUAGES = {"auto", "english", "vietnamese"}
 DEFAULT_FLASHCARD_LANGUAGE = "auto"
 
@@ -66,6 +125,23 @@ def _chunk_refs(evidence_groups: list[tuple[dict, list[dict]]]) -> dict[str, str
         for chunk in chunks:
             refs.setdefault(_chunk_id(chunk), f"C{len(refs) + 1}")
     return refs
+
+
+def _topic_evidence(document_id: str, topic: dict, owner_id: str) -> list[dict]:
+    """A schema topic's complete boundary text, once and in source order, with pieces labeled by the
+    subtopic they belong to (the same evidence Summary uses). Quiz's membership seeds would repeat the
+    CHUNK_OVERLAP text, which invites duplicate cards, and drop topic-level text in chunks that also touch
+    a subtopic. Pieces keep their canonical chunk_id, so source_chunk_ids are unchanged. A legacy topic
+    without a boundary still reads its primary topic_id chunks."""
+    if not isinstance(topic.get("boundary"), dict):
+        return get_topic_chunks(document_id, str(topic["topic_id"]), owner_id)
+    return summary_service._summary_topic_evidence(document_id, topic, owner_id)
+
+
+def _numbers_supported(text: str, evidence_text: str) -> bool:
+    """Every number in a card side must appear in its topic's evidence; a quantized model otherwise
+    invents counts, sizes and results. Language-independent, so it also holds for translated cards."""
+    return all(number in evidence_text for number in _NUMBER.findall(text or ""))
 
 
 class FlashcardGenerationError(ValueError):
@@ -158,6 +234,8 @@ def _is_well_formed_card_text(front: str, back: str) -> bool:
         return False
     if " ".join(front.lower().split()) == " ".join(back.lower().split()):
         return False  # Back must not be a no-op restatement of Front
+    if front.count("?") > 1 or len(back.split()) > FLASHCARD_MAX_BACK_WORDS:
+        return False  # one card, one fact: no double question, no multi-fact answer
     if _looks_corrupted_no_whitespace(front) or _looks_corrupted_no_whitespace(back):
         return False
     try:
@@ -218,14 +296,21 @@ def _bind_topic_groups(raw_topics, groups: list[tuple[dict, list[dict]]]) -> dic
     return by_id
 
 
+def _question_key(front: str) -> str:
+    """A front normalized for duplicate detection: the same question asked twice (even with a different
+    answer, or other punctuation/case) is one card."""
+    return " ".join(re.sub(r"[^\w\s]", " ", front.casefold()).split())
+
+
 def _topic_cards(topic: dict, chunks: list[dict], raw_group: dict | None, ref_to_chunk_id: dict[str, str],
-                 language: str, seen: set[tuple[str, str]], rejected: dict[str, int]) -> list[dict]:
-    """Validate one topic's raw cards; every rule is unchanged, rejections are only counted."""
+                 language: str, seen: set[str], rejected: dict[str, int]) -> list[dict]:
+    """Validate one topic's raw cards; rejections are only counted."""
     if not isinstance(raw_group, dict) or not isinstance(raw_group.get("cards"), list):
         rejected["missing_group"] += 1
         return []
     subtopics = {str(item["subtopic_id"]): item for item in topic.get("subtopics") or [] if item.get("subtopic_id")}
     chunk_ids = {_chunk_id(chunk) for chunk in chunks}
+    evidence_text = "\n".join(str(chunk.get("content") or "") for chunk in chunks)
     cards = []
     for raw in raw_group["cards"][:FLASHCARD_MAX_CARDS_PER_TOPIC]:
         if not isinstance(raw, dict):
@@ -243,12 +328,15 @@ def _topic_cards(topic: dict, chunks: list[dict], raw_group: dict | None, ref_to
         if not _is_well_formed_card_text(front, back) or not _is_language_consistent_card(front, back):
             rejected["quality"] += 1
             continue
+        if not (_numbers_supported(front, evidence_text) and _numbers_supported(back, evidence_text)):
+            rejected["unsupported_number"] += 1
+            continue
         if language != "auto":
             observed = _card_language(front, back)
             if observed and observed != language:
                 rejected["language"] += 1
                 continue
-        duplicate_key = (" ".join(front.lower().split()), " ".join(back.lower().split()))
+        duplicate_key = _question_key(front)
         if duplicate_key in seen:
             rejected["duplicate"] += 1
             continue
@@ -301,25 +389,24 @@ def generate_flashcards(owner_id: str, document_id: str, topic_ids: list[str] | 
             return {"status": "not_generated", "document_id": document_id, "model_id": public_model,
                     "language": requested_language, "cards": [], "cache_hit": False, "llm_calls": 0}
 
-    # Same evidence contract as Summary/Quiz: a schema topic is kept at ingest when its boundary
-    # overlaps indexed text, but map_chunks gives each chunk only one primary topic_id, so a short
-    # topic can own no chunk of its own. Boundary-clipped evidence finds it; legacy topics without a
-    # boundary still use their primary topic_id chunks.
-    groups = [(
-        topic,
-        get_schema_topic_evidence(document_id, topic, owner_id)
-        if isinstance(topic.get("boundary"), dict)
-        else get_topic_chunks(document_id, str(topic["topic_id"]), owner_id),
-    ) for topic in selected]
+    # Boundary evidence, not primary topic_id chunks: a schema topic is kept at ingest when its boundary
+    # overlaps indexed text, but map_chunks gives each chunk only one primary topic_id, so a short topic
+    # can own no chunk of its own (see _topic_evidence).
+    groups = [(topic, _topic_evidence(document_id, topic, owner_id)) for topic in selected]
     if any(not chunks for _, chunks in groups):
         raise ValueError("One or more selected topics have no indexed evidence.")
+    # Administrative-only topics (title block, licence page) are not sent to the model and need no cards;
+    # every other selected topic, however short, must still get at least one card.
+    administrative = {str(topic["topic_id"]) for topic, chunks in groups if _is_administrative_only(topic, chunks)}
+    if len(administrative) == len(groups):
+        raise ValueError("The selected topics contain no study content for flashcards.")
 
     llm_calls = 0
     cards: list[dict] = []
     cards_by_topic: dict[str, list[dict]] = {}
-    seen: set[tuple[str, str]] = set()
-    pending = list(groups)
-    missing_topic_ids: list[str] = list(selected_ids)
+    seen: set[str] = set()
+    pending = [(topic, chunks) for topic, chunks in groups if str(topic["topic_id"]) not in administrative]
+    missing_topic_ids: list[str] = [topic_id for topic_id in selected_ids if topic_id not in administrative]
     generation_errors: list[str] = []
     retry_limit = max(1, FLASHCARD_GENERATION_RETRY_LIMIT)
     chunk_refs = _chunk_refs(groups)
@@ -352,7 +439,8 @@ def generate_flashcards(owner_id: str, document_id: str, topic_ids: list[str] | 
             print(f"[flashcards] generation attempt {attempt_index + 1} returned an unexpected topic structure")
             continue
 
-        rejected = dict.fromkeys(("missing_group", "malformed", "provenance", "quality", "language", "duplicate"), 0)
+        rejected = dict.fromkeys(("missing_group", "malformed", "provenance", "quality", "unsupported_number",
+                                  "language", "duplicate"), 0)
         for topic, chunks in pending:
             topic_id = str(topic["topic_id"])
             cards_by_topic[topic_id] = cards_by_topic.get(topic_id, []) + _topic_cards(
@@ -369,9 +457,11 @@ def generate_flashcards(owner_id: str, document_id: str, topic_ids: list[str] | 
 
         # Never persist a set missing an entire selected topic (e.g. 13 generated cards
         # collapsing to 1-3 after language/quality filtering) -- every selected topic must have
-        # at least one valid card, not an arbitrary fixed count per topic.
+        # at least one valid card, not an arbitrary fixed count per topic -- except an administrative-only
+        # topic, which was never requested. An empty card list for any other topic is a miss and is retried.
         requested_count = len(pending)
-        missing_topic_ids = [topic_id for topic_id in selected_ids if not cards_by_topic.get(topic_id)]
+        missing_topic_ids = [topic_id for topic_id in selected_ids
+                             if not cards_by_topic.get(topic_id) and topic_id not in administrative]
         pending = [(topic, chunks) for topic, chunks in groups if str(topic["topic_id"]) in missing_topic_ids]
         metadata = dict(getattr(response, "response_metadata", {}) or {})
         print(
@@ -379,7 +469,7 @@ def generate_flashcards(owner_id: str, document_id: str, topic_ids: list[str] | 
             f"prompt_tokens={metadata.get('prompt_eval_count')} output_tokens={metadata.get('eval_count')} "
             f"done_reason={metadata.get('done_reason')} "
             f"kept={ {topic_id: len(cards_by_topic.get(topic_id, [])) for topic_id in selected_ids} } "
-            f"rejected={rejected} missing={missing_topic_ids}"
+            f"rejected={rejected} missing={missing_topic_ids} administrative_skipped={sorted(administrative)}"
         )
         if candidate_cards and not missing_topic_ids:
             cards = candidate_cards
