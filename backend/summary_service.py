@@ -13,6 +13,7 @@ from backend.model_registry import resolve_generation_model
 from backend.prompt_loader import load_prompt, render_prompt
 from backend.assessment_planner import _clip_to_boundary
 from backend.document_retrieval import get_document_chunks, get_topic_chunks
+from backend.summary_noise import drop_repeated_page_edge_lines, is_administrative_only
 from backend.summary_store import get_compatible_summary, save_summary
 from config import DEFAULT_GENERATION_MODEL, GENERATION_KEEP_ALIVE
 
@@ -21,7 +22,11 @@ from config import DEFAULT_GENERATION_MODEL, GENERATION_KEEP_ALIVE
 # summaries are deliberately not listed below, so every document's summary is regenerated once.
 # v6: a topic without extracted subtopics but with enough evidence gets evidence-derived subsections,
 # also in multi-topic documents; v5 summaries are not listed below, so they are regenerated once.
-SUMMARY_VERSION = "full_document_summary_v6_per_topic_derived_sections"
+# v7: running headers/footers removed from the evidence, administrative-only topics and subtopics
+# (title/licence pages, footers) no longer get notes, a topic with subtopics keeps its substantial
+# topic-level evidence in a complete overview, at most SUMMARY_DERIVED_TOPICS_PER_CALL derived topics
+# per call, stricter derived-heading grounding; v6 summaries are regenerated once.
+SUMMARY_VERSION = "full_document_summary_v7_clean_evidence_complete_overviews"
 # Earlier formats a saved summary is still served in. v4 changed the notes only for documents with no
 # detected structure (one topic without subtopics); topic batching changed how notes are requested,
 # not their shape. So a structured document's v3 summary stays valid instead of forcing every user to
@@ -36,6 +41,12 @@ MIN_DERIVED_SECTION_EVIDENCE_CHARS = 600
 # subsection's words repeats it and is dropped.
 DERIVED_SECTION_REDUNDANCY_RATIO = 0.8
 DERIVE_SECTIONS_MARKER = "DERIVE_FROM_EVIDENCE"
+# A topic with subtopics whose own TOPIC_LEVEL evidence (outside every subtopic, heading excluded) is at
+# least this long gets a complete overview note for it; subsections only cover their own subtopic text.
+MIN_TOPIC_LEVEL_NOTE_CHARS = 200
+COMPLETE_OVERVIEW_MARKER = "COMPLETE_TOPIC_LEVEL_NOTE"
+# Derived-section topics write the longest replies; a call carries at most this many of them.
+SUMMARY_DERIVED_TOPICS_PER_CALL = 2
 # Topic notes are generated a few topics per call: asked for ten topics in one JSON reply, Qwen 2.5 7B
 # may close the list after the first object ("returned 1 topic summaries for 10 requested"). Each
 # call's prompt plus its reserved output must fit SUMMARY_NUM_CTX, so Ollama never silently drops the
@@ -169,6 +180,46 @@ def _derive_flags(topic_evidence: list[tuple[dict, list[dict]]]) -> list[bool]:
     ) for topic, chunks in topic_evidence]
 
 
+def _topic_level_chars(topic: dict, chunks: list[dict]) -> int:
+    """Length of the evidence outside every subtopic (TOPIC_LEVEL), without the topic's heading line."""
+    heading = str(topic.get("name") or "").strip().casefold()
+    text = "\n".join(str(chunk.get("content") or "") for chunk in chunks
+                     if not (chunk.get("metadata") or {}).get("subtopic_id"))
+    return len("".join(line.strip() for line in text.splitlines() if line.strip().casefold() != heading))
+
+
+def _prepared_evidence(evidence: list[tuple[dict, list[dict]]]) -> tuple[list[tuple[dict, list[dict]]], dict]:
+    """Summary-only cleanup of the topic evidence (source order kept, nothing paraphrased):
+    running headers/footers are removed; administrative-only subtopics (a footer or URL detected as a
+    heading) stop being required subsections and their text becomes topic-level text; administrative-
+    only topics (a title or licence page) are left out while the document has other topics."""
+    evidence, removed_lines = drop_repeated_page_edge_lines(evidence)
+    prepared, skipped_topics, demoted_subtopics = [], [], []
+    for topic, chunks in evidence:
+        if not chunks:
+            continue
+        administrative = {
+            str(item["subtopic_id"]) for item in topic.get("subtopics") or []
+            if is_administrative_only([item.get("name")], [
+                chunk for chunk in chunks if (chunk.get("metadata") or {}).get("subtopic_id") == item["subtopic_id"]])
+        }
+        if administrative:
+            demoted_subtopics.extend(sorted(administrative))
+            topic = {**topic, "subtopics": [item for item in topic.get("subtopics") or []
+                                            if str(item["subtopic_id"]) not in administrative]}
+            chunks = [{**chunk, "metadata": {**(chunk.get("metadata") or {}), "subtopic_id": "", "evidence_subtopic_id": ""}}
+                      if (chunk.get("metadata") or {}).get("subtopic_id") in administrative else chunk
+                      for chunk in chunks]
+        prepared.append((topic, chunks))
+    names = lambda topic: [topic.get("name"), *(item.get("name") for item in topic.get("subtopics") or [])]  # noqa: E731
+    administrative_topics = {index for index, (topic, chunks) in enumerate(prepared) if is_administrative_only(names(topic), chunks)}
+    if len(administrative_topics) < len(prepared):   # never leave a document without notes
+        skipped_topics = [str(prepared[index][0]["topic_id"]) for index in sorted(administrative_topics)]
+        prepared = [item for index, item in enumerate(prepared) if index not in administrative_topics]
+    return prepared, {"page_noise_lines_removed": removed_lines, "administrative_topics_skipped": skipped_topics,
+                      "administrative_subtopics_demoted": demoted_subtopics}
+
+
 def accepted_summary_versions(topics: list[dict]) -> tuple[str, ...]:
     """The summary formats that count as this document's current summary (newest format first)."""
     return (SUMMARY_VERSION,) if _derives_sections(topics) else (SUMMARY_VERSION, *PREVIOUS_STRUCTURED_SUMMARY_VERSIONS)
@@ -200,6 +251,8 @@ def _topic_prompt(document_id: str, topic_evidence: list[tuple[dict, list[dict]]
             f"SUBSECTIONS: {DERIVE_SECTIONS_MARKER}" if derive
             else f"REQUIRED_SUBTOPICS_IN_ORDER: {json.dumps(subtopics, ensure_ascii=False)}"
         )
+        if not derive and subtopics and _topic_level_chars(topic, chunks) >= MIN_TOPIC_LEVEL_NOTE_CHARS:
+            subtopic_line += f"\nOVERVIEW: {COMPLETE_OVERVIEW_MARKER}"
         sections.append(
             f"TOPIC_ID: {topic['topic_id']}\n"
             f"TOPIC_NAME: {topic.get('name') or topic['topic_id']}\n"
@@ -217,6 +270,7 @@ def _topic_prompt(document_id: str, topic_evidence: list[tuple[dict, list[dict]]
         "summary/topic_notes.txt",
         derive_instructions=derive_instructions,
         subsection_identity=subsection_identity,
+        complete_overview_marker=COMPLETE_OVERVIEW_MARKER,
         document_id=document_id,
         topic_blocks=joined_sections,
     )
@@ -310,8 +364,10 @@ def _bind_derived_sections(raw_items, evidence_text: str) -> list[tuple[dict, di
             continue
         heading = re.sub(r"\s+", " ", str(item.get("heading") or "")).strip()
         heading_tokens = _tokens(heading) - _TRIVIAL_SUBTOPIC_WORDS
-        # Substring match also grounds headings in PDFs extracted without spaces between words.
-        if not heading_tokens or heading.casefold() in seen or not any(token in evidence_lower for token in heading_tokens):
+        # Substring match also grounds headings in PDFs extracted without spaces between words. At least
+        # half of the heading's meaningful words must come from the evidence, not just one shared word.
+        grounded = sum(token in evidence_lower for token in heading_tokens)
+        if not heading_tokens or heading.casefold() in seen or grounded * 2 < len(heading_tokens):
             continue
         seen.add(heading.casefold())
         bound.append(({"name": heading}, item))
@@ -480,7 +536,8 @@ def _topic_batches(document_id: str, evidence: list[tuple[dict, list[dict]]],
     batches: list[list[int]] = []
     for index in range(len(prompt_evidence)):
         current = batches[-1] if batches else None
-        if current and len(current) < SUMMARY_TOPICS_PER_CALL and _token_estimate(
+        derived_full = flags[index] and sum(flags[i] for i in current or []) >= SUMMARY_DERIVED_TOPICS_PER_CALL
+        if current and len(current) < SUMMARY_TOPICS_PER_CALL and not derived_full and _token_estimate(
                 _topic_prompt(document_id, [prompt_evidence[i] for i in [*current, index]],
                               [flags[i] for i in [*current, index]])) <= budget:
             current.append(index)
@@ -608,8 +665,10 @@ def generate_document_summary(owner_id: str, document_id: str, model_id: str | N
 
     retrieval_started = time.perf_counter()
     evidence = [(topic, _summary_topic_evidence(document_id, topic, owner_id)) for topic in topics]
-    evidence = [(topic, chunks) for topic, chunks in evidence if chunks]
+    evidence, cleanup_metrics = _prepared_evidence([(topic, chunks) for topic, chunks in evidence if chunks])
     topics = [topic for topic, _chunks in evidence]
+    if any(cleanup_metrics.values()):
+        print(f"[summary] document={document_id} evidence_cleanup={cleanup_metrics}")
     if not topics:
         raise ValueError("Document has no topics with meaningful indexed evidence.")
     retrieval_ms = round((time.perf_counter() - retrieval_started) * 1000)
@@ -645,6 +704,7 @@ def generate_document_summary(owner_id: str, document_id: str, model_id: str | N
     topic_usage = topic_metrics.pop("usage")
     metrics = {"chunk_retrieval_ms": retrieval_ms, "topic_generation_ms": topic_ms,
                "synthesis_ms": synthesis_ms, "llm_calls": topic_metrics["topic_calls"] + 1, **topic_metrics,
+               **cleanup_metrics,
                "topic_generation_usage": topic_usage, "synthesis_usage": _usage(synthesis_response)}
     persistence_started = time.perf_counter()
     stored = save_summary(identity, topic_summaries, final_summary, metrics)

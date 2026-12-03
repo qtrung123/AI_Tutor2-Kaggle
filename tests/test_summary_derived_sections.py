@@ -16,7 +16,8 @@ LONG = ("Round robin scheduling gives each ready process a fixed time quantum in
         "A preempted process returns to the tail of the ready queue. "
         "Shortest job first picks the process with the smallest estimated burst and minimizes average waiting time. "
         "Worked example: three processes with bursts of 6, 3 and 1 milliseconds finish in the order 1, 3, 6. ") * 3
-SHORT = "Course materials are available online under the stated terms of use."
+# A short study topic (not administrative: since v7 a terms-of-use page gets no notes at all).
+SHORT = "A semaphore is an integer counter that processes use to signal each other."
 SUBTOPIC_TEXT = "Paging divides memory into fixed frames and maps virtual pages to physical frames."
 
 
@@ -28,7 +29,7 @@ TOPICS = [
     {"topic_id": "topic_paging", "name": "Paging", "boundary": {"start": {}, "end": {}},
      "subtopics": [{"subtopic_id": "sub_frames", "name": "Frames", "boundary": {"start": {}, "end": {}}}]},
     {"topic_id": "topic_sched", "name": "Scheduling Policies", "boundary": {"start": {}, "end": {}}, "subtopics": []},
-    {"topic_id": "topic_terms", "name": "Terms of Use", "boundary": {"start": {}, "end": {}}, "subtopics": []},
+    {"topic_id": "topic_terms", "name": "Semaphores", "boundary": {"start": {}, "end": {}}, "subtopics": []},
 ]
 EVIDENCE = {
     "topic_paging": [_chunk(SUBTOPIC_TEXT, "c1")],
@@ -140,7 +141,7 @@ class DerivedSectionGenerationTests(unittest.TestCase):
                 _section("Round Robin Again", text="Each ready process gets a fixed time quantum in turn and returns to the tail of the queue."),
                 _section("Worked Example", text="Bursts of 6, 3 and 1 milliseconds finish in the order 1, 3, 6."),
             ]},
-            {"topic_id": "topic_terms", "overview": "This block only states where course materials are available.",
+            {"topic_id": "topic_terms", "overview": "A semaphore is an integer counter used for signalling.",
              "subsections": [_section("Terms", text="Materials are online.")]},   # short topic: derived headings ignored
         ]}
         result, prompts = self.generate(reply)
@@ -162,7 +163,7 @@ class DerivedSectionGenerationTests(unittest.TestCase):
             {"topic_id": "topic_paging", "overview": "Paging maps virtual pages to physical frames.", "subsections": []},
             {"topic_id": "topic_sched", "overview": "Round robin and shortest job first schedule ready processes.",
              "subsections": []},
-            {"topic_id": "topic_terms", "overview": "Course materials are available online.", "subsections": []},
+            {"topic_id": "topic_terms", "overview": "A semaphore is an integer counter used for signalling.", "subsections": []},
         ]}
         result, _prompts = self.generate(reply)
         self.assertEqual([item["subsections"] for item in result["topic_summaries"]], [[], [], []])

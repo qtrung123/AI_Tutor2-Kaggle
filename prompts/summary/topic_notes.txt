@@ -35,6 +35,9 @@ Overview length: when the topic returns subsections, the overview is 1 to 3 sent
 and how its subsections relate; the details belong in the subsections. When it returns no subsections, the overview is
 the topic's complete note: one well-ordered paragraph, usually 3 to 8 sentences, that covers every item the notes must
 keep. Use more sentences only for more distinct essentials, never for restating.
+A block marked OVERVIEW: {complete_overview_marker} has substantial TOPIC_LEVEL evidence outside its subtopics, and no
+subsection covers that text. Its overview is the complete note for all TOPIC_LEVEL evidence (as for a topic with no
+subsections, every item the notes must keep), while each subsection covers only its own subtopic's evidence.
 Avoid repeating the same fact in the topic overview and subsections.
 Each subsection content must use exactly one natural format: paragraph, bullets, or a small table. Use tables only
 when the evidence genuinely contains compact comparable attributes that the evidence itself aligns.
