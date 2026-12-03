@@ -578,16 +578,63 @@ class SummaryTopicRecoveryTests(unittest.TestCase):
         self.assertEqual(_topic_ids_in(self.topic_prompts()[1]), ["topic_04"])
         self.assertEqual(len(result["topic_summaries"]), 10)
 
-    def test_topics_still_missing_after_the_retry_fail_without_touching_the_saved_summary(self):
+    def test_topics_still_missing_after_every_attempt_fail_without_touching_the_saved_summary(self):
         saved = self.run_summary(regenerate=False)
-        with self.assertRaisesRegex(ValueError, r"did not return valid notes for 3 of 10 topics after 2 attempts: "
-                                                r"topic_02, topic_03, topic_04"):
-            self.run_summary({1: _topic_reply(self.TOPIC_IDS[:1]), 2: _topic_reply([])})
-        self.assertEqual(len(self.topic_prompts()), 2)   # bounded: no further calls, no synthesis
+        repeat = RuntimeError("prediction aborted, token repeat limit reached (status code: -1)")
+        # Batch call, batch retry, then each of the 3 missing topics alone twice (single, single_plain).
+        script = {1: _topic_reply(self.TOPIC_IDS[:1]), 2: _topic_reply([]), **{call: repeat for call in range(3, 9)}}
+        with self.assertRaisesRegex(ValueError, r"did not return valid notes for 3 of 10 topics after 4 attempts: "
+                                                r"topic_02, topic_03, topic_04\. Last error: .*token repeat limit"):
+            self.run_summary(script)
+        self.assertEqual(len(self.topic_prompts()), 8)   # bounded: no further calls, no synthesis
+        self.assertEqual([len(_topic_ids_in(prompt)) for prompt in self.topic_prompts()], [4, 3, 1, 1, 1, 1, 1, 1])
         identity = {"owner_id": self.alice, "document_id": "lecture.pdf", "document_hash": "hash-v1",
                     "topic_schema_version": 3, "summary_version": summary_service.SUMMARY_VERSION,
                     "model_id": "model-a", "runtime_model": "runtime-model-a"}
         self.assertEqual(summary_store.get_compatible_summary(identity)["summary_id"], saved["summary_id"])
+
+    def test_repeat_limit_on_a_whole_batch_twice_recovers_each_topic_alone(self):
+        repeat = RuntimeError("prediction aborted, token repeat limit reached (status code: -1)")
+        result = self.run_summary({1: repeat, 2: repeat})
+        self.assertEqual([_topic_ids_in(prompt) for prompt in self.topic_prompts()], [
+            self.TOPIC_IDS[0:4], self.TOPIC_IDS[0:4],
+            *([topic_id] for topic_id in self.TOPIC_IDS[0:4]),   # the failed batch, one topic per call
+            self.TOPIC_IDS[4:8], self.TOPIC_IDS[8:10]])
+        self.assertEqual([item["topic_id"] for item in result["topic_summaries"]], self.TOPIC_IDS)
+        self.assertEqual((result["metrics"]["topic_calls"], result["metrics"]["topic_retries"]), (8, 5))
+        self.assertEqual(result["metrics"]["plain_fallback_topics"], [])
+
+    def test_retries_change_sampling_but_never_the_model_or_limits(self):
+        repeat = RuntimeError("prediction aborted, token repeat limit reached")
+        self.run_summary({1: repeat, 2: repeat})
+        topic_options = ScriptedLlm.options[:3]   # batch, batch retry, single-topic stage (then the later batches)
+        self.assertEqual(topic_options[0]["temperature"], 0)
+        self.assertNotIn("repeat_penalty", topic_options[0])   # the first attempt is the unchanged v6 request
+        settings = [(options["temperature"], options.get("repeat_penalty")) for options in topic_options]
+        self.assertEqual(len(set(settings)), 3)
+        for options in ScriptedLlm.options:
+            self.assertEqual(options["model"], "runtime-model-a")
+            self.assertEqual(options["num_ctx"], summary_service.SUMMARY_NUM_CTX)
+            self.assertEqual(options["num_predict"],
+                             summary_service.SUMMARY_TOPICS_PER_CALL * summary_service.SUMMARY_OUTPUT_TOKENS_PER_TOPIC)
+        # Later batches and the synthesis reuse the first (greedy) client: no extra client, no model reload.
+        self.assertEqual(len(ScriptedLlm.options), 3)
+
+    def test_one_hard_topic_fails_alone_and_names_only_itself(self):
+        repeat = RuntimeError("prediction aborted, token repeat limit reached")
+
+        def fails_for_topic_02(topic_ids):
+            if topic_ids == ["topic_02"]:
+                raise repeat
+            return _topic_reply(topic_ids)
+
+        script = {1: repeat, 2: repeat, **{call: fails_for_topic_02 for call in range(3, 12)}}
+        with self.assertRaisesRegex(ValueError, r"for 1 of 10 topics after 4 attempts: topic_02\."):
+            self.run_summary(script)
+        # topic_01/03/04 were recovered alone; only topic_02 got the last (plain) attempt; nothing was saved.
+        self.assertEqual([_topic_ids_in(prompt) for prompt in self.topic_prompts()][2:],
+                         [["topic_01"], ["topic_02"], ["topic_03"], ["topic_04"], ["topic_02"]])
+        self.assertEqual(sum("END_TOPIC" not in prompt for prompt in ScriptedLlm.prompts), 0)
 
     def test_documents_with_few_topics_still_use_a_single_topic_call(self):
         result, _retrievals, prompts = self.generate(self.bob)

@@ -1,5 +1,5 @@
 """Grounded full-document summarization over existing indexed chunks: topic notes in a few bounded
-calls (missing topics retried once), then one synthesis call."""
+calls (missing topics retried in smaller requests, see _TOPIC_ATTEMPTS), then one synthesis call."""
 
 import json
 import re
@@ -43,7 +43,20 @@ DERIVE_SECTIONS_MARKER = "DERIVE_FROM_EVIDENCE"
 SUMMARY_NUM_CTX = 32768
 SUMMARY_TOPICS_PER_CALL = 4
 SUMMARY_OUTPUT_TOKENS_PER_TOPIC = 1500
-SUMMARY_TOPIC_ATTEMPTS = 2   # the first call per batch, plus one retry for only the topics it missed
+# Topic-note attempts, in order: (scope, sampling options). A batch call that raises (e.g. Ollama's
+# "token repeat limit reached") or returns broken JSON loses every topic in it, and retrying the same
+# prompt with the same greedy decoding tends to fail the same way. So each retry changes the sampling
+# (higher temperature/repeat_penalty, the model itself never changes) and shrinks the request: the
+# batch's missing topics once more together, then each still-missing topic alone, and finally alone
+# without derived subsections (overview note + required subtopics only: the same evidence, a shorter
+# reply). The first attempt keeps the v6 options unchanged.
+_TOPIC_ATTEMPTS = (
+    ("batch", {}),
+    ("batch", {"temperature": 0.2, "repeat_penalty": 1.15}),
+    ("single", {"temperature": 0.3, "repeat_penalty": 1.2}),
+    ("single_plain", {"temperature": 0.3, "repeat_penalty": 1.25}),
+)
+SUMMARY_TOPIC_ATTEMPTS = len(_TOPIC_ATTEMPTS)
 _CHARS_PER_TOKEN_ESTIMATE = 2   # conservative for mixed English/Vietnamese text (see flashcard_service)
 _WORD_RE = re.compile(r"[a-zA-Z][a-zA-Z0-9_-]{2,}")
 _STOP_WORDS = {
@@ -482,10 +495,13 @@ def _add_usage(total: dict, response) -> None:
             total[key] = total.get(key, 0) + value
 
 
-def _generate_topic_summaries(llm, document_id: str, topics: list[dict], evidence: list[tuple[dict, list[dict]]]) -> tuple[list[dict], dict]:
+def _generate_topic_summaries(make_llm, document_id: str, topics: list[dict],
+                              evidence: list[tuple[dict, list[dict]]]) -> tuple[list[dict], dict]:
     """Topic notes for every topic, in source order, a batch at a time. A batch's reply keeps every
-    valid topic; only the topics it missed (omitted, duplicated, malformed JSON, failed validation)
-    are asked for once more. Nothing is returned unless every topic has validated notes."""
+    valid topic; only the topics it missed (omitted, duplicated, malformed JSON, failed validation,
+    a raised model error) are asked for again, following _TOPIC_ATTEMPTS. `make_llm(options)` builds
+    the model client for an attempt's sampling options. Nothing is returned unless every topic has
+    validated notes."""
     flags = _derive_flags(evidence)   # decided from the full evidence, before any prompt sampling
     evidence_tokens = [_tokens(_evidence_text(chunks)) for _topic, chunks in evidence]
     batches, prompt_evidence, trimmed = _topic_batches(document_id, evidence, flags)
@@ -493,41 +509,51 @@ def _generate_topic_summaries(llm, document_id: str, topics: list[dict], evidenc
     usage: dict = {}
     calls = retries = 0
     errors: list[str] = []
+    plain_fallback: list[str] = []   # derived-section topics that only succeeded without derived sections
     for batch in batches:
         pending = list(batch)
-        for attempt in range(SUMMARY_TOPIC_ATTEMPTS):
+        for attempt, (scope, options) in enumerate(_TOPIC_ATTEMPTS):
             if not pending:
                 break
-            calls += 1
-            retries += attempt > 0
-            requested_ids = [str(topics[index]["topic_id"]) for index in pending]
-            started = time.perf_counter()
-            response, items, failure = None, {}, ""
-            try:
-                response = llm.invoke(_topic_prompt(document_id, [prompt_evidence[index] for index in pending],
-                                                    [flags[index] for index in pending]))
-                _add_usage(usage, response)
-                items = _usable_topic_items(parse_json_object(response.content, "Summary").get("topics"), requested_ids)
-            except Exception as error:   # malformed/truncated JSON or a raised model/runtime failure
-                failure = str(error)
-            for index in pending:
-                item = items.get(str(topics[index]["topic_id"]))
-                if item is None:
-                    continue
+            llm = make_llm(options)
+            derive_allowed = scope != "single_plain"
+            for group in ([pending] if scope == "batch" else [[index] for index in pending]):
+                calls += 1
+                retries += attempt > 0
+                group_flags = [flags[index] and derive_allowed for index in group]
+                requested_ids = [str(topics[index]["topic_id"]) for index in group]
+                started = time.perf_counter()
+                response, items, failure = None, {}, ""
                 try:
-                    validated[index] = _validated_topic_summary(index, item, topics, evidence, evidence_tokens,
-                                                                flags[index])
-                except ValueError as error:
-                    errors.append(str(error))
-            missing = [index for index in pending if index not in validated]
-            metadata = dict(getattr(response, "response_metadata", {}) or {})
-            print(f"[summary] topic_call={calls} attempt={attempt + 1} topics_requested={len(pending)} "
-                  f"topics_valid={len(pending) - len(missing)} done_reason={metadata.get('done_reason')} "
-                  f"prompt_tokens={metadata.get('prompt_eval_count')} output_tokens={metadata.get('eval_count')} "
-                  f"seconds={time.perf_counter() - started:.1f}" + (f" error={failure[:200]}" if failure else ""))
-            if failure:
-                errors.append(failure)
-            pending = missing
+                    response = llm.invoke(_topic_prompt(document_id, [prompt_evidence[index] for index in group],
+                                                        group_flags))
+                    _add_usage(usage, response)
+                    items = _usable_topic_items(parse_json_object(response.content, "Summary").get("topics"),
+                                                requested_ids)
+                except Exception as error:   # malformed/truncated JSON or a raised model/runtime failure
+                    failure = str(error)
+                for index, derive in zip(group, group_flags):
+                    item = items.get(str(topics[index]["topic_id"]))
+                    if item is None:
+                        continue
+                    try:
+                        validated[index] = _validated_topic_summary(index, item, topics, evidence, evidence_tokens,
+                                                                    derive)
+                    except ValueError as error:
+                        errors.append(str(error))
+                        continue
+                    if flags[index] and not derive:
+                        plain_fallback.append(str(topics[index]["topic_id"]))
+                metadata = dict(getattr(response, "response_metadata", {}) or {})
+                print(f"[summary] topic_call={calls} attempt={attempt + 1} scope={scope} "
+                      f"topics_requested={len(group)} topics_valid={sum(index in validated for index in group)} "
+                      f"derived_topics={sum(group_flags)} options={options or 'default'} "
+                      f"done_reason={metadata.get('done_reason')} prompt_tokens={metadata.get('prompt_eval_count')} "
+                      f"output_tokens={metadata.get('eval_count')} seconds={time.perf_counter() - started:.1f}"
+                      + (f" error={failure[:200]}" if failure else ""))
+                if failure:
+                    errors.append(failure)
+            pending = [index for index in pending if index not in validated]
         if pending:
             missing_ids = ", ".join(str(topics[index]["topic_id"]) for index in pending)
             detail = f" Last error: {errors[-1]}" if errors else ""
@@ -535,8 +561,10 @@ def _generate_topic_summaries(llm, document_id: str, topics: list[dict], evidenc
                 f"Summary model did not return valid notes for {len(pending)} of {len(topics)} topics "
                 f"after {SUMMARY_TOPIC_ATTEMPTS} attempts: {missing_ids}.{detail}"
             )
+    if plain_fallback:
+        print(f"[summary] topics_without_derived_sections_after_retries={plain_fallback}")
     metrics = {"topic_calls": calls, "topic_retries": retries, "topic_batches": len(batches),
-               "evidence_sampled_topics": trimmed}
+               "evidence_sampled_topics": trimmed, "plain_fallback_topics": plain_fallback}
     return [validated[index] for index in range(len(topics))], {**metrics, "usage": usage}
 
 
@@ -586,15 +614,26 @@ def generate_document_summary(owner_id: str, document_id: str, model_id: str | N
         raise ValueError("Document has no topics with meaningful indexed evidence.")
     retrieval_ms = round((time.perf_counter() - retrieval_started) * 1000)
 
-    llm = ChatOllama(model=runtime_model, temperature=0, format="json", num_ctx=SUMMARY_NUM_CTX,
-                     keep_alive=GENERATION_KEEP_ALIVE,
-                     num_predict=SUMMARY_TOPICS_PER_CALL * SUMMARY_OUTPUT_TOKENS_PER_TOPIC)
+    clients: dict = {}
+
+    def make_llm(options: dict):
+        # Same model, context window and output limit on every attempt (no model reload); only the
+        # sampling options vary. One client per option set: without retries a single client serves
+        # every topic batch and the synthesis.
+        key = tuple(sorted(options.items()))
+        if key not in clients:
+            clients[key] = ChatOllama(model=runtime_model, format="json", num_ctx=SUMMARY_NUM_CTX,
+                                      keep_alive=GENERATION_KEEP_ALIVE,
+                                      num_predict=SUMMARY_TOPICS_PER_CALL * SUMMARY_OUTPUT_TOKENS_PER_TOPIC,
+                                      **{"temperature": 0, **options})
+        return clients[key]
+
     topic_started = time.perf_counter()
-    topic_summaries, topic_metrics = _generate_topic_summaries(llm, document_id, topics, evidence)
+    topic_summaries, topic_metrics = _generate_topic_summaries(make_llm, document_id, topics, evidence)
     topic_ms = round((time.perf_counter() - topic_started) * 1000)
 
     synthesis_started = time.perf_counter()
-    synthesis_response = llm.invoke(_synthesis_prompt(document_id, topic_summaries))
+    synthesis_response = make_llm({}).invoke(_synthesis_prompt(document_id, topic_summaries))
     final_summary = parse_json_object(synthesis_response.content, "Summary")
     if not str(final_summary.get("overview") or "").strip():
         raise ValueError("Summary model omitted the final overview.")
