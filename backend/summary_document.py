@@ -26,6 +26,17 @@ _TAKEAWAY_HEADINGS = {"key takeaways", "takeaways"}
 _LAYOUT_EXAMPLE = re.compile(r"^heading of the (?:first|next) main section\s*[:\-–]?\s*", re.IGNORECASE)
 _NUMBERING = re.compile(r"^\d{1,2}[.)]?\s+")
 _CONTAINER_HEADINGS = {"main sections", "sections", "study notes", "notes", "main knowledge sections"}
+_OUTLINE_NUMBER = re.compile(r"^\s*(?:\d{1,2}(?:\.\d{1,2})*[.)]|\d{1,2}(?:\.\d{1,2})+)\s+")
+# "Virtual memory is ...": the subject of a defining first sentence (English, and Vietnamese "là").
+_DEFINED_SUBJECT = re.compile(r"^(?:(?:the|an?)\s+)?((?:[\w/+#-]+\s+){0,5}?[\w/+#-]+)\s+(?:is|are|was|were|refers?\s+to|là)\s", re.IGNORECASE)
+_FUNCTION_WORDS = frozenset("a an the of to in on at by for from with and or as its their this that is are là và của".split())
+_NOT_A_SUBJECT = frozenset(
+    "it they this that these those there we you he she one some many most all each every another other such no not "
+    "what which who when where why how if because while section chapter text document part example đây đó nó".split())
+_GENERIC_HEADING_WORDS = frozenset(
+    "introduction overview summary conclusion background basic concept detail definition example step key point note "
+    "main important idea general discussion setup mechanism outcome result purpose input output advantage disadvantage "
+    "benefit feature characteristic explanation information more further additional continued part section".split())
 
 
 def document_pages(chunks: list[dict]) -> list[tuple[int, str]]:
@@ -217,38 +228,117 @@ def section_text(section: dict) -> str:
                      for line in ([name] if name else []) + [block_text(block) for block in blocks])
 
 
-def merge_sections(sections: list[dict]) -> list[dict]:
-    """Source-order sections of every part, with a section cut in two by a part boundary (same heading
-    on both sides) joined again and statements repeated under the same heading kept once."""
-    merged: list[dict] = []
-    seen: set[tuple[str, str, str]] = set()
+def heading_key(heading: str) -> str:
+    """Comparison form of a heading: case, spacing and an outline number ("2.", "1.3") ignored."""
+    return " ".join(_OUTLINE_NUMBER.sub("", heading).casefold().split()).rstrip(".:")
 
-    def fresh(heading: str, name: str, text: str) -> bool:
-        # Per heading: "The worst case is O(n log n)." is a fact of Merge Sort and of Heap Sort.
-        key = (heading.casefold(), name.casefold(), " ".join(text.casefold().split()))
+
+def _content_key(section: dict) -> str:
+    return " ".join(section_text(section).casefold().split())
+
+
+def _subject_words(text: str) -> set[str]:
+    """Meaningful words, a plural "s" ignored."""
+    return {word.rstrip("s") or word for word in re.findall(r"\w+", text.casefold()) if len(word) > 1 and word not in _FUNCTION_WORDS}
+
+
+def _specific_heading(section: dict) -> str:
+    """A heading taken from the section's own words, or "" when they do not clearly name one subject:
+    its only subheading, or the subject its first sentence defines ("Virtual memory is ...") when the
+    section keeps talking about it. Nothing is composed or guessed."""
+    groups = section["groups"]
+    names = list(dict.fromkeys(name for name, _blocks in groups if name))
+    lead = " ".join(block_text(block) for name, blocks in groups if not name for block in blocks)
+    candidates = []
+    if len(names) == 1 and (not lead or _subject_words(names[0]) <= _subject_words(lead)):
+        candidates.append(names[0])
+    first = groups[0][1][0]
+    match = _DEFINED_SUBJECT.match(first["text"]) if first["type"] == "paragraph" and not groups[0][0] else None
+    if match:
+        words = match.group(1).split()
+        statements = [line.casefold() for _name, blocks in groups for block in blocks
+                      for line in re.split(r"\n|(?<=[.!?])\s+", block_text(block)) if line.strip()]
+        mentions = sum(match.group(1).casefold() in statement for statement in statements)
+        if not {word.casefold() for word in words} & _NOT_A_SUBJECT and mentions >= 2 and mentions * 3 >= len(statements):
+            candidates.append(match.group(1))
+    for candidate in candidates:
+        # It must say more than the repeated heading does, and more than "Example" or "Overview".
+        if len(candidate) <= 70 and _subject_words(candidate) - _subject_words(section["heading"]) - _GENERIC_HEADING_WORDS:
+            return candidate[0].upper() + candidate[1:]
+    return ""
+
+
+def rename_repeated_headings(sections: list[dict]) -> tuple[list[dict], list[tuple[str, str]]]:
+    """Give a later section that repeats an earlier heading a heading from its own content. Sections,
+    their order and their facts stay as they are; without a clear subject the heading is kept.
+    Returns (sections, [(old heading, new heading)])."""
+    taken = {heading_key(section["heading"]) for section in sections}
+    first_content: dict[str, set[str]] = {}
+    result, renamed = [], []
+    for section in sections:
+        key = heading_key(section["heading"])
+        earlier = first_content.setdefault(key, set())
+        content = _content_key(section)
+        # An exact copy of an earlier section gets no second name: merge_sections removes it.
+        heading = _specific_heading(section) if earlier and content not in earlier else ""
+        earlier.add(content)
+        if heading and heading_key(heading) not in taken:
+            taken.add(heading_key(heading))
+            renamed.append((section["heading"], heading))
+            # The subheading that became the heading is not shown twice.
+            section = {"heading": heading, "groups": [("" if heading_key(name) == heading_key(heading) else name, blocks)
+                                                      for name, blocks in section["groups"]]}
+        result.append(section)
+    return result, renamed
+
+
+def repeated_headings(sections: list[dict]) -> list[str]:
+    """Headings (first spelling) that still name more than one section."""
+    counts: dict[str, list[str]] = {}
+    for section in sections:
+        counts.setdefault(heading_key(section["heading"]), []).append(section["heading"])
+    return [headings[0] for headings in counts.values() if len(headings) > 1]
+
+
+def merge_sections(sections: list[dict], part_starts: frozenset[int] | set[int] = frozenset()) -> list[dict]:
+    """Source-order sections of every part. Sections are never joined or dropped for their heading alone:
+    only a section cut in two by a part boundary (`part_starts`: indexes of each later part's first
+    section; same heading on both sides) is continued, statements repeated inside one section are kept
+    once, and a section that is an exact copy of an earlier one is left out."""
+    merged: list[dict] = []
+    copies: set[tuple[str, str]] = set()
+    seen: set[tuple[str, str]] = set()
+
+    def fresh(name: str, text: str) -> bool:
+        key = (name.casefold(), " ".join(text.casefold().split()))
         if key in seen:
             return False
         seen.add(key)
         return True
 
-    for section in sections:
+    for index, section in enumerate(sections):
+        copy = (heading_key(section["heading"]), _content_key(section))
+        if copy in copies:
+            continue
+        copies.add(copy)
+        continued = index in part_starts and bool(merged) and merged[-1]["heading"].casefold() == section["heading"].casefold()
+        if not continued:
+            seen = set()   # the same sentence in another section is a fact about that section's subject
         groups = []
         for name, blocks in section["groups"]:
             kept = []
             for block in blocks:
                 if block["type"] == "bullets":
-                    items = [item for item in block["items"] if fresh(section["heading"], name, item)]
+                    items = [item for item in block["items"] if fresh(name, item)]
                     if items:
                         kept.append({"type": "bullets", "items": items})
-                elif fresh(section["heading"], name, block_text(block)):
+                elif fresh(name, block_text(block)):
                     kept.append(block)
             if kept:
                 groups.append((name, kept))
-        if not groups:
-            continue
-        if merged and merged[-1]["heading"].casefold() == section["heading"].casefold():
+        if continued:
             merged[-1]["groups"].extend(groups)
-        else:
+        elif groups:
             merged.append({"heading": section["heading"], "groups": groups})
     return merged
 

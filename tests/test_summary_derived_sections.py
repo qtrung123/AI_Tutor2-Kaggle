@@ -3,7 +3,7 @@ import json
 import shutil
 import unittest
 
-from backend.summary_document import merge_sections, parse_notes, stored_sections
+from backend.summary_document import merge_sections, parse_notes, rename_repeated_headings, repeated_headings, stored_sections
 from test_summary_generic_topic_ui import render, texts
 
 REPLY = """Here are the notes:
@@ -75,7 +75,7 @@ class ParseNotesTests(unittest.TestCase):
         first = parse_notes("## Paging\nPages map to physical frames.\n- The page table stores the mapping.")["sections"]
         second = parse_notes("## paging\n- The page table stores the mapping.\n- A TLB caches recent translations.\n"
                              "## Swapping\nIdle pages move to disk.")["sections"]
-        stored = stored_sections(merge_sections(first + second))
+        stored = stored_sections(merge_sections(first + second, {len(first)}))
         self.assertEqual([item["topic_name"] for item in stored], ["Paging", "Swapping"])
         self.assertEqual([item["content"]["items"] for item in stored[0]["subsections"]],
                          [["The page table stores the mapping."], ["A TLB caches recent translations."]])
@@ -119,6 +119,73 @@ class LooseMarkdownTests(unittest.TestCase):
         stored = stored_sections(merge_sections(parse_notes(f"## Merge Sort\n{fact}## Heap Sort\n{fact}{fact}")["sections"]))
         self.assertEqual([item["subsections"][0]["content"]["items"] for item in stored],
                          [["The worst case time is O(n log n)."]] * 2)
+
+
+class RepeatedHeadingTests(unittest.TestCase):
+    @staticmethod
+    def assemble(reply):
+        sections, renamed = rename_repeated_headings(parse_notes(reply)["sections"])
+        return merge_sections(sections), renamed
+
+    @staticmethod
+    def facts(sections):
+        return [line for section in sections for _name, blocks in section["groups"] for block in blocks
+                for line in (block["items"] if block["type"] == "bullets" else [block["text"]])]
+
+    def test_non_adjacent_repeats_are_named_after_their_own_content(self):
+        reply = ("## Introduction to Biology\nLiving things share common traits.\n"
+                 "## Cells\nCells are the unit of life.\n"
+                 "## 2. introduction to  biology\nNatural selection is a process that favours useful traits.\n"
+                 "- Natural selection acts on inherited variation.\n"
+                 "## Tissues\nTissues group cells.\n"
+                 "## Introduction to Biology\n### Energy Flow in Food Webs\nProducers feed consumers.\n- Most energy is lost as heat.")
+        sections, renamed = self.assemble(reply)
+        self.assertEqual([section["heading"] for section in sections],
+                         ["Introduction to Biology", "Cells", "Natural selection", "Tissues", "Energy Flow in Food Webs"])
+        self.assertEqual([new for _old, new in renamed], ["Natural selection", "Energy Flow in Food Webs"])
+        self.assertEqual(self.facts(sections), self.facts(parse_notes(reply)["sections"]))   # every fact, same order
+        self.assertEqual(sections[-1]["groups"][0][0], "")   # the promoted subheading is not repeated
+        self.assertEqual(repeated_headings(sections), [])
+
+    def test_distinct_content_without_a_clear_subject_keeps_its_heading_and_its_facts(self):
+        unclear = (
+            "It was first used in 1950.\n- Costs fell quickly.",                              # no subject
+            "Contract law is one branch.\n- Torts cover harm.\n- Crimes are prosecuted.",      # mentioned once only
+            "### Example\nA buyer pays first.",                                               # generic subheading
+            "### Torts\nHarm is compensated.\n### Crimes\nThe state prosecutes.",              # two subjects
+            "Law is a system of rules.\n- Law is enforced by courts.",                         # says no more than the heading
+        )
+        for content in unclear:
+            with self.subTest(content=content):
+                reply = f"## Introduction to Law\nRules bind people.\n## Courts\nCourts decide cases.\n## Introduction to Law\n{content}"
+                sections, renamed = self.assemble(reply)
+                self.assertEqual([section["heading"] for section in sections], ["Introduction to Law", "Courts", "Introduction to Law"])
+                self.assertEqual((renamed, repeated_headings(sections)), ([], ["Introduction to Law"]))
+                self.assertEqual(self.facts(sections), self.facts(parse_notes(reply)["sections"]))
+
+    def test_the_same_sentence_about_different_subjects_is_kept_under_identical_headings(self):
+        reply = ("## Access Time\nArrays store items side by side.\n- Access takes constant time.\n## Memory\nMemory is shared.\n"
+                 "## Access Time\nHash tables compute an index.\n- Access takes constant time.")
+        sections, _renamed = self.assemble(reply)
+        self.assertEqual(self.facts(sections).count("Access takes constant time."), 2)
+
+    def test_adjacent_sections_of_one_reply_are_not_merged_for_their_heading(self):
+        sections, _renamed = self.assemble("## Rates\nSome reactions are fast.\n## Rates\nOthers take years.")
+        self.assertEqual([(s["heading"], self.facts([s])) for s in sections],
+                         [("Rates", ["Some reactions are fast."]), ("Rates", ["Others take years."])])
+
+    def test_only_an_exact_copy_is_left_out(self):
+        block = "## Osmosis\nWater crosses the membrane.\n"
+        sections, renamed = self.assemble(block + "## Diffusion\nParticles spread.\n" + block)
+        self.assertEqual(([section["heading"] for section in sections], renamed), (["Osmosis", "Diffusion"], []))
+
+    def test_a_new_name_never_collides_with_an_existing_heading(self):
+        sections, renamed = self.assemble("## Basics\nA.\n## Photosynthesis\nB.\n## Basics\nPhotosynthesis is a reaction.\n- Photosynthesis needs light.")
+        self.assertEqual(([section["heading"] for section in sections], renamed), (["Basics", "Photosynthesis", "Basics"], []))
+
+    def test_numbers_that_belong_to_a_name_are_not_outline_numbers(self):
+        sections, _renamed = self.assemble("## 2 Phase Commit\nA.\n## 3 Phase Commit\nB.\n## 1.2 Voting\nC.\n## 4. Voting\nD.")
+        self.assertEqual(repeated_headings(sections), ["1.2 Voting"])
 
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")

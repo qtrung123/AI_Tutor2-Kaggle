@@ -57,6 +57,10 @@ class DocumentTextTests(unittest.TestCase):
     def test_text_instructions_and_reply_fit_the_context_even_at_one_token_per_character(self):
         prompt = summary_service._notes_prompt("a-long-document-name.pdf", "x" * summary_service.SUMMARY_PART_CHARS, 1, 1)
         self.assertLessEqual(len(prompt) + summary_service.SUMMARY_OUTPUT_TOKENS, summary_service.SUMMARY_NUM_CTX)
+        used = [f"Heading number {n} of an earlier part" for n in range(200)]
+        later = summary_service._notes_prompt("a-long-document-name.pdf", "x" * summary_service.SUMMARY_PART_CHARS, 9, 9, used)
+        self.assertLessEqual(len(later) + summary_service.SUMMARY_OUTPUT_TOKENS, summary_service.SUMMARY_NUM_CTX)
+        self.assertTrue(used[0] in later and used[-1] in later)   # the first and the latest are named
         sections = [{"heading": f"Subject {n}", "groups": [("", [{"type": "paragraph", "text": "word " * 400}])]} for n in range(60)]
         overview = summary_service._overview_prompt("doc.pdf", sections)
         self.assertLessEqual(len(overview) + summary_service.SUMMARY_OUTPUT_TOKENS, summary_service.SUMMARY_NUM_CTX)

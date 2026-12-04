@@ -1,4 +1,6 @@
 """Document-based Summary generation: number of LLM calls, recovery of a failed call, nothing partial saved."""
+import contextlib
+import io
 import tempfile
 import unittest
 from pathlib import Path
@@ -97,6 +99,37 @@ class SummaryGenerationTests(unittest.TestCase):
         self.assertTrue(all(name in ScriptedLlm.prompts[3] for name in ("## Subject 1", "## Subject 2", "## Subject 3")))
         self.assertEqual(result["final_summary"], {"overview": "Big picture.",
                                                    "key_takeaways": ["One point", "Two point", "Three point", "Four point"]})
+
+    def test_parts_learn_earlier_headings_and_repeats_are_resolved_without_extra_calls(self):
+        chapter = "## Introduction to Economics\n"
+        script = {1: Response(chapter + "Scarcity forces choices.\n## Trade\nTrade moves goods."),
+                  2: Response(chapter + "Opportunity cost is the value of the best alternative.\n- Opportunity cost guides choices.\n## Markets\nPrices move."),
+                  3: Response(chapter + "It also covers policy.\n- Taxes fund public goods.\n## Money\nMoney stores value.")}
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            result = self.run_summary(60000, script)
+        self.assertEqual(result["metrics"]["llm_calls"], 4)   # still 3 parts + overview
+        self.assertNotIn("Headings already used", ScriptedLlm.prompts[0])
+        self.assertIn('earlier parts: "Introduction to Economics"; "Trade". Do not use them again', ScriptedLlm.prompts[1])
+        self.assertIn('earlier parts: "Introduction to Economics"; "Trade"; ', ScriptedLlm.prompts[2])   # each once, title first
+        self.assertIn('"Markets"', ScriptedLlm.prompts[2])
+        self.assertIn("still cover all of this text", ScriptedLlm.prompts[2])
+        self.assertEqual([item["topic_name"] for item in result["topic_summaries"]],
+                         ["Introduction to Economics", "Trade", "Opportunity cost", "Markets", "Introduction to Economics", "Money"])
+        self.assertEqual([item["topic_id"] for item in result["topic_summaries"]], [f"section_{n}" for n in range(1, 7)])
+        self.assertEqual(result["topic_summaries"][4]["subsections"][0]["content"]["items"], ["Taxes fund public goods."])
+        self.assertEqual((result["metrics"]["headings_renamed"], result["metrics"]["repeated_headings_kept"]), (1, 1))
+        log = output.getvalue()
+        self.assertIn("[summary] part=2/3 headings=['Introduction to Economics', 'Markets']", log)
+        self.assertIn("[summary] merged headings=['Introduction to Economics', 'Trade', 'Opportunity cost', 'Markets'", log)
+        self.assertIn("repeated_headings_kept=['Introduction to Economics']", log)
+        for content in ("Taxes fund", "Scarcity forces", "the scheduler orders ready work"):
+            self.assertNotIn(content, log)   # headings only: no notes, no document text
+
+    def test_second_half_of_a_split_text_also_learns_the_first_halfs_headings(self):
+        self.run_summary(10000, {1: REPEAT, 2: REPEAT})
+        self.assertNotIn("Headings already used", ScriptedLlm.prompts[2])
+        self.assertIn('earlier parts: "Subject 3"', ScriptedLlm.prompts[3])
 
     def test_repeat_limit_is_retried_with_other_sampling_for_that_part_only(self):
         result = self.run_summary(60000, {2: REPEAT})

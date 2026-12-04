@@ -20,7 +20,8 @@ from backend.indexed_document_store import get_indexed_document
 from backend.model_registry import resolve_generation_model
 from backend.prompt_loader import load_prompt, render_prompt
 from backend.summary_document import (
-    document_pages, merge_sections, parse_notes, section_text, split_text, stored_sections,
+    document_pages, heading_key, merge_sections, parse_notes, rename_repeated_headings, repeated_headings, section_text,
+    split_text, stored_sections,
 )
 from backend.summary_noise import drop_repeated_page_edge_lines
 from backend.summary_store import get_compatible_summary, save_summary
@@ -41,6 +42,9 @@ SUMMARY_PART_CHARS = 24000
 # Below this size a failing text is not cut in half: it is already a small request.
 MIN_SPLIT_CHARS = 3000
 MIN_TAKEAWAYS, MAX_TAKEAWAYS = 3, 7
+# Earlier headings named in a later part's prompt: they must fit beside a full-size part (SUMMARY_PART_CHARS).
+MAX_USED_HEADINGS_CHARS = 500
+MAX_HEADING_LOG_CHARS = 80
 # The retry changes the sampling: the same greedy decoding tends to fail the same way. Model, context
 # window and output limit never change, so Ollama does not reload the model.
 _ATTEMPT_OPTIONS = ({"temperature": 0}, {"temperature": 0.3, "repeat_penalty": 1.15})
@@ -130,10 +134,27 @@ def accepted_summary_versions(topics: list[dict]) -> tuple[str, ...]:
     return (SUMMARY_VERSION, *PREVIOUS_STRUCTURED_SUMMARY_VERSIONS)
 
 
-def _notes_prompt(document_id: str, text: str, part: int, parts: int) -> str:
+def _used_headings_note(headings: list[str]) -> str:
+    """Tells a later part which headings exist already. When they do not all fit, the first ones (where a
+    document's title tends to appear) and then the latest ones are named."""
+    unique = list({heading_key(heading): heading for heading in headings}.values())   # by first appearance
+    chosen, size = [], 0
+    for heading in [*unique[:3], *reversed(unique[3:])]:
+        if size + len(heading) + 4 <= MAX_USED_HEADINGS_CHARS:
+            chosen.append(heading)
+            size += len(heading) + 4
+    if not chosen:
+        return ""
+    names = "; ".join(f'"{heading}"' for heading in chosen)
+    return (f" Headings already used for earlier parts: {names}. Do not use them again: name what this part adds. "
+            "This concerns headings only; still cover all of this text.")
+
+
+def _notes_prompt(document_id: str, text: str, part: int, parts: int, used_headings: list[str] | None = None) -> str:
     whole = parts == 1
     scope = ("It is the complete document." if whole else
-             f"It is part {part} of {parts} of one document; the other parts are handled separately, so cover only this text.")
+             f"It is part {part} of {parts} of one document; the other parts are handled separately, so cover only this text."
+             + _used_headings_note(used_headings or []))
     max_sections = min(12, len(text) // 900 + 2)
     return render_prompt(
         "summary/document_notes.txt", scope=scope, document_id=document_id, text=text.strip(),
@@ -159,6 +180,7 @@ class _Generation:
         self.usage: dict = {}
         self.calls = self.retries = self.splits = 0
         self.last_error = ""
+        self.headings: list[str] = []   # of the accepted replies so far, in source order
 
     def _client(self, attempt: int):
         if attempt not in self.clients:
@@ -208,8 +230,11 @@ class _Generation:
             # A cut-off reply is complete only when the sections were already finished.
             return "the reply was cut off at the output limit" if truncated and not notes["reached_takeaways"] else ""
 
-        notes = self.ask(label, _notes_prompt(self.document_id, text, part, parts), problem)
+        notes = self.ask(label, _notes_prompt(self.document_id, text, part, parts, self.headings), problem)
         if notes:
+            headings = [section["heading"] for section in notes["sections"]]
+            self.headings.extend(headings)
+            print(f"[summary] {label} headings={_loggable(headings)}")
             return [notes]
         if may_split and len(text) >= MIN_SPLIT_CHARS:
             self.splits += 1
@@ -224,6 +249,27 @@ class _Generation:
         if not notes:
             raise ValueError(f"Summary model did not return a document overview with key takeaways. Last error: {self.last_error}")
         return notes
+
+
+def _loggable(headings: list[str]) -> list[str]:
+    """Generated headings only, shortened: never section content or document text."""
+    return [heading[:MAX_HEADING_LOG_CHARS] for heading in headings]
+
+
+def _assembled_sections(replies: list[dict]) -> tuple[list[dict], dict]:
+    """All replies' sections in source order, with repeated headings made specific where their content allows."""
+    sections, part_starts = [], set()
+    for notes in replies:
+        if sections:
+            part_starts.add(len(sections))
+        sections.extend(notes["sections"])
+    sections, renamed = rename_repeated_headings(sections)
+    sections = merge_sections(sections, part_starts)
+    kept = repeated_headings(sections)
+    print(f"[summary] merged headings={_loggable([section['heading'] for section in sections])}"
+          + (f" renamed={[tuple(_loggable(list(pair))) for pair in renamed]}" if renamed else "")
+          + (f" repeated_headings_kept={_loggable(kept)} (no clear subject in their content)" if kept else ""))
+    return sections, {"headings_renamed": len(renamed), "repeated_headings_kept": len(kept)}
 
 
 def _has_overview(notes: dict) -> bool:
@@ -283,7 +329,7 @@ def generate_document_summary(owner_id: str, document_id: str, model_id: str | N
     notes_started = time.perf_counter()
     replies = [notes for number, part in enumerate(parts, start=1)
                for notes in generation.part_notes(part, number, len(parts), f"part={number}/{len(parts)}")]
-    sections = merge_sections([section for notes in replies for section in notes["sections"]])
+    sections, heading_metrics = _assembled_sections(replies)
     notes_ms = round((time.perf_counter() - notes_started) * 1000)
     overview_started = time.perf_counter()
     # The single call already wrote the overview and takeaways; otherwise one short call adds them.
@@ -296,7 +342,7 @@ def generate_document_summary(owner_id: str, document_id: str, model_id: str | N
     metrics = {"chunk_retrieval_ms": retrieval_ms, "notes_ms": notes_ms, "overview_ms": overview_ms,
                "llm_calls": generation.calls, "llm_retries": generation.retries, "split_parts": generation.splits,
                "document_chars": len(text), "document_parts": len(parts), "page_noise_lines_removed": removed_lines,
-               "flagged_sections": flagged, "usage": generation.usage}
+               "flagged_sections": flagged, **heading_metrics, "usage": generation.usage}
     persistence_started = time.perf_counter()
     stored = save_summary(identity, stored_notes, final_summary, metrics)
     metrics["persistence_ms"] = round((time.perf_counter() - persistence_started) * 1000)
