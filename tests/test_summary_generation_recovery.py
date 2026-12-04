@@ -1,124 +1,163 @@
-"""Regression: Summary v6 topic notes when a call aborts (Ollama "token repeat limit reached").
-
-A raised error loses every topic of the batch call. Retries must change the sampling, shrink the
-request to one topic, and finally drop the derived-subsection contract for that topic, without losing
-evidence or accepting an incomplete summary.
-"""
-import json
+"""Document-based Summary generation: number of LLM calls, recovery of a failed call, nothing partial saved."""
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
-from backend import summary_service
-from tests.test_summary_derived_sections import EVIDENCE, TOPICS
+from backend import auth_store, indexed_document_store, summary_service, summary_store
 
 REPEAT = RuntimeError("prediction aborted, token repeat limit reached (status code: -1)")
+TAKEAWAYS = "\n# Key Takeaways\n- One point\n- Two point\n- Three point\n- Four point"
 
 
-class FakeResponse:
-    def __init__(self, content):
-        self.content, self.usage_metadata, self.response_metadata = content, {}, {}
+class Response:
+    def __init__(self, content, done_reason="stop"):
+        self.content, self.usage_metadata = content, {"input_tokens": 10, "output_tokens": 5}
+        self.response_metadata = {"done_reason": done_reason}
 
 
-def _reply(topic_ids, sections=None):
-    return json.dumps({"topics": [{"topic_id": topic_id,
-                                   "overview": "Round robin and shortest job first schedule ready processes.",
-                                   "subsections": sections or []} for topic_id in topic_ids]})
+class ScriptedLlm:
+    """Replies from `script` by call number (an exception is raised); other calls get a complete reply."""
+    script: dict = {}
+    prompts: list = []
+    clients: list = []
+    temperatures: list = []
+
+    def __init__(self, **kwargs):
+        self.kwargs = kwargs
+        ScriptedLlm.clients.append(kwargs)
+
+    def invoke(self, prompt):
+        ScriptedLlm.prompts.append(prompt)
+        ScriptedLlm.temperatures.append(self.kwargs["temperature"])
+        number = len(ScriptedLlm.prompts)
+        reply = ScriptedLlm.script.get(number)
+        if isinstance(reply, Exception):
+            raise reply
+        if reply is not None:
+            return reply
+        if "STUDY NOTES:" in prompt:
+            return Response("# Document Overview\nBig picture." + TAKEAWAYS)
+        notes = f"## Subject {number}\nThe scheduler orders ready work, case {chr(64 + number)}."
+        return Response(f"# Document Overview\nBig picture.\n{notes}{TAKEAWAYS}" if "# Document Overview" in prompt else notes)
 
 
-def _topic_ids(prompt):
-    return [line.split(":", 1)[1].strip() for line in prompt.splitlines() if line.startswith("TOPIC_ID:")]
+def _text(size: int) -> str:
+    lines = [f"Fact {index}: the scheduler orders ready work." for index in range(size // 40)]
+    return "\n".join(lines)[:size]
 
 
-class Recorder:
-    """make_llm factory: records each attempt's options and every prompt; `answer(prompt)` replies."""
-
-    def __init__(self, answer):
-        self.answer, self.options, self.prompts = answer, [], []
-
-    def __call__(self, options):
-        self.options.append(options)
-        recorder = self
-
-        class _Llm:
-            def invoke(self, prompt):
-                recorder.prompts.append(prompt)
-                reply = recorder.answer(prompt)
-                if isinstance(reply, Exception):
-                    raise reply
-                return FakeResponse(reply)
-        return _Llm()
-
-
-class DerivedTopicRecoveryTests(unittest.TestCase):
+class SummaryGenerationTests(unittest.TestCase):
     def setUp(self):
-        self.evidence = [(topic, EVIDENCE[topic["topic_id"]]) for topic in TOPICS]
-        self.assertEqual(summary_service._derive_flags(self.evidence), [False, True, False])
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        db = Path(self.temp.name) / "summary.db"
+        for patcher in (patch.object(auth_store, "DATABASE_PATH", db), patch.object(indexed_document_store, "DATABASE_PATH", db),
+                        patch.object(summary_store, "DATABASE_PATH", db),
+                        patch.object(indexed_document_store, "INDEXED_FILES_PATH", Path(self.temp.name) / "missing.json")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.owner = auth_store.create_user("Rec", "recovery@example.com", "long-password-r")["id"]
+        # Many extracted topics: they must not influence the number of calls.
+        indexed_document_store.upsert_indexed_document(self.owner, "doc.pdf", {
+            "hash": "h", "chunks": 1, "path": "doc.pdf", "topic_schema_version": 8,
+            "topics": [{"topic_id": f"topic_{n}", "name": f"Topic {n}"} for n in range(25)]})
 
-    def run_generation(self, answer):
-        recorder = Recorder(answer)
-        result = summary_service._generate_topic_summaries(recorder, "notes.pdf", TOPICS, self.evidence)
-        return result, recorder
+    def run_summary(self, size, script=None, text=None):
+        ScriptedLlm.script, ScriptedLlm.prompts, ScriptedLlm.clients, ScriptedLlm.temperatures = script or {}, [], [], []
+        chunks = [{"content": text or _text(size), "metadata": {"page": 0, "start_index": 0}}]
+        with patch.object(summary_service, "ChatOllama", ScriptedLlm), \
+             patch.object(summary_service, "get_document_chunks", return_value=chunks), \
+             patch.object(summary_service, "resolve_generation_model", return_value="runtime"):
+            return summary_service.generate_document_summary(self.owner, "doc.pdf", model_id="m", regenerate=True)
 
-    def test_derived_topic_that_keeps_aborting_gets_a_plain_note_on_the_last_attempt(self):
-        def answer(prompt):
-            ids = _topic_ids(prompt)
-            if "topic_sched" in ids and summary_service.DERIVE_SECTIONS_MARKER in prompt:
-                return REPEAT   # every request that asks this topic for derived subsections aborts
-            return _reply(ids)
+    def cached(self):
+        with patch.object(summary_service, "resolve_generation_model", return_value="runtime"):
+            return summary_service.generate_document_summary(self.owner, "doc.pdf", model_id="m", cache_only=True)
 
-        (summaries, metrics), recorder = self.run_generation(answer)
-        self.assertEqual([item["topic_id"] for item in summaries], ["topic_paging", "topic_sched", "topic_terms"])
-        self.assertEqual(metrics["plain_fallback_topics"], ["topic_sched"])
-        self.assertEqual([_topic_ids(prompt) for prompt in recorder.prompts], [
-            ["topic_paging", "topic_sched", "topic_terms"], ["topic_paging", "topic_sched", "topic_terms"],
-            ["topic_paging"], ["topic_sched"], ["topic_terms"], ["topic_sched"]])
-        last = recorder.prompts[-1]
-        self.assertNotIn(summary_service.DERIVE_SECTIONS_MARKER, last)
-        self.assertIn("REQUIRED_SUBTOPICS_IN_ORDER: []", last)
-        # Same evidence as the derived request: nothing is dropped from the topic.
-        self.assertIn(EVIDENCE["topic_sched"][0]["content"].strip()[:summary_service.MAX_CHARS_PER_CHUNK], last)
-        self.assertEqual(len(recorder.options), summary_service.SUMMARY_TOPIC_ATTEMPTS)
+    @staticmethod
+    def document_text(prompt):
+        return prompt.split("DOCUMENT TEXT:\n", 1)[1].rsplit("\nEND OF DOCUMENT TEXT", 1)[0]
 
-    def test_plain_attempt_ignores_derived_headings(self):
-        def answer(prompt):
-            ids = _topic_ids(prompt)
-            if summary_service.DERIVE_SECTIONS_MARKER in prompt:
-                return REPEAT
-            # A stray derived heading in the plain reply has no required subtopic to bind to.
-            return _reply(ids, [{"heading": "Round Robin", "content_type": "paragraph",
-                                 "paragraph": "Each ready process gets a fixed time quantum in turn."}])
+    def test_short_document_is_one_plain_text_call(self):
+        result = self.run_summary(20000)
+        self.assertEqual((len(ScriptedLlm.prompts), result["metrics"]["llm_calls"], result["metrics"]["document_parts"]), (1, 1, 1))
+        [client] = ScriptedLlm.clients
+        self.assertNotIn("format", client)   # no JSON mode
+        self.assertEqual((client["num_ctx"], client["num_predict"], client["temperature"]),
+                         (summary_service.SUMMARY_NUM_CTX, summary_service.SUMMARY_OUTPUT_TOKENS, 0))
 
-        (summaries, _metrics), _recorder = self.run_generation(answer)
-        self.assertEqual(summaries[1]["subsections"], [])
+    def test_long_document_uses_one_call_per_consecutive_part_plus_one(self):
+        text = _text(60000)
+        result = self.run_summary(0, text=text)
+        self.assertEqual(result["metrics"]["llm_calls"], 4)   # 3 parts + overview, for 25 extracted topics
+        parts = [self.document_text(prompt) for prompt in ScriptedLlm.prompts[:3]]
+        self.assertEqual("".join("".join(parts).split()), "".join(text.split()))   # every line, once, in order
+        self.assertEqual([item["topic_name"] for item in result["topic_summaries"]], ["Subject 1", "Subject 2", "Subject 3"])
+        self.assertTrue(all(name in ScriptedLlm.prompts[3] for name in ("## Subject 1", "## Subject 2", "## Subject 3")))
+        self.assertEqual(result["final_summary"], {"overview": "Big picture.",
+                                                   "key_takeaways": ["One point", "Two point", "Three point", "Four point"]})
 
-    def test_derived_topic_recovered_alone_keeps_its_derived_sections(self):
-        sections = [
-            {"heading": "Round Robin", "content_type": "paragraph",
-             "paragraph": "Each ready process gets a fixed time quantum in turn and returns to the tail of the queue."},
-            {"heading": "Shortest Job First", "content_type": "paragraph",
-             "paragraph": "The process with the smallest estimated burst runs first, minimizing average waiting time."},
-        ]
+    def test_repeat_limit_is_retried_with_other_sampling_for_that_part_only(self):
+        result = self.run_summary(60000, {2: REPEAT})
+        self.assertEqual((result["metrics"]["llm_calls"], result["metrics"]["llm_retries"]), (5, 1))
+        self.assertEqual(ScriptedLlm.prompts[1], ScriptedLlm.prompts[2])
+        self.assertEqual(ScriptedLlm.temperatures, [0, 0, 0.3, 0, 0])
+        self.assertEqual({(client["model"], client["num_ctx"], client["num_predict"]) for client in ScriptedLlm.clients},
+                         {("runtime", summary_service.SUMMARY_NUM_CTX, summary_service.SUMMARY_OUTPUT_TOKENS)})   # no model reload
 
-        def answer(prompt):
-            ids = _topic_ids(prompt)
-            if len(ids) > 1:
-                return REPEAT
-            return _reply(ids, sections if ids == ["topic_sched"] else None)
+    def test_text_that_fails_twice_is_summarized_in_two_halves(self):
+        text = _text(10000)
+        result = self.run_summary(0, {1: REPEAT, 2: Response("no headings at all")}, text=text)
+        self.assertEqual((result["metrics"]["llm_calls"], result["metrics"]["split_parts"]), (5, 1))   # 2 failed, 2 halves, overview
+        halves = [self.document_text(prompt) for prompt in ScriptedLlm.prompts[2:4]]
+        self.assertEqual("".join("".join(halves).split()), "".join(text.split()))
+        self.assertEqual(len(result["topic_summaries"]), 2)
 
-        (summaries, metrics), recorder = self.run_generation(answer)
-        self.assertEqual([section["subtopic_name"] for section in summaries[1]["subsections"]],
-                         ["Round Robin", "Shortest Job First"])
-        self.assertEqual(metrics["plain_fallback_topics"], [])
-        self.assertIn(summary_service.DERIVE_SECTIONS_MARKER, recorder.prompts[3])   # topic_sched alone, still derived
+    def test_reply_cut_off_at_the_output_limit_is_not_accepted_as_complete(self):
+        cut = Response("# Document Overview\nBig picture.\n## First\nOnly the beginning", done_reason="length")
+        result = self.run_summary(10000, {1: cut})
+        self.assertEqual(result["metrics"]["llm_calls"], 4)   # no identical retry: straight to two halves + overview
+        self.assertNotIn("First", [item["topic_name"] for item in result["topic_summaries"]])
 
-    def test_success_on_the_first_call_is_unchanged(self):
-        (summaries, metrics), recorder = self.run_generation(lambda prompt: _reply(_topic_ids(prompt)))
-        self.assertEqual(len(summaries), 3)
-        self.assertEqual((metrics["topic_calls"], metrics["topic_retries"]), (1, 0))
-        self.assertEqual(recorder.options, [{}])
+    def test_reply_cut_off_inside_the_takeaways_keeps_the_finished_parts(self):
+        cut = Response("# Document Overview\nBig picture.\n## Scheduling\nThe scheduler orders ready work."
+                       "\n# Key Takeaways\n- One point\n- Two point\n- Three point\n- Fo", done_reason="length")
+        result = self.run_summary(10000, {1: cut})
+        self.assertEqual(result["metrics"]["llm_calls"], 1)
+        self.assertEqual(result["final_summary"]["key_takeaways"], ["One point", "Two point", "Three point"])
 
-    def test_invalid_reply_on_every_attempt_raises_instead_of_saving_a_partial_summary(self):
-        with self.assertRaisesRegex(ValueError, r"3 of 3 topics after 4 attempts"):
-            self.run_generation(lambda _prompt: "not json")
+    def test_heading_that_only_copies_the_layout_example_is_retried(self):
+        result = self.run_summary(2000, {1: Response("# Document Overview\nBig.\n## Heading of the first main section\nText." + TAKEAWAYS)})
+        self.assertEqual((result["metrics"]["llm_calls"], result["metrics"]["llm_retries"]), (2, 1))
+        self.assertTrue(all(item["topic_name"] for item in result["topic_summaries"]))
+
+    def test_missing_overview_or_takeaways_costs_one_short_call_not_a_new_summary(self):
+        result = self.run_summary(5000, {1: Response("## Scheduling\nThe scheduler orders ready work.")})
+        self.assertEqual(result["metrics"]["llm_calls"], 2)
+        self.assertIn("STUDY NOTES:", ScriptedLlm.prompts[1])
+        self.assertEqual([item["topic_name"] for item in result["topic_summaries"]], ["Scheduling"])
+
+    def test_persistent_failure_is_bounded_and_keeps_the_saved_summary(self):
+        saved = self.run_summary(10000)
+        with self.assertRaisesRegex(ValueError, r"part=1/1 half=1/2\. Last error: .*token repeat limit"):
+            self.run_summary(10000, {number: REPEAT for number in range(1, 50)})
+        self.assertEqual(len(ScriptedLlm.prompts), 4)
+        self.assertEqual(self.cached()["summary_id"], saved["summary_id"])
+
+    def test_a_later_part_failing_saves_nothing(self):
+        with self.assertRaises(ValueError):
+            self.run_summary(60000, {number: REPEAT for number in range(3, 50)})
+        self.assertEqual(self.cached()["status"], "not_generated")
+
+    def test_unsupported_content_is_flagged_not_hidden(self):
+        reply = Response("# Document Overview\nBig picture.\n## Scheduling\nThe scheduler orders ready work.\n"
+                         "## Invented\nQuantum compilers entangle photons since 1987." + TAKEAWAYS)
+        result = self.run_summary(5000, {1: reply})
+        good, invented = result["topic_summaries"]
+        self.assertEqual(good["grounding_warnings"], [])
+        self.assertEqual(invented["grounding_warnings"], ["low_lexical_support_from_document", "numbers_not_in_document: 1987"])
+        self.assertEqual(result["metrics"]["flagged_sections"], 1)
 
 
 if __name__ == "__main__":

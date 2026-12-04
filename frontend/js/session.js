@@ -442,11 +442,12 @@ function renderDocumentSummary(summary) {
     const section = document.createElement("section"); section.className = "summary-topic";
     if (!genericOnly) {
       const heading = document.createElement("h3"); heading.textContent = topic.topic_name || topic.topic_id; section.appendChild(heading);
-      const copy = document.createElement("p"); copy.className = "summary-topic-overview"; copy.textContent = topic.overview; section.appendChild(copy);
+      const copy = document.createElement("p"); copy.className = "summary-topic-overview"; copy.textContent = topic.overview; if (topic.overview) section.appendChild(copy);
     }
     (topic.subsections || []).forEach((subtopic) => {
       const subsection = document.createElement("section"); subsection.className = "summary-subsection";
-      const subheading = document.createElement("h4"); subheading.textContent = subtopic.subtopic_name || subtopic.subtopic_id; subsection.appendChild(subheading);
+      const subheading = document.createElement("h4"); subheading.textContent = subtopic.subtopic_name || subtopic.subtopic_id;
+      if (subtopic.subtopic_name !== "") subsection.appendChild(subheading);   // "" = a block directly under the section heading
       const content = renderSummaryContent(subtopic.content); if (content) subsection.appendChild(content); section.appendChild(subsection);
     });
     if (section.children.length) summaryContent.appendChild(section);

@@ -97,19 +97,16 @@ class PromptRenderingTest(unittest.TestCase):
         self.assertTrue(prompt.endswith("Recent conversation (for references only, not evidence):\nH\n\n"
                                         "Context:\nC\n\nQuestion:\nQ\n\nAnswer:\n"))
 
-    def test_summary_topic_prompt_switches_derived_sections(self):
-        topic = {"topic_id": "t1", "name": "Locks", "subtopics": []}
-        chunks = [{"content": "Mutex", "metadata": {"chunk_id": "c1", "page": 1}}]
-        derived = summary_service._topic_prompt("doc.pdf", [(topic, chunks)])
-        self.assertIn("empty subsections list.\nA topic block marked SUBSECTIONS: DERIVE_FROM_EVIDENCE", derived)
-        self.assertIn("too short to divide.\n\nNever create placeholder", derived)
-        self.assertIn('{"heading":"short evidence-based heading","content_type"', derived)
-        required = summary_service._topic_prompt("doc.pdf", [(topic, chunks)], False)
-        self.assertIn("empty subsections list.\nNever create placeholder", required)
-        self.assertIn('{"subtopic_id":"exact id","content_type"', required)
-        self.assertTrue(required.endswith("DOCUMENT: doc.pdf\n\nTOPIC_ID: t1\nTOPIC_NAME: Locks\n"
-                                          "REQUIRED_SUBTOPICS_IN_ORDER: []\nEVIDENCE:\n"
-                                          "[chunk_id=c1 page=1 subtopic_id=TOPIC_LEVEL]\nMutex\nEND_TOPIC"))
+    def test_summary_notes_prompt_switches_between_whole_document_and_part(self):
+        whole = summary_service._notes_prompt("doc.pdf", "A {mutex} protects data.", 1, 1)
+        self.assertIn("It is the complete document.", whole)
+        self.assertIn("# Document Overview\n", whole)
+        self.assertIn("# Key Takeaways\n", whole)
+        self.assertTrue(whole.endswith("DOCUMENT: doc.pdf\nDOCUMENT TEXT:\nA {mutex} protects data.\nEND OF DOCUMENT TEXT"))
+        part = summary_service._notes_prompt("doc.pdf", "A mutex protects data.", 2, 3)
+        self.assertIn("It is part 2 of 3 of one document", part)
+        self.assertNotIn("# Document Overview", part)
+        self.assertNotIn("# Key Takeaways", part)
 
     def test_flashcard_prompt_languages(self):
         groups = [({"topic_id": "t1", "name": "Locks"}, [{"content": "Mutex", "metadata": {"chunk_id": "c1"}}])]

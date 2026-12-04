@@ -1,6 +1,6 @@
-"""Regression tests for Summary evidence (_summary_topic_evidence).
+"""Regression tests for contiguous topic evidence (_summary_topic_evidence), used by Flashcards.
 
-Summary needs each topic's text exactly once and complete. The shared membership seeds used by Quiz and
+It needs each topic's text exactly once and complete. The shared membership seeds used by Quiz and
 Flashcards (get_schema_topic_evidence) repeat CHUNK_OVERLAP text, drop topic-level text in chunks that
 also touch a subtopic, and label fragments with the chunk's primary subtopic.
 """
@@ -101,16 +101,6 @@ class SummaryEvidenceTests(unittest.TestCase):
         self.assertTrue(in_subtopic.startswith("Scheduling Criteria"))
         self.assertNotIn("intro note", in_subtopic)
         self.assertEqual(topic_level + in_subtopic, self.expected_text(topic))   # nothing outside both is lost
-
-    def test_prompt_labels_follow_the_subtopic_each_piece_belongs_to(self):
-        topic = self.topic("Section 1")
-        subtopic_id = topic["subtopics"][0]["subtopic_id"]
-        evidence = self.evidence(topic)
-        prompt = summary_service._topic_prompt("notes.pdf", [(topic, evidence)], False)
-        for item in evidence:
-            expected = subtopic_id if "criteria note" in item["content"] or "Scheduling Criteria" in item["content"] \
-                else "TOPIC_LEVEL"
-            self.assertIn(f"subtopic_id={expected}]\n{item['content'].strip()[:60]}", prompt)
 
     def test_legacy_topic_without_boundary_keeps_primary_chunk_lookup(self):
         legacy = {"topic_id": "topic_001", "name": "Legacy", "subtopics": []}

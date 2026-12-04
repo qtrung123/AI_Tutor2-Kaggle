@@ -117,15 +117,14 @@ class GenerationFeatureSettingsTests(unittest.TestCase):
 
     def test_summary_keeps_qwen_resident_with_its_large_window(self):
         CapturingLlm.replies = [
-            '{"topics":[{"topic_id":"alpha","overview":"Alpha evidence explains the alpha concept.","subsections":[]},'
-            '{"topic_id":"beta","overview":"Beta evidence explains the beta concept.","subsections":[]}]}',
-            '{"overview":"Alpha and beta concepts.","key_takeaways":["alpha concept","beta concept","alpha evidence","beta evidence"]}',
+            "## Alpha\nAlpha evidence explains the alpha concept.",   # no overview: the second call adds it
+            "# Document Overview\nAlpha and beta concepts.\n# Key Takeaways\n- alpha concept\n- beta concept\n- alpha evidence",
         ]
         with patch.object(summary_service, "ChatOllama", CapturingLlm), \
-             patch.object(summary_service, "get_topic_chunks", side_effect=self.chunks), \
+             patch.object(summary_service, "get_document_chunks", side_effect=lambda d, o: self.chunks(d, "alpha", o)), \
              patch.object(summary_service, "resolve_generation_model", return_value=config.CHAT_MODEL):
             summary_service.generate_document_summary(self.owner, "notes.pdf", model_id="qwen-2.5-7b", regenerate=True)
-        self.assertEqual(len(CapturingLlm.built), 1)   # one client for every topic batch and the synthesis
+        self.assertEqual(len(CapturingLlm.built), 1)   # one client for the notes and the overview call
         self.assertEqual(CapturingLlm.built[0]["keep_alive"], config.GENERATION_KEEP_ALIVE)
         self.assertEqual(CapturingLlm.built[0]["num_ctx"], summary_service.SUMMARY_NUM_CTX)
 

@@ -1,0 +1,19 @@
+The STUDY NOTES below cover one document from beginning to end. Using ONLY these notes, write the document's overview and its key takeaways for a student.
+
+- Overview: one paragraph of 3 to 5 sentences giving the big picture: what the document teaches and how its subjects build on one another. Do not list the sections one by one.
+- Key takeaways: 4 to 7 bullets from across the whole document, each one distinct fact, principle, method or result worth remembering, worded differently from the overview.
+- Add no outside knowledge. Leave out course logistics, names of people and institutions, URLs and licence text.
+
+Write in the language of the notes. Use plain Markdown with exactly this layout, keep both headings in English, and write nothing before or after it:
+
+# Document Overview
+(the paragraph)
+
+# Key Takeaways
+- (first takeaway)
+- (next takeaway)
+
+DOCUMENT: {document_id}
+STUDY NOTES:
+{notes}
+END OF STUDY NOTES

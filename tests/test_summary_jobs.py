@@ -5,6 +5,7 @@ Cloudflare the request hit 524 even though the backend kept going and saved the 
 POST /api/summary/generate returns 202 + job_id at once and the client polls /api/summary/jobs/{id}.
 """
 
+import shutil
 import sqlite3
 import tempfile
 import threading
@@ -20,6 +21,7 @@ from fastapi.testclient import TestClient
 from backend import auth_store, indexed_document_store, summary_jobs, summary_service, summary_store
 from backend.api import summary as summary_api
 from backend.api.deps import require_current_user
+from test_summary_generic_topic_ui import render, texts
 
 
 class FakeResponse:
@@ -34,9 +36,8 @@ class FakeLlm:
         pass
 
     def invoke(self, prompt):
-        if "ORDERED TOPIC SUMMARIES" in prompt:
-            return FakeResponse('{"overview":"Whole document overview.","key_takeaways":["One point","Two point","Three point","Four point"]}')
-        return FakeResponse('{"topics":[{"topic_id":"topic_a","overview":"Evidence topic_a is summarized.","subsections":[]}]}')
+        return FakeResponse("# Document Overview\nWhole document overview.\n\n## Topic A\nEvidence is summarized.\n\n"
+                            "# Key Takeaways\n- One point\n- Two point\n- Three point\n- Four point")
 
 
 class SummaryJobTests(unittest.TestCase):
@@ -52,7 +53,7 @@ class SummaryJobTests(unittest.TestCase):
             patch.object(summary_jobs, "prepare_generation_model", return_value={}),
             patch.object(summary_service, "ChatOllama", FakeLlm),
             patch.object(summary_service, "resolve_generation_model", side_effect=lambda model: f"runtime-{model}"),
-            patch.object(summary_service, "get_topic_chunks", side_effect=self.chunks),
+            patch.object(summary_service, "get_document_chunks", side_effect=self.chunks),
         ]
         for item in self.patches:
             item.start()
@@ -79,9 +80,9 @@ class SummaryJobTests(unittest.TestCase):
         self.temp.cleanup()
 
     @staticmethod
-    def chunks(document_id, topic_id, owner_id):
-        return [{"content": f"Evidence {topic_id}", "metadata": {"owner_id": owner_id, "document_id": document_id,
-                                                               "topic_id": topic_id, "chunk_id": f"{topic_id}-1", "chunk": 0}}]
+    def chunks(document_id, owner_id):
+        return [{"content": "Evidence for topic A.", "metadata": {"owner_id": owner_id, "document_id": document_id,
+                                                                  "page": 0, "start_index": 0, "chunk_id": "c1", "chunk": 0}}]
 
     def slow_generation(self, owner_id, document_id, model_id=None, regenerate=False):
         """Real generation + persistence, held at the gate to stand in for a slow LLM."""
@@ -116,6 +117,24 @@ class SummaryJobTests(unittest.TestCase):
             done = self.wait_for(body["job_id"])
         self.assertEqual(done["status"], "complete")
         self.assertEqual(done["summary"]["final_summary"]["overview"], "Whole document overview.")
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_generated_notes_travel_through_the_api_to_the_rendered_page(self):
+        reply = FakeResponse("# Document Overview\nBig picture.\n\n## Sorting\nSorting orders items.\n- Stable sorts keep ties.\n\n"
+                             "| Case | Time |\n|---|---|\n| Best | n |\n\n### Example\nCards are sorted by hand.\n\n"
+                             "# Key Takeaways\n- One\n- Two\n- Three")
+        with patch.object(FakeLlm, "invoke", return_value=reply):
+            summary = self.wait_for(self.start().json()["job_id"])["summary"]
+        for key in ("summary_id", "document_id", "model", "summary_version", "topic_summaries", "final_summary", "metrics", "cache_hit"):
+            self.assertIn(key, summary)
+        rows = render(summary)
+        self.assertEqual(texts(rows, class_name="summary-overview"), ["Big picture."])
+        self.assertEqual(texts(rows, tag="h3"), ["Sorting", "Summary & Key Takeaways"])
+        self.assertEqual(texts(rows, tag="h4"), ["Example"])
+        self.assertEqual(texts(rows, class_name="summary-topic-overview"), ["Sorting orders items."])
+        self.assertEqual(texts(rows, tag="li"), ["Stable sorts keep ties.", "One", "Two", "Three"])
+        self.assertEqual(texts(rows, tag="th") + texts(rows, tag="td"), ["Case", "Time", "Best", "n"])
+        self.assertIn("Cards are sorted by hand.", texts(rows, tag="p"))
 
     def test_completed_job_returns_the_existing_persisted_summary_format(self):
         job_id = self.start().json()["job_id"]
