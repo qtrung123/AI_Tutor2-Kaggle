@@ -1,8 +1,8 @@
 """Real-browser layout test for Study Session -> Summary (headless Chrome, mock API from
-tests/test_flashcard_ui_states.py). The Summary column fills the panel instead of stopping at a fixed
-760px and leaving an empty band on the right; running text keeps a readable measure (~75ch at most);
-wide panels place subsections side by side (at most two columns) with tables across the full width;
-the Document Overview, topics and takeaways share one left edge. Desktop (1440px) and phone (390px).
+tests/test_flashcard_ui_states.py). The Summary is one content column: overview, section text and bullets
+use at least 85% of the panel (a section with a single block used to sit in the left half of a two-column
+grid), with a limit on very wide panels; tables use the full width; blocks without a subheading line up
+with the section text; the Regenerate button stays top right. Desktop (1440 and 1920px) and phone (390px).
 Skipped without Chrome.
 """
 
@@ -32,6 +32,9 @@ SUMMARY = {
              {"subtopic_id": "s3", "subtopic_name": "Comparison",
               "content": {"type": "table", "headers": ["Algorithm", "Preemptive"], "rows": [["FCFS", "No"], ["RR", "Yes"]]}},
          ]},
+        {"topic_id": "section_2", "topic_name": "Deadlock", "overview": "Deadlock stops a set of processes forever. " * 4,
+         "subsections": [{"subtopic_id": "section_2_1", "subtopic_name": "",   # document-based notes: one untitled bullet block
+                          "content": {"type": "bullets", "items": ["All four conditions must hold at once. " * 6, "Ordering locks prevents it."]}}]},
     ],
 }
 
@@ -47,23 +50,19 @@ DRIVER = r"""
     await sleep(1500);
     await openStudySession("lecture.pdf", "summary"); await sleep(400);
     summaryLoading.hidden = true; summaryGenerate.hidden = true; summaryError.hidden = true;
-    renderDocumentSummary(SUMMARY_JSON); await sleep(200);
+    renderDocumentSummary(SUMMARY_JSON); regenerateSummaryButton.hidden = false; await sleep(200);
     const panel = document.querySelector(".summary-panel"), content = document.getElementById("summary-content");
     const cs = getComputedStyle(panel), pr = panel.getBoundingClientRect();
     const innerRight = pr.right - parseFloat(cs.paddingRight), innerWidth_ = innerRight - pr.left - parseFloat(cs.paddingLeft);
-    // Line length in characters: an element's width over the width of "0" in its own font.
-    const chars = (el) => { const probe = document.createElement("span"); probe.style.font = getComputedStyle(el).font;
-      probe.style.position = "absolute"; probe.style.visibility = "hidden"; probe.textContent = "0".repeat(20);
-      document.body.appendChild(probe); const ch = probe.getBoundingClientRect().width / 20; probe.remove();
-      return Math.round(el.getBoundingClientRect().width / ch); };
+    const share = (el) => Math.round(100 * el.getBoundingClientRect().width / innerWidth_);
     const left = (selector) => Math.round(document.querySelector(selector).getBoundingClientRect().left);
     const textSubsections = [...document.querySelectorAll(".summary-subsection")].filter((el) => !el.querySelector(".summary-table-wrap"));
     out.layout = {
       unusedRight: Math.round(innerRight - content.getBoundingClientRect().right),
-      overviewChars: chars(document.querySelector(".summary-overview")),
-      topicOverviewChars: chars(document.querySelector(".summary-topic-overview")),
-      subsectionChars: textSubsections.map((el) => chars(el.querySelector("p"))),
-      subsectionColumns: new Set(textSubsections.map((el) => Math.round(el.getBoundingClientRect().left))).size,
+      textShares: [...document.querySelectorAll(".summary-overview, .summary-topic-overview"), ...textSubsections].map(share),
+      subsectionColumns: new Set(textSubsections.map((el) => Math.round(el.getBoundingClientRect().top))).size === textSubsections.length ? 1 : 2,
+      untitledBulletsLeft: left(".summary-topic:nth-of-type(2) .summary-subsection-bullets"),
+      button: (() => { const b = regenerateSummaryButton.getBoundingClientRect(); return {right: Math.round(innerRight - b.right), bottom: b.bottom, textTop: content.getBoundingClientRect().top}; })(),
       tableShare: Math.round(100 * document.querySelector(".summary-table-wrap").getBoundingClientRect().width / innerWidth_),
       lefts: [left(".summary-heading h2"), left(".summary-overview"), left(".summary-topic h3"), left(".summary-final-takeaways")],
       overviewFontPx: parseFloat(getComputedStyle(document.querySelector(".summary-overview")).fontSize),
@@ -118,11 +117,15 @@ class SummaryLayoutAssertions:
         self.assertGreaterEqual(self.out["layout"]["tableShare"], 90)   # tables use the full width
         self.assertFalse(self.out["layout"]["overflowX"])
 
-    def test_text_keeps_a_readable_measure(self):
+    def test_text_is_one_column_with_aligned_bullets(self):
         layout = self.out["layout"]
-        for count in [layout["overviewChars"], layout["topicOverviewChars"], *layout["subsectionChars"]]:
-            self.assertLessEqual(count, 80)
+        self.assertEqual(layout["subsectionColumns"], 1)
+        self.assertEqual(layout["untitledBulletsLeft"], layout["lefts"][1])
         self.assertGreaterEqual(layout["overviewFontPx"], 16)
+
+    def test_regenerate_button_sits_above_the_text(self):
+        button = self.out["layout"]["button"]
+        self.assertLessEqual(button["bottom"], button["textTop"])
 
     def test_sections_share_one_left_edge(self):
         self.assertEqual(len(set(self.out["layout"]["lefts"])), 1)
@@ -134,9 +137,22 @@ class SummaryLayoutDesktopTests(SummaryLayoutAssertions, unittest.TestCase):
     def setUpClass(cls):
         cls.out = run_at_width(1440, 1000)
 
-    def test_wide_panel_places_subsections_side_by_side(self):
-        self.assertEqual(self.out["layout"]["subsectionColumns"], 2)
-        self.assertGreaterEqual(min(self.out["layout"]["subsectionChars"]), 45)   # columns stay comfortably wide
+    def test_text_uses_most_of_the_panel(self):
+        self.assertGreaterEqual(min(self.out["layout"]["textShares"]), 85)
+
+    def test_button_is_at_the_right_edge(self):
+        self.assertLessEqual(self.out["layout"]["button"]["right"], 4)
+
+
+@unittest.skipUnless(find_chrome(), "Chrome is not installed")
+class SummaryLayoutWideTests(SummaryLayoutAssertions, unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.out = run_at_width(1920, 1000)
+
+    def test_text_is_wide_but_limited_on_a_very_wide_panel(self):
+        for share in self.out["layout"]["textShares"]:
+            self.assertTrue(75 <= share <= 85, share)
 
 
 @unittest.skipUnless(find_chrome(), "Chrome is not installed")
@@ -145,8 +161,8 @@ class SummaryLayoutPhoneTests(SummaryLayoutAssertions, unittest.TestCase):
     def setUpClass(cls):
         cls.out = run_at_width(390, 1400)
 
-    def test_phone_uses_a_single_column(self):
-        self.assertEqual(self.out["layout"]["subsectionColumns"], 1)
+    def test_phone_text_uses_the_whole_panel(self):
+        self.assertGreaterEqual(min(self.out["layout"]["textShares"]), 95)
 
 
 if __name__ == "__main__":

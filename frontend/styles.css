@@ -3818,21 +3818,17 @@ body[data-page="documents"] .library-page .session-library .panel-heading { alig
 .tutor-launch-button { border-radius: var(--ds-radius); }
 body[data-page="session"] .quiz-landing-header h2 { font-size: var(--ds-text-xl); font-weight: var(--ds-weight-semibold); }
 body[data-page="session"] .quiz-landing-header p { color: var(--ds-text-3); }
-/* Summary: the column fills the panel (sections, dividers, tables and the takeaways box span its width);
-   running text keeps a readable measure, and on wide panels subsections sit side by side (at most two
-   columns) instead of leaving an empty band on the right. */
-#summary-content { --summary-measure: 75ch; max-width: none; }
-.summary-overview { max-width: var(--summary-measure); font-size: clamp(16px, 0.9rem + 0.2vw, 17px); line-height: 1.65; color: var(--ds-text); }
-.summary-topic-overview { max-width: var(--summary-measure); }
-.summary-topic { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, max(400px, calc((100% - 40px) / 2))), 1fr));
-  column-gap: 40px; align-items: start; }
-.summary-topic > h3, .summary-topic > .summary-topic-overview,
-.summary-topic > .summary-subsection:has(.summary-table-wrap) { grid-column: 1 / -1; }   /* tables use the full width */
-.summary-subsection > p, .summary-subsection-bullets { max-width: var(--summary-measure); }
-.summary-takeaways { columns: 2 320px; column-gap: 40px; margin: 0; }
+/* Summary: one content column that uses the panel's width. Text stops at a shared right edge,
+   at most 1000px or 80% of a very wide panel, so lines stay readable; dividers, tables and the takeaways box span the full width.
+   Blocks without their own subheading line up with the section text; titled ones keep the side rule. */
+#summary-content { --summary-measure: max(1000px, 80%); max-width: none; }
+.summary-overview, .summary-topic-overview, .summary-subsection:not(:has(.summary-table-wrap)) { max-width: var(--summary-measure); }
+.summary-overview { font-size: clamp(16px, 0.9rem + 0.2vw, 17px); line-height: 1.65; color: var(--ds-text); }
+.summary-subsection:not(:has(> h4)):not(.summary-subsection:has(> h4) ~ .summary-subsection) { margin-left: 0; padding-left: 0; border-left: 0; }
+.summary-takeaways { columns: 2 320px; column-gap: 40px; margin: 0; font-size: var(--ds-text-lg); }
 .summary-takeaways li { break-inside: avoid; margin-bottom: 6px; }
-.summary-topic h3 { font-size: var(--ds-text-lg); }
-.summary-topic-overview, .summary-subsection { line-height: 1.65; color: var(--ds-text-2); }
+.summary-topic h3, .summary-final-takeaways h3 { font-size: 18px; }
+.summary-topic-overview, .summary-subsection { font-size: var(--ds-text-lg); line-height: 1.65; color: var(--ds-text-2); }
 .summary-final-takeaways { border: 1px solid var(--ds-border); background: var(--ds-surface-2); }
 
 /* -- Phone width -- */
