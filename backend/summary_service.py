@@ -20,8 +20,8 @@ from backend.indexed_document_store import get_indexed_document
 from backend.model_registry import resolve_generation_model
 from backend.prompt_loader import load_prompt, render_prompt
 from backend.summary_document import (
-    document_pages, heading_key, merge_sections, parse_notes, rename_repeated_headings, repeated_headings, section_text,
-    split_text, stored_sections,
+    document_pages, heading_key, merge_sections, parse_notes, rename_repeated_headings, repair_broken_words,
+    repeated_headings, section_text, split_text, stored_sections,
 )
 from backend.summary_noise import drop_repeated_page_edge_lines
 from backend.summary_store import get_compatible_summary, save_summary
@@ -155,10 +155,11 @@ def _notes_prompt(document_id: str, text: str, part: int, parts: int, used_headi
     scope = ("It is the complete document." if whole else
              f"It is part {part} of {parts} of one document; the other parts are handled separately, so cover only this text."
              + _used_headings_note(used_headings or []))
-    max_sections = min(12, len(text) // 900 + 2)
+    # A low minimum: long background passages must not force extra sections.
+    min_sections, max_sections = min(3, max(1, len(text) // 7000)), min(10, len(text) // 1000 + 2)
     return render_prompt(
         "summary/document_notes.txt", scope=scope, document_id=document_id, text=text.strip(),
-        min_sections=min(6, max(1, len(text) // 2500)), max_sections=max_sections,
+        min_sections=min_sections, max_sections=max_sections,
         layout=load_prompt(f"summary/document_notes_layout_{'full' if whole else 'part'}.txt"),
     )
 
@@ -319,7 +320,7 @@ def generate_document_summary(owner_id: str, document_id: str, model_id: str | N
 
     retrieval_started = time.perf_counter()
     pages, removed_lines = drop_repeated_page_edge_lines(document_pages(get_document_chunks(document_id, owner_id)))
-    text = "\n\n".join(page_text.strip() for _page, page_text in pages if page_text.strip())
+    text, repaired_words = repair_broken_words("\n\n".join(page_text.strip() for _page, page_text in pages if page_text.strip()))
     if not text:
         raise ValueError("Document has no indexed text to summarize.")
     parts = split_text(text, SUMMARY_PART_CHARS)
@@ -342,6 +343,7 @@ def generate_document_summary(owner_id: str, document_id: str, model_id: str | N
     metrics = {"chunk_retrieval_ms": retrieval_ms, "notes_ms": notes_ms, "overview_ms": overview_ms,
                "llm_calls": generation.calls, "llm_retries": generation.retries, "split_parts": generation.splits,
                "document_chars": len(text), "document_parts": len(parts), "page_noise_lines_removed": removed_lines,
+               "broken_words_repaired": repaired_words,
                "flagged_sections": flagged, **heading_metrics, "usage": generation.usage}
     persistence_started = time.perf_counter()
     stored = save_summary(identity, stored_notes, final_summary, metrics)

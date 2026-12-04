@@ -6,7 +6,7 @@ from langchain_core.documents import Document
 
 from backend import summary_service
 from backend.ingest import split_documents
-from backend.summary_document import document_pages, split_text
+from backend.summary_document import document_pages, repair_broken_words, split_text
 from backend.summary_noise import drop_repeated_page_edge_lines
 
 
@@ -54,6 +54,13 @@ class DocumentTextTests(unittest.TestCase):
         self.assertEqual("".join(split_text(unbroken, 24000)), unbroken)
         self.assertEqual(split_text("short", 24000), ["short"])
 
+    def test_a_nicer_boundary_never_costs_an_extra_part(self):
+        # Page breaks every 5000 characters would leave more than one full part after an early cut.
+        text = "\n\n".join("y" * 98 + ".\n" + "word " * 980 for _page in range(10))[:47300]
+        parts = split_text(text, 24000)
+        self.assertEqual((len(parts), "".join(parts)), (2, text))
+        self.assertTrue(all(len(part) <= 24000 for part in parts))
+
     def test_text_instructions_and_reply_fit_the_context_even_at_one_token_per_character(self):
         prompt = summary_service._notes_prompt("a-long-document-name.pdf", "x" * summary_service.SUMMARY_PART_CHARS, 1, 1)
         self.assertLessEqual(len(prompt) + summary_service.SUMMARY_OUTPUT_TOKENS, summary_service.SUMMARY_NUM_CTX)
@@ -70,7 +77,60 @@ class DocumentTextTests(unittest.TestCase):
         self.assertTrue(all(f"## Subject {n}\n" in overview for n in range(60)))   # every section stays represented
 
 
+class BrokenWordTests(unittest.TestCase):
+    def test_words_the_document_also_has_intact_are_joined(self):
+        text = ("The history of UNIX matters. U NIX was small. Many U NIX tools exist.\n"
+                "A counter changes. The coun ter grows, and a momen t later the moment ends.\n"
+                "Each program runs. This pro-\ngram, like any program, stops.")
+        repaired, repairs = repair_broken_words(text)
+        self.assertEqual(repairs, 5)
+        self.assertEqual(repaired, (
+            "The history of UNIX matters. UNIX was small. Many UNIX tools exist.\n"
+            "A counter changes. The counter grows, and a moment later the moment ends.\n"
+            "Each program runs. This program,\nlike any program, stops."))
+
+    def test_real_word_pairs_terms_and_identifiers_are_never_joined(self):
+        for text in (
+            "A LAN connects hosts. Alan Turing used a LAN.",                        # "alan" exists, but so does LAN
+            "B AND C are gates. The band is wide, and B AND C hold.",               # AND is a word of its own
+            "Call the C API. The R API differs.",                                   # no "capi" in the document
+            "Each thread a synchronous call. Asynchronous and synchronous I/O.",    # "a" is an article
+            "The data base table. A database has data and a base.",                 # both parts are words
+            "Use hash map here. HashMap is a class.",                               # only an identifier matches
+            "Run file name and set file_name or filename2.",                        # identifiers are not evidence
+            "A long-\nterm plan. A long-term plan.",                                # a real hyphen
+            "Hệ điều hành quản lý bộ nhớ. Không gian địa chỉ.",
+            "U NIX appears only broken here.",                                      # no proof: left as it is
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(repair_broken_words(text), (text, 0))
+
+    def test_only_spacing_and_line_end_hyphens_can_change(self):
+        text = "".join(_page_body("alpha", 1500)) + "\nU NIX and UNIX: x = a - b; for (i = 0; i < n; i++) { coun ter++; counter--; }"
+        repaired, _repairs = repair_broken_words(text)
+        self.assertEqual("".join(repaired.split()), "".join(text.split()))
+
+
 class PageEdgeNoiseTests(unittest.TestCase):
+    def test_book_headers_with_the_page_number_on_either_side_are_removed(self):
+        pages = [(page, (f"{page + 1} THE CELL" if page % 2 else f"THE CELL {page + 1}") + f"\nFact {chr(97 + page)}.") for page in range(8)]
+        cleaned, removed = drop_repeated_page_edge_lines(pages)
+        self.assertEqual((removed, [text for _page, text in cleaned]), (8, [f"Fact {chr(97 + page)}." for page in range(8)]))
+
+    def test_a_footer_printed_over_several_lines_is_kept_once(self):
+        pages = [(page, f"Fact {chr(97 + page)}.\nGENETICS\n[VERSION 2]\nWWW.EXAMPLE.ORG") for page in range(6)]
+        cleaned, removed = drop_repeated_page_edge_lines(pages)
+        self.assertEqual(removed, 15)
+        self.assertEqual([text for _page, text in cleaned][1:], [f"Fact {letter}." for letter in "bcdef"])
+        self.assertEqual(cleaned[0], pages[0])
+
+    def test_code_continued_over_a_few_slides_keeps_its_repeated_lines(self):
+        pages = [(page, f"Client Code\nint fd = open(path);\nstep({chr(97 + page)});") for page in range(4)]
+        pages += [(page, f"Topic {chr(97 + page)}\nOther fact {chr(97 + page)}.") for page in range(4, 16)]
+        cleaned, removed = drop_repeated_page_edge_lines(pages)
+        self.assertEqual(removed, 3)   # the repeated slide title only
+        self.assertEqual(sum("int fd = open(path);" in text for _page, text in cleaned), 4)
+
     def test_header_with_the_page_number_is_removed_everywhere(self):
         pages = [(0, "Basics\nA queue is first in first out."), (1, "2 Lecture 1: Basics\nA stack is last in first out."),
                  (2, "3 Lecture 1: Basics\nA heap keeps the minimum on top."), (3, "4 Lecture 1: Basics\nA trie stores strings.")]

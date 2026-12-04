@@ -2,18 +2,25 @@
 
 - document_pages: the PDF's own text per page, rebuilt from its indexed chunks in source order
   (chunk overlap removed). Topics and topic boundaries are never read.
+- repair_broken_words: words split by the PDF extraction, joined only on evidence from the document.
 - split_text: consecutive parts, cut at page/line boundaries, that join back to the exact text.
 - parse_notes: the model's Markdown reply -> overview, sections, key takeaways.
 - merge_sections: sections of all parts -> the stored `topic_summaries` shape the frontend renders.
 """
 import math
 import re
+from collections import Counter
 
 from config import CHUNK_OVERLAP
 
 # pypdf keeps typographic ligatures ("eﬃcient"), which the model would copy into headings.
 _LIGATURES = str.maketrans({"ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl"})
 _MIN_TEXT_OVERLAP = 10
+_LATIN_WORD = re.compile(r"(?<!\w)[A-Za-z]+(?!\w)")
+_CAPITAL_WORDS = frozenset("AND OR NOT XOR IF IS IN TO OF AS AT BY ON".split())
+# A pair on one line; the second word is only looked at, so it can also start the next pair.
+_WORD_PAIR = re.compile(r"(?<!\w)([A-Za-z]+) (?=([A-Za-z]+)(?!\w))")
+_LINE_END_HYPHEN = re.compile(r"(?<![\w-])([A-Za-z]{2,})-\n([a-z]{2,})(?![\w-])([.,;:!?)\]’”\"]*) ?")
 
 _HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
 _BOLD_LINE = re.compile(r"^\s*\*\*([^*]+)\*\*\s*:?\s*$")
@@ -72,21 +79,74 @@ def document_pages(chunks: list[dict]) -> list[tuple[int, str]]:
     return [(page, item["text"].translate(_LIGATURES)) for page, item in pages.items()]
 
 
-def _cut(text: str, target: int) -> int:
-    """The best boundary in the last quarter before `target`: a page/paragraph break, a line, a word."""
-    for separator in ("\n\n", "\n", " "):
-        index = text.rfind(separator, target * 3 // 4, target)
+def repair_broken_words(text: str) -> tuple[str, int]:
+    """Join words the PDF extraction broke ("U NIX", "coun ter", "pro-" + line end + "gram"), only when the
+    document itself proves it: the joined word also occurs intact, and the fragments occur nowhere else.
+    "A LAN", "X AND Y", "data structure" and code identifiers therefore stay. Returns (text, repairs)."""
+    repairs = 0
+
+    def words_of(value: str) -> Counter:
+        return Counter(_LATIN_WORD.findall(value))
+
+    exact = words_of(text)
+    intact = Counter()
+    for word, count in exact.items():
+        intact[word.casefold()] += count
+
+    def join_line_end(match: re.Match) -> str:
+        nonlocal repairs
+        if not intact[(match.group(1) + match.group(2)).casefold()]:
+            return match.group(0)
+        repairs += 1
+        return match.group(1) + match.group(2) + match.group(3) + "\n"
+
+    text = _LINE_END_HYPHEN.sub(join_line_end, text)
+    # Fragments left at a line-end hyphen ("ter-") say nothing about which words stand alone.
+    plain = re.sub(r"[A-Za-z]+-\n[A-Za-z]+", " ", text)
+    exact = words_of(plain)
+    alone = Counter()
+    for word, count in exact.items():
+        alone[word.casefold()] += count
+    pairs = Counter((left.casefold(), right.casefold()) for left, right in _WORD_PAIR.findall(plain))
+
+    def broken(left: str, right: str) -> bool:
+        together = pairs[left.casefold(), right.casefold()]
+        if not together or any(len(part) > 1 and alone[part.casefold()] > together for part in (left, right)):
+            return False
+        if len(left) == 1:   # small capitals: "U NIX"; never the words "A"/"I" or an expression such as "B AND C"
+            return left.isupper() and left not in "AI" and right.isupper() and len(right) > 1 \
+                and right not in _CAPITAL_WORDS and alone[(left + right).casefold()] > 0
+        return (left[1:] + right).islower() and right not in ("a", "i") and len(left + right) >= 5 \
+            and exact[(left + right).lower()] > 0
+
+    def join_pair(match: re.Match) -> str:
+        nonlocal repairs
+        if not broken(match.group(1), match.group(2)):
+            return match.group(0)
+        repairs += 1
+        return match.group(1)
+
+    return _WORD_PAIR.sub(join_pair, text), repairs
+
+
+def _cut(text: str, target: int, lowest: int, highest: int) -> int:
+    """The best boundary between lowest and highest: a page/paragraph break, a sentence or line end, a word."""
+    for separator in ("\n\n", ".\n", "\n", " "):
+        index = text.rfind(separator, lowest, highest)
         if index >= 0:
             return index + len(separator)
     return target
 
 
 def split_text(text: str, max_chars: int, parts: int | None = None) -> list[str]:
-    """Consecutive, similarly sized parts of at most max_chars; "".join(parts) == text."""
+    """Consecutive, similarly sized parts of at most max_chars; "".join(parts) == text. A nicer boundary
+    never costs an extra part (an extra LLM call) while the remaining text still fits the planned ones."""
     remaining = parts or math.ceil(len(text) / max_chars)
     result = []
     while remaining > 1:
-        cut = _cut(text, min(math.ceil(len(text) / remaining), max_chars))
+        target = min(math.ceil(len(text) / remaining), max_chars)
+        cut = _cut(text, target, max(target * 3 // 4, len(text) - (remaining - 1) * max_chars),
+                   min(max_chars, target + target // 8))
         result.append(text[:cut])
         text = text[cut:]
         remaining = max(remaining - 1, math.ceil(len(text) / max_chars))

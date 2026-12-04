@@ -107,6 +107,10 @@ class PromptRenderingTest(unittest.TestCase):
         self.assertIn("It is part 2 of 3 of one document", part)
         self.assertNotIn("# Document Overview", part)
         self.assertNotIn("# Key Takeaways", part)
+        for prompt in (whole, part):   # examples are kept with their outcome; background does not crowd out concepts
+            self.assertIn("the outcome with its actual numbers", prompt)
+            self.assertIn("by importance and difficulty, not by length in the text", prompt)
+            self.assertIn("State each fact once", prompt)
 
     def test_flashcard_prompt_languages(self):
         groups = [({"topic_id": "t1", "name": "Locks"}, [{"content": "Mutex", "metadata": {"chunk_id": "c1"}}])]

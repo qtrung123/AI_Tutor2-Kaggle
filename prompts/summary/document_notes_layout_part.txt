@@ -1,6 +1,7 @@
 ## Heading of the first main section
 One to three sentences that explain the subject.
 - one important fact per bullet, with its conditions (use 1. 2. 3. for ordered steps)
+- the example that explains it, with its result, when the text has one
 
 ## Heading of the next main section
 (same form; a Markdown table is allowed where the text has one)

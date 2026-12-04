@@ -89,6 +89,11 @@ class SummaryGenerationTests(unittest.TestCase):
         self.assertEqual((client["num_ctx"], client["num_predict"], client["temperature"]),
                          (summary_service.SUMMARY_NUM_CTX, summary_service.SUMMARY_OUTPUT_TOKENS, 0))
 
+    def test_the_model_reads_repaired_words(self):
+        result = self.run_summary(0, text="UNIX is an operating system. U NIX has pipes.\nThe coun ter is shared; the counter is wrong.")
+        self.assertIn("UNIX has pipes.\nThe counter is shared", ScriptedLlm.prompts[0])
+        self.assertEqual(result["metrics"]["broken_words_repaired"], 2)
+
     def test_long_document_uses_one_call_per_consecutive_part_plus_one(self):
         text = _text(60000)
         result = self.run_summary(0, text=text)
