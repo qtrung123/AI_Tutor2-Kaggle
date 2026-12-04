@@ -5,4 +5,4 @@ One to three sentences that explain the subject.
 ## Heading of the next main section
 (same form; a Markdown table is allowed where the text has one)
 
-Replace the example lines with real content. Write only these sections: no document overview, no introduction, no key takeaways, no closing remarks.
+Replace the example lines with real content. Write only these sections: no document overview, no introduction, no summary or conclusion section, no key takeaways, no closing remarks.
