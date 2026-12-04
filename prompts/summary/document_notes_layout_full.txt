@@ -1,14 +1,14 @@
 # Document Overview
-One paragraph of 3 to 5 sentences: what the document teaches and how its subjects build on one another.
+One paragraph of 3 to 5 sentences: what the document teaches, its main ideas, and how they connect.
 
 ## Heading of the first main section
 One to three sentences that explain the subject.
-- one important point per bullet (definitions, steps, formulas, examples, results)
+- one important fact per bullet, with its conditions (use 1. 2. 3. for ordered steps)
 
 ## Heading of the next main section
 (same form; a Markdown table is allowed where the text has one)
 
 # Key Takeaways
-- 4 to 7 bullets, each one distinct fact, principle, method or result worth remembering
+- 4 to 7 bullets, each a different, specific fact, principle, method or result worth remembering
 
-Keep the two headings "Document Overview" and "Key Takeaways" exactly as written, in English.
+Replace the example lines with real content. Keep the two headings "Document Overview" and "Key Takeaways" exactly as written, in English.

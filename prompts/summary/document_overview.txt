@@ -1,8 +1,12 @@
 The STUDY NOTES below cover one document from beginning to end. Using ONLY these notes, write the document's overview and its key takeaways for a student.
 
-- Overview: one paragraph of 3 to 5 sentences giving the big picture: what the document teaches and how its subjects build on one another. Do not list the sections one by one.
-- Key takeaways: 4 to 7 bullets from across the whole document, each one distinct fact, principle, method or result worth remembering, worded differently from the overview.
-- Add no outside knowledge. Leave out course logistics, names of people and institutions, URLs and licence text.
+- Overview: one paragraph of 3 to 5 sentences giving the big picture: what the document teaches, its main ideas, and how they connect. Do not list the sections one by one.
+- Key takeaways: 4 to 7 bullets chosen from the whole document, not only its beginning. Each is a different, specific fact, principle, method or result worth remembering, and does not repeat the overview.
+- Add no outside knowledge. State a connection between subjects only if the notes support it.
+- Copy formulas, numbers, units and conditions exactly. Notes may be cut off in the middle of a sentence: never complete or guess the missing part.
+- Leave out course logistics, names of people and institutions, URLs and licence text, unless they are the subject being taught.
+
+Before answering, check silently that every statement is supported by the notes and that no takeaway repeats another. Do not output this check.
 
 Write in the language of the notes. Use plain Markdown with exactly this layout, keep both headings in English, and write nothing before or after it:
 

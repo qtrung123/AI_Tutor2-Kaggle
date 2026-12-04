@@ -1,8 +1,8 @@
 ## Heading of the first main section
 One to three sentences that explain the subject.
-- one important point per bullet (definitions, steps, formulas, examples, results)
+- one important fact per bullet, with its conditions (use 1. 2. 3. for ordered steps)
 
 ## Heading of the next main section
 (same form; a Markdown table is allowed where the text has one)
 
-Write only these sections: no document overview, no introduction, no key takeaways, no closing remarks.
+Replace the example lines with real content. Write only these sections: no document overview, no introduction, no key takeaways, no closing remarks.
