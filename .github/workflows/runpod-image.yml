@@ -1,0 +1,110 @@
+# Builds the RunPod image on a Linux runner and smoke-tests it (CPU only, fake Ollama, no credentials).
+# Nothing is pushed to any registry: the image only exists on the runner for the duration of the job.
+# Publishing is a separate, manually started workflow: runpod-publish.yml. Actions are pinned to commit SHAs.
+name: RunPod image
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "backend/**"
+      - "frontend/**"
+      - "prompts/**"
+      - "deployment/**"
+      - "config.py"
+      - "requirements.txt"
+      - ".dockerignore"
+      - ".gitattributes"
+      - "tests/test_runpod_deployment.py"
+      - "tests/test_kaggle_startup_perf.py"
+      - "tests/test_kaggle_snapshot.py"
+      - ".github/workflows/runpod-image.yml"
+      - ".github/workflows/runpod-publish.yml"
+  push:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - "frontend/**"
+      - "prompts/**"
+      - "deployment/**"
+      - "config.py"
+      - "requirements.txt"
+      - ".dockerignore"
+      - ".gitattributes"
+      - "tests/test_runpod_deployment.py"
+      - "tests/test_kaggle_startup_perf.py"
+      - "tests/test_kaggle_snapshot.py"
+      - ".github/workflows/runpod-image.yml"
+      - ".github/workflows/runpod-publish.yml"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash   # bash -eo pipefail: a failing `docker build | tee` fails the step
+
+concurrency:
+  group: runpod-image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  deployment-tests:
+    name: Deployment unit tests (Linux bash)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"   # the image's Python (Ubuntu 24.04)
+      - name: Install dependencies (same constraints as the image)
+        run: |
+          python -m pip install pip -c deployment/runpod/constraints.txt
+          python -m pip install -r requirements.txt -c deployment/runpod/constraints.txt pytest actionlint-py==1.7.12.25
+      - name: Lint the workflows
+        run: actionlint -shellcheck= .github/workflows/runpod-image.yml .github/workflows/runpod-publish.yml
+      - name: RunPod + Kaggle deployment tests
+        run: python -m pytest tests/test_runpod_deployment.py tests/test_kaggle_startup_perf.py tests/test_kaggle_snapshot.py -q
+
+  image:
+    name: Build + smoke test (no GPU, no push)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      IMAGE: ai-tutor-runpod:ci-${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The Ollama base image (CUDA libraries) plus the Python stack need far more than the runner's free space.
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          docker system prune -af >/dev/null
+          df -h /
+
+      - name: Build image (local only)
+        run: bash deployment/runpod/ci/build_image.sh "$IMAGE" "$RUNNER_TEMP"
+
+      - name: Smoke test
+        env:
+          SMOKE_WORK_DIR: ${{ runner.temp }}/runpod-smoke
+        run: bash deployment/runpod/ci/smoke_test.sh "$IMAGE"
+
+      - name: Upload logs and the resolved package list
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: runpod-image-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/docker-build.log
+            ${{ runner.temp }}/pip-freeze.txt
+            ${{ runner.temp }}/versions.txt
+            ${{ runner.temp }}/runpod-smoke/logs
+          if-no-files-found: ignore
+          retention-days: 14

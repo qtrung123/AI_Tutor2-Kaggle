@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# CI only: shadows /usr/bin/ollama through PATH (see deployment/runpod/ci/smoke_test.sh).
+exec /usr/bin/python3 /ci/fake_ollama.py "$@"
