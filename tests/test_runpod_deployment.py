@@ -30,8 +30,10 @@ NEW_FILES = [*RUNPOD_SCRIPTS, RUNPOD / "Dockerfile", RUNPOD / "nginx.conf.templa
              ROOT / "deployment" / "cloudflare_gateway.py", ROOT / "deployment" / "runpod_state.py",
              ROOT / "deployment" / "request_path_check.py", ROOT / ".dockerignore", ROOT / "RUNPOD_DEPLOYMENT.md",
              ROOT / ".gitattributes", ROOT / ".github" / "workflows" / "runpod-image.yml",
+             ROOT / ".github" / "workflows" / "runpod-publish.yml",
              *sorted((RUNPOD / "ci").rglob("*.*")), *sorted((RUNPOD / "ci" / "bin").iterdir())]
 WORKFLOW = ROOT / ".github" / "workflows" / "runpod-image.yml"
+PUBLISH_WORKFLOW = ROOT / ".github" / "workflows" / "runpod-publish.yml"
 
 
 def posix(path: Path) -> str:
@@ -159,7 +161,13 @@ class DeploymentFilesTests(unittest.TestCase):
             self.assertRegex(defaults[name], r"\d", name)
             self.assertNotIn("latest", defaults[name])
         for image in re.findall(r"^FROM (\S+)", dockerfile, re.M):
-            self.assertRegex(image, r":\$\{\w+\}", image)
+            self.assertRegex(image, r":\$\{\w+\}(-[\w-]+)?@\$\{\w+_DIGEST\}$", image)   # tag AND digest
+        for name in ("UBUNTU_DIGEST", "OLLAMA_DIGEST", "CLOUDFLARED_DIGEST", "NODE_DIGEST"):
+            self.assertRegex(defaults[name], r"^sha256:[0-9a-f]{64}$", name)
+        # The commit label comes last so a new commit does not invalidate the cached layers before it.
+        self.assertGreater(dockerfile.index("ARG GIT_SHA"), dockerfile.index("COPY . /opt/ai-tutor/app"))
+        self.assertIn('org.opencontainers.image.revision="${GIT_SHA}"', dockerfile)
+        self.assertRegex(dockerfile, r"pip install pip==\d")
         self.assertNotRegex(dockerfile, r"(?m)^EXPOSE")
         self.assertIn('ENTRYPOINT ["/usr/bin/tini", "--"]', dockerfile)   # SIGTERM to start.sh only
         self.assertIn("deployment/runpod/start.sh", dockerfile)
@@ -238,10 +246,11 @@ class DeploymentFilesTests(unittest.TestCase):
 
     def test_ci_builds_and_smoke_tests_without_secrets_or_a_registry_push(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")
-        self.assertIn("docker build", workflow)
+        self.assertIn("bash deployment/runpod/ci/build_image.sh", workflow)
+        self.assertIn("docker build", (RUNPOD / "ci" / "build_image.sh").read_text(encoding="utf-8"))
         self.assertIn("bash deployment/runpod/ci/smoke_test.sh", workflow)
         self.assertNotIn("secrets.", workflow)
-        self.assertNotRegex(workflow, r"docker (push|login)|push:\s*true|build-push-action")
+        self.assertNotRegex(workflow, r"docker (push|login)|push:\s*true|build-push-action|packages: write")
         self.assertRegex(workflow, r"permissions:\s*\n\s*contents: read")
         smoke = (RUNPOD / "ci" / "smoke_test.sh").read_text(encoding="utf-8")
         self.assertNotRegex(smoke, r"docker run[^\n]*\s(-p|--publish)\s")
@@ -254,6 +263,28 @@ class DeploymentFilesTests(unittest.TestCase):
         migration = smoke[smoke.index('step "5.'):smoke.index('step "6.')]
         self.assertLess(migration.index("stop.sh --no-backup"), migration.index("setup.sh --from-kaggle-dataset"))
         self.assertLess(migration.index("setup.sh --from-kaggle-dataset"), migration.index("start.sh --services-only"))
+
+    def test_publish_is_manual_gated_and_pushes_only_the_smoke_tested_image(self):
+        import yaml
+        text = PUBLISH_WORKFLOW.read_text(encoding="utf-8")
+        workflow = yaml.safe_load(text)
+        self.assertEqual(list(workflow[True]), ["workflow_dispatch"])          # never on push / PR / schedule
+        self.assertEqual(workflow["permissions"], {"contents": "read"})
+        job = workflow["jobs"]["publish"]
+        self.assertEqual(job["permissions"], {"contents": "read", "packages": "write"})
+        runs = "\n".join(step.get("run", "") for step in job["steps"])
+        self.assertIn('== "publish"', runs)
+        self.assertIn('== "refs/heads/main"', runs)
+        order = [runs.index(marker) for marker in ("build_image.sh", "smoke_test.sh", "docker login ghcr.io", "publish_image.sh")]
+        self.assertEqual(order, sorted(order))
+        self.assertIn("--password-stdin", runs)
+        self.assertNotRegex(text, r":latest\b|secrets\.(?!GITHUB_TOKEN\b)")
+        self.assertIn("docker logout ghcr.io", runs)
+        self.assertIn('tags=("sha-$revision")', (RUNPOD / "ci" / "publish_image.sh").read_text(encoding="utf-8"))
+        # Every action in both workflows is pinned to a full commit SHA.
+        for path in (WORKFLOW, PUBLISH_WORKFLOW):
+            for ref in re.findall(r"uses:\s*(\S+)", path.read_text(encoding="utf-8")):
+                self.assertRegex(ref, r"@[0-9a-f]{40}$", f"{path.name}: {ref}")
 
     def test_shell_scripts_are_lf_in_git(self):
         result = subprocess.run(["git", "check-attr", "eol", "--", "deployment/start_kaggle.sh", "deployment/runpod/start.sh",
@@ -392,6 +423,86 @@ class ShellScriptTests(unittest.TestCase):
         self.assertTrue((tmp / "run" / "got-quit").exists(), "nginx must receive QUIT (graceful), not TERM")
         self.assertNotIn("did not exit", result.stdout)
         self.assertIn("safe to Stop the Pod", result.stdout)
+
+
+class PublishImageScriptTests(unittest.TestCase):
+    """deployment/runpod/ci/publish_image.sh against fake `docker` and `curl` (no registry, no network)."""
+    REVISION = "0123456789abcdef0123456789abcdef01234567"
+    REPO = "ghcr.io/owner/ai-tutor-runpod"
+    FAKE_DOCKER = r'''#!/usr/bin/env bash
+echo "docker $*" >>"$FAKE_STATE/calls"
+case "$1 ${2:-}" in
+  "image inspect")
+    if [[ "$4" == *revision* ]]; then echo "$FAKE_REVISION"; else echo "${5%%:*}@sha256:$(printf 'a%.0s' {1..64})"; fi ;;
+  "manifest inspect") [[ " ${FAKE_EXISTING:-} " == *" $3 "* ]] ;;
+  "tag "*) ;;
+  "push "*) echo "$2" >>"$FAKE_STATE/pushed"; [[ "${FAKE_PUBLIC_AFTER_PUSH:-0}" == 1 ]] && touch "$FAKE_STATE/public"; true ;;
+  *) echo "fake docker: unexpected $*" >&2; exit 9 ;;
+esac
+'''
+    FAKE_CURL = r'''#!/usr/bin/env bash
+for arg in "$@"; do
+  case "$arg" in
+    *"/token?"*) echo '{"token":"anonymous"}'; exit 0 ;;
+    *"/manifests/"*) if [[ -e "$FAKE_STATE/public" ]]; then echo 200; else echo 401; fi; exit 0 ;;
+  esac
+done
+exit 7
+'''
+
+    def publish(self, *args, revision=REVISION, existing="", public_before=False, public_after=False):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        (tmp / "bin").mkdir()
+        (tmp / "state").mkdir()
+        for name, body in (("docker", self.FAKE_DOCKER), ("curl", self.FAKE_CURL)):
+            (tmp / "bin" / name).write_text(body, encoding="utf-8", newline="\n")
+        if public_before:
+            (tmp / "state" / "public").touch()
+        quoted = " ".join(f"'{arg}'" for arg in args)
+        script = (f"chmod +x '{posix(tmp / 'bin')}'/*; export PATH='{posix(tmp / 'bin')}':\"$PATH\"\n"
+                  f"bash '{posix(RUNPOD / 'ci' / 'publish_image.sh')}' {quoted}; echo \"EXIT=$?\"\n")
+        result = run_bash(script, {"FAKE_STATE": posix(tmp / "state"), "FAKE_REVISION": revision,
+                                   "FAKE_EXISTING": existing, "FAKE_PUBLIC_AFTER_PUSH": "1" if public_after else "0",
+                                   "PUBLISH_OUT_DIR": posix(tmp / "out")})
+        pushed_file = tmp / "state" / "pushed"
+        pushed = pushed_file.read_text().split() if pushed_file.exists() else []
+        ref_file = tmp / "out" / "image-ref.txt"
+        return result.stdout + result.stderr, pushed, ref_file.read_text().strip() if ref_file.exists() else ""
+
+    def test_pushes_commit_and_version_tags_and_reports_the_digest(self):
+        output, pushed, ref = self.publish("local:img", self.REPO, "v1.0.0")
+        self.assertIn("EXIT=0", output, output)
+        self.assertEqual(pushed, [f"{self.REPO}:sha-{self.REVISION}", f"{self.REPO}:v1.0.0"])
+        self.assertRegex(ref, rf"^{re.escape(self.REPO)}@sha256:[0-9a-f]{{64}}$")
+        self.assertIn("anonymous pull", output)
+        self.assertNotIn("latest", " ".join(pushed))
+
+    def test_refuses_to_overwrite_an_existing_tag(self):
+        output, pushed, _ = self.publish("local:img", self.REPO, "v1.0.0", existing=f"{self.REPO}:v1.0.0")
+        self.assertIn("already exists", output)
+        self.assertNotIn("EXIT=0", output)
+        self.assertEqual(pushed, [])
+
+    def test_refuses_to_push_into_a_public_package(self):
+        output, pushed, _ = self.publish("local:img", self.REPO, public_before=True)
+        self.assertIn("publicly pullable", output)
+        self.assertEqual(pushed, [])
+
+    def test_fails_loudly_when_the_new_package_turns_out_public(self):
+        output, pushed, ref = self.publish("local:img", self.REPO, public_after=True)
+        self.assertIn("is PUBLIC", output)
+        self.assertNotIn("EXIT=0", output)
+        self.assertEqual(ref, "")
+
+    def test_rejects_bad_input_and_untraceable_images(self):
+        for args, kwargs, message in ((("local:img", self.REPO, "1.0"), {}, "v1.2.3"),
+                                      (("local:img", "ghcr.io/Owner/X"), {}, "lowercase"),
+                                      (("local:img", "docker.io/owner/x"), {}, "invalid repository"),
+                                      (("local:img", self.REPO), {"revision": "unknown"}, "no commit label")):
+            output, pushed, _ = self.publish(*args, **kwargs)
+            self.assertIn(message, output)
+            self.assertEqual(pushed, [], args)
 
 
 class FakeResponse(io.BytesIO):

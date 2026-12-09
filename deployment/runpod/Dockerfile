@@ -1,19 +1,25 @@
 # syntax=docker/dockerfile:1
 # AI Tutor image for a RunPod GPU Pod. Build from the repository root:
-#   docker build -f deployment/runpod/Dockerfile -t <registry>/<user>/ai-tutor-runpod:<git-sha> .
-# Every base is pinned to an exact tag (pin the digests too after the first pull, see RUNPOD_DEPLOYMENT.md).
+#   docker build -f deployment/runpod/Dockerfile --build-arg GIT_SHA="$(git rev-parse HEAD)" -t ai-tutor-runpod:dev .
+# Every base is pinned to an exact tag AND its digest (the digest wins; the tag documents what it is). The
+# digests are the ones the CI build + smoke test passed with; to upgrade a base, change both, then rerun CI.
+# Published images are built by .github/workflows/runpod-publish.yml (tag sha-<commit>).
 # Nothing user-specific or secret is baked in: models and all state live on the volume at /workspace,
 # secrets come from RunPod Secrets / template environment variables at run time.
 ARG UBUNTU_TAG=noble-20261120.1
 ARG OLLAMA_VERSION=0.40.21
 ARG CLOUDFLARED_VERSION=2026.12.0
 ARG NODE_VERSION=22.21.1
+ARG UBUNTU_DIGEST=sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+ARG OLLAMA_DIGEST=sha256:8079c3b9ed3c128e1eb2f5f59157f5ad895b7050eb8a9fcd4c06f496b282c3fd
+ARG CLOUDFLARED_DIGEST=sha256:cfe98613e211b393c5dd7dfd7adc4d302a16d87d7601b5f193edf343cc1e0254
+ARG NODE_DIGEST=sha256:25b3eb23a00590b7499f2a2ce939322727fcce1b15fdd69754fcd09536a3ae2c
 
-FROM ollama/ollama:${OLLAMA_VERSION} AS ollama
-FROM cloudflare/cloudflared:${CLOUDFLARED_VERSION} AS cloudflared
-FROM node:${NODE_VERSION}-bookworm-slim AS node
+FROM ollama/ollama:${OLLAMA_VERSION}@${OLLAMA_DIGEST} AS ollama
+FROM cloudflare/cloudflared:${CLOUDFLARED_VERSION}@${CLOUDFLARED_DIGEST} AS cloudflared
+FROM node:${NODE_VERSION}-bookworm-slim@${NODE_DIGEST} AS node
 
-FROM ubuntu:${UBUNTU_TAG}
+FROM ubuntu:${UBUNTU_TAG}@${UBUNTU_DIGEST}
 ARG OLLAMA_VERSION
 ARG CLOUDFLARED_VERSION
 ARG NODE_VERSION
@@ -45,7 +51,7 @@ COPY --from=node /usr/local/bin/node /usr/local/bin/node
 # Python dependencies first (cached layer), constrained to the versions the test suite runs against.
 COPY requirements.txt deployment/runpod/constraints.txt /opt/ai-tutor/build/
 RUN python3 -m venv /opt/ai-tutor/venv \
- && pip install --upgrade pip \
+ && pip install pip==26.3 \
  && pip install -r /opt/ai-tutor/build/requirements.txt -c /opt/ai-tutor/build/constraints.txt \
  && pip install kaggle -c /opt/ai-tutor/build/constraints.txt \
  && pip freeze >/opt/ai-tutor/pip-freeze.txt
@@ -66,6 +72,13 @@ RUN find /opt/ai-tutor/app/deployment -type f \( -name '*.sh' -o -name '*.templa
  && rm -rf /tmp/ocr-build
 # The line above also downloads RapidOCR's PP-OCRv6 models into the image (on first use they would otherwise be
 # fetched into the container disk on every new Pod), so OCR works offline and adds nothing to the first upload.
+
+# Last, so a new commit only rebuilds this layer: the commit the image is built from (CI passes github.sha).
+ARG GIT_SHA=unknown
+LABEL org.opencontainers.image.title="ai-tutor-runpod" \
+      org.opencontainers.image.source="https://github.com/qtrung123/AI_Tutor2-Kaggle" \
+      org.opencontainers.image.revision="${GIT_SHA}"
+RUN echo "git_sha=${GIT_SHA}" >>/opt/ai-tutor/versions.txt
 
 WORKDIR /opt/ai-tutor/app
 # No EXPOSE: nginx, FastAPI, Node and Ollama listen on 127.0.0.1 only; cloudflared connects outbound.

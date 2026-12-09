@@ -20,7 +20,7 @@ Network Volume /workspace/ai-tutor:  state/data (SQLite, PDFs, benchmark JSON)  
 
 | File | Purpose |
 | --- | --- |
-| `deployment/runpod/Dockerfile` | Image: pinned `ubuntu:noble-20261120.1`, Ollama `0.40.21`, cloudflared `2026.12.0`, Node `22.21.1`, Python 3.12 venv with `constraints.txt`, nginx, tini |
+| `deployment/runpod/Dockerfile` | Image: `ubuntu:noble-20261120.1`, Ollama `0.40.21`, cloudflared `2026.12.0`, Node `22.21.1` (each pinned by tag and digest), Python 3.12 venv with `constraints.txt`, nginx, tini |
 | `deployment/runpod/env.sh` | Shared settings and the volume layout (sourced by every script) |
 | `deployment/runpod/start.sh` | Container entrypoint: volume check, state check, tunnel, `start_kaggle.sh`, readiness record, backups, watchdog, graceful SIGTERM. `--services-only` restarts the services inside a running Pod |
 | `deployment/runpod/setup.sh` | One-time setup on a new volume: layout, Kaggle state migration, model downloads |
@@ -31,6 +31,10 @@ Network Volume /workspace/ai-tutor:  state/data (SQLite, PDFs, benchmark JSON)  
 | `deployment/cloudflare_gateway.py` | Quick or Named Cloudflare tunnel + Workers KV update + verification (environment variables, no Kaggle Secrets) |
 | `deployment/runpod_state.py` | Backup / restore / verify implementation |
 | `deployment/request_path_check.py` | Times `/api/health` at every hop and one real quiz generation through the public URL |
+| `deployment/runpod/ci/build_image.sh` | The one image build used by CI and by publishing (records the commit) |
+| `deployment/runpod/ci/smoke_test.sh` | Boots the built image without a GPU (fake Ollama) and checks it end to end |
+| `deployment/runpod/ci/publish_image.sh` | Pushes a smoke-tested image to GHCR (`sha-<commit>` tag, no overwrite, privacy check) |
+| `.github/workflows/runpod-image.yml` / `runpod-publish.yml` | PR CI (build + smoke test, no push) / manual, gated publish to GHCR |
 
 `deployment/start_kaggle.sh` only gained two overridable defaults: `AI_TUTOR_NGINX_CONF` (default
 `deployment/nginx.kaggle.conf`) and `AI_TUTOR_MANAGED_STATE_ROOT` (default `/kaggle/working`, the only place
@@ -69,20 +73,64 @@ It cannot check the GPU, real models, model quality, Cloudflare, or RunPod itsel
 The image also contains RapidOCR's OCR models (downloaded during the build), so OCR needs no download in a
 new Pod.
 
-### 3.1 Image
+### 3.1 Image: private GitHub Container Registry (GHCR)
 
-Docker is required on the machine that builds the image (RunPod does not build Pod images):
+The image is published by `.github/workflows/runpod-publish.yml` to `ghcr.io/<owner>/ai-tutor-runpod`
+(lowercase owner). No local Docker is needed. The app code is part of the image: a code change means a new
+publish and a new digest in the template.
+
+**What makes it reproducible and traceable**
+
+- Base images pinned by tag **and** digest (the digests CI passed with); pip and every Python package
+  (direct and transitive) pinned in `deployment/runpod/constraints.txt`; Ollama, cloudflared and Node come
+  from those pinned images. Not pinned: Ubuntu's apt packages (the pinned base snapshot reduces drift, the
+  published digest freezes the result).
+- Tag `sha-<full 40-character commit>` on every publish (plus an optional `vX.Y.Z`); never `latest`;
+  existing tags are never overwritten. The image also carries the label `org.opencontainers.image.revision`
+  and `git_sha=` in `/opt/ai-tutor/versions.txt`. The template uses the **digest** (`@sha256:...`), which
+  cannot change.
+
+**Publishing (only after your approval; it needs the workflow on `main`)**
+
+1. Merge the RunPod pull request (a manually started workflow only exists once its file is on the default
+   branch; the workflow also refuses any branch except `main`).
+2. Optional but recommended: **Settings > Environments > `ghcr-publish` > Required reviewers** = you
+   (the environment is created by the first run otherwise, without protection).
+3. **Actions > RunPod image publish (GHCR) > Run workflow** on `main`, `confirm` = `publish`, optional
+   `version` = `v1.0.0`. It builds, runs the full smoke test, and only then pushes, with the workflow's own
+   `GITHUB_TOKEN` (`packages: write` for that job only).
+4. The run summary shows `ghcr.io/<owner>/ai-tutor-runpod@sha256:...`; the same line is in the
+   `runpod-publish-<sha>` artifact (`publish/image-ref.txt`).
+
+**Private visibility**
+
+GitHub documents new GHCR packages as private by default, but its pages are not fully consistent for
+packages published from a **public** repository (this repository is public). So `publish_image.sh` checks
+for itself: it refuses to push into a package that can be pulled anonymously, and after the push it tries an
+anonymous pull and fails the run if that succeeds. If that ever happens: **GitHub > profile > Packages >
+ai-tutor-runpod > Package settings > Change visibility > Private** (the code is public anyway; the image
+contains no secrets or user data, see section 9, so a public image would leak no credentials).
+You can also check it yourself: `gh auth refresh -s read:packages`, then
+`gh api /user/packages/container/ai-tutor-runpod --jq .visibility`.
+
+**RunPod pulling the private image**
+
+1. GitHub > **Settings > Developer settings > Personal access tokens > Tokens (classic) > Generate new
+   token (classic)**: name `runpod-ghcr-pull`, scope **`read:packages` only**, with an expiry (e.g. 90 days).
+   GHCR accepts classic tokens; this one can only read packages, not code or settings.
+2. RunPod > **Settings > Container Registry Auth > Add**: name `ghcr`, username = your GitHub username,
+   password = that token. RunPod stores it; it never enters the image or the template variables.
+3. In the template (section 4): **Container Image** = the digest reference from the publish run, and
+   **Container Registry Credentials** = `ghcr`.
+4. When the token expires, generate a new one and update the RunPod entry; revoke it on GitHub as soon as
+   it is no longer needed.
+
+**Local build (optional, for debugging only)**
 
 ```bash
-docker build -f deployment/runpod/Dockerfile -t docker.io/<user>/ai-tutor-runpod:<git-sha> .
-docker push docker.io/<user>/ai-tutor-runpod:<git-sha>
-docker inspect --format '{{index .RepoDigests 0}}' docker.io/<user>/ai-tutor-runpod:<git-sha>
+bash deployment/runpod/ci/build_image.sh ai-tutor-runpod:dev     # same build as CI, nothing is pushed
+bash deployment/runpod/ci/smoke_test.sh ai-tutor-runpod:dev
 ```
-
-Use the `@sha256:` digest in the RunPod template so every Pod runs exactly the same image. A private
-registry needs RunPod **Container Registry Auth**. After the first build, copy `/opt/ai-tutor/pip-freeze.txt`
-from the image into `deployment/runpod/constraints.txt` to lock the transitive Python packages as well.
-The app code is part of the image: a code change means a new build and a new tag.
 
 ### 3.2 RunPod Secrets (Settings > Secrets), referenced as `{{ RUNPOD_SECRET_<name> }}`
 
@@ -112,7 +160,8 @@ Never put secret values in the repository, the image, or a file on the volume.
 1. **Storage > Network Volume > New**: choose a data center that lists the 24 GB GPU you want with good
    availability; size 75 GB. A Network Volume is what lets a stopped Pod be replaced by any new Pod in that
    data center without data loss (a Pod Volume is tied to one machine).
-2. **Templates > New Template** (Pod): image = the digest from 3.1; container disk 20 GB; volume mount path
+2. **Templates > New Template** (Pod): image = the `ghcr.io/...@sha256:` reference from 3.1, Container
+   Registry Credentials = `ghcr` (3.1); container disk 20 GB; volume mount path
    `/workspace`; leave **Container Start Command** empty (the image runs `start.sh`); **no HTTP ports**;
    TCP port 22 only if you set `PUBLIC_KEY`; environment variables from 3.2 and 3.3.
 3. **Pods > Deploy**: select the Network Volume, the 24 GB GPU type, the template; On-Demand (not Spot, a
@@ -223,6 +272,14 @@ your approval because it changes a feature.
 - Sign-up is open: anyone with the URL can create an account and use the GPU. Use Cloudflare Access for the
   demo or ask for an invite-only sign-up change.
 - SSH is optional and key-only.
+- The image contains no credentials, databases, uploads, vector stores or model files: `.dockerignore`
+  admits only `backend/`, `frontend/`, `prompts/`, `deployment/`, `config.py` and `requirements.txt` and
+  excludes `.env*`, `*.db`, `data/`, `vectorstore/`, keys and model weights inside them; the CI smoke test
+  checks the built image for them. Models are downloaded onto the volume at first boot.
+- Publishing uses only the workflow's short-lived `GITHUB_TOKEN` (`packages: write`, publish job only,
+  passed to `docker login` on stdin and logged out at the end). RunPod pulls with a separate classic token
+  limited to `read:packages`, stored in RunPod's Container Registry Auth. Workflow actions are pinned to
+  commit SHAs; checkout does not keep the token in `.git`.
 
 ## 10. Troubleshooting
 

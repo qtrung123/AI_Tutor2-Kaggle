@@ -1,0 +1,118 @@
+# Publishes the RunPod image to GitHub Container Registry (ghcr.io/<owner>/ai-tutor-runpod), private.
+# Manual only (Actions > "RunPod image publish (GHCR)" > Run workflow), from main, after typing "publish".
+# The image is built and smoke-tested exactly like the PR CI (runpod-image.yml) and only then pushed, tagged
+# sha-<full commit> (+ an optional vX.Y.Z), never `latest`; existing tags are never overwritten. Uses only
+# the workflow's own GITHUB_TOKEN (packages: write, this job only); no other secret. See RUNPOD_DEPLOYMENT.md 3.1.
+name: RunPod image publish (GHCR)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Optional release tag vMAJOR.MINOR.PATCH (the image is always also tagged sha-<commit>)"
+        required: false
+        default: ""
+      confirm:
+        description: 'Type "publish" to build, smoke-test and push the image to ghcr.io (private)'
+        required: true
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runpod-publish
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  publish:
+    name: Build, smoke test, push to GHCR
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    # Add required reviewers to this environment (Settings > Environments) for a second approval click.
+    environment: ghcr-publish
+    permissions:
+      contents: read
+      packages: write
+    env:
+      LOCAL_IMAGE: ai-tutor-runpod:publish-${{ github.sha }}
+    steps:
+      - name: Check the request
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          [[ "$CONFIRM" == "publish" ]] || { echo "::error::Type publish in the confirm field to publish."; exit 1; }
+          [[ "$GITHUB_REF" == "refs/heads/main" ]] || { echo "::error::Publish only from main (reviewed, merged code); got $GITHUB_REF"; exit 1; }
+          [[ -z "$VERSION" || "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::version must look like v1.2.3"; exit 1; }
+          echo "REPOSITORY=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/ai-tutor-runpod" >>"$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          docker system prune -af >/dev/null
+          df -h /
+
+      - name: Build image (same script as the PR CI)
+        run: bash deployment/runpod/ci/build_image.sh "$LOCAL_IMAGE" "$RUNNER_TEMP"
+
+      - name: Smoke test (same script as the PR CI; nothing is pushed unless it passes)
+        env:
+          SMOKE_WORK_DIR: ${{ runner.temp }}/runpod-smoke
+        run: bash deployment/runpod/ci/smoke_test.sh "$LOCAL_IMAGE"
+
+      - name: Log in to ghcr.io (workflow token, never stored in the image)
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Push (sha-<commit> [+ version]) and verify the package is private
+        env:
+          VERSION: ${{ inputs.version }}
+          PUBLISH_OUT_DIR: ${{ runner.temp }}/publish
+        run: bash deployment/runpod/ci/publish_image.sh "$LOCAL_IMAGE" "$REPOSITORY" "$VERSION"
+
+      - name: Summary
+        if: success()
+        run: |
+          {
+            echo "### RunPod image published (private)"
+            echo
+            echo "Use this exact reference in the RunPod template:"
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/publish/image-ref.txt"
+            echo '```'
+            echo
+            echo "Commit: \`$GITHUB_SHA\`  Tags: \`sha-$GITHUB_SHA\`${{ inputs.version != '' && format(' and `{0}`', inputs.version) || '' }}"
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/versions.txt"
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+
+      - name: Log out of ghcr.io
+        if: always()
+        run: docker logout ghcr.io || true
+
+      - name: Upload logs, package list and the image reference
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: runpod-publish-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/docker-build.log
+            ${{ runner.temp }}/pip-freeze.txt
+            ${{ runner.temp }}/versions.txt
+            ${{ runner.temp }}/publish
+            ${{ runner.temp }}/runpod-smoke/logs
+          if-no-files-found: ignore
+          retention-days: 90
