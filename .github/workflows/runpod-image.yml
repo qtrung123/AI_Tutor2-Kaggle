@@ -37,6 +37,10 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash   # bash -eo pipefail: a failing `docker build | tee` fails the step
+
 concurrency:
   group: runpod-image-${{ github.ref }}
   cancel-in-progress: true
@@ -64,7 +68,6 @@ jobs:
     timeout-minutes: 75
     env:
       IMAGE: ai-tutor-runpod:ci-${{ github.sha }}
-      SMOKE_WORK_DIR: ${{ runner.temp }}/runpod-smoke
     steps:
       - uses: actions/checkout@v4
 
@@ -84,6 +87,8 @@ jobs:
           docker run --rm --entrypoint cat "$IMAGE" /opt/ai-tutor/pip-freeze.txt > "$RUNNER_TEMP/pip-freeze.txt"
 
       - name: Smoke test
+        env:
+          SMOKE_WORK_DIR: ${{ runner.temp }}/runpod-smoke
         run: bash deployment/runpod/ci/smoke_test.sh "$IMAGE"
 
       - name: Upload logs and the resolved package list
