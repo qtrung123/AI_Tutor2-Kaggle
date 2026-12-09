@@ -1,0 +1,39 @@
+# Build context for deployment/runpod/Dockerfile. Allow-list: only what the app needs at run time enters
+# the image, so local state, notes, credentials and models can never be copied in by accident
+# (e.g. .env.local, data/, vectorstore/, indexed_files.json, .venv, .git, notebooks, tests, docs).
+*
+!backend/
+!frontend/
+!prompts/
+!deployment/
+!config.py
+!requirements.txt
+
+# Excluded again inside the allowed directories.
+**/__pycache__
+**/*.py[cod]
+**/node_modules
+**/.env
+**/.env.*
+**/*.db
+**/*.db-journal
+**/*.db-wal
+**/*.db-shm
+**/*.sqlite
+**/*.sqlite3
+**/data
+**/vectorstore
+**/backups
+**/*.gguf
+**/*.safetensors
+**/*.onnx
+**/*.pem
+**/*.key
+**/kaggle.json
+**/.kaggle
+**/credentials*.json
+**/client_secret*.json
+**/*.log
+**/*.tar.gz
+**/*.pid
+deployment/runpod/ci

@@ -41,6 +41,11 @@ OLLAMA_EMBEDDING_MODEL="${OLLAMA_EMBEDDING_MODEL:-bge-m3}"
 GGUF_MODEL_PATH="${GGUF_MODEL_PATH:-}"
 RECREATE_OLLAMA_MODEL="${RECREATE_OLLAMA_MODEL:-0}"
 REBUILD_CHROMA_ON_EMBEDDING_CHANGE="${REBUILD_CHROMA_ON_EMBEDDING_CHANGE:-1}"
+# Host-specific paths. The defaults are the Kaggle ones; deployment/runpod/start.sh points them at the
+# persistent RunPod volume and a rendered nginx config. The Chroma rebuild (which moves the vector store
+# aside) only ever runs below AI_TUTOR_MANAGED_STATE_ROOT.
+NGINX_CONF="${AI_TUTOR_NGINX_CONF:-$PROJECT_ROOT/deployment/nginx.kaggle.conf}"
+MANAGED_STATE_ROOT="${AI_TUTOR_MANAGED_STATE_ROOT:-/kaggle/working}"
 
 export PROJECT_ROOT BACKEND_PORT FRONTEND_PORT PUBLIC_PORT OLLAMA_HOST
 export LLM_BACKEND VLLM_PORT VLLM_BASE_URL
@@ -252,8 +257,8 @@ prepare_kaggle_chroma() {
   marker="$chroma_path/.embedding_model"
 
   case "$(realpath -m "$chroma_path")" in
-    /kaggle/working/*) ;;
-    *) fail "Refusing to manage Chroma outside /kaggle/working: $chroma_path" ;;
+    "$(realpath -m "$MANAGED_STATE_ROOT")"/*) ;;
+    *) fail "Refusing to manage Chroma outside $MANAGED_STATE_ROOT: $chroma_path" ;;
   esac
   mkdir -p "$chroma_path"
   if [[ -f "$marker" ]]; then
@@ -400,7 +405,7 @@ assert_health_models() {
 }
 
 for service in nginx frontend backend vllm ollama; do stop_pid "$service"; done
-nginx -s stop -c "$PROJECT_ROOT/deployment/nginx.kaggle.conf" 2>/dev/null || true
+nginx -s stop -c "$NGINX_CONF" 2>/dev/null || true
 
 log "Starting Ollama"
 stage_started="$(now)"
@@ -497,8 +502,12 @@ log_timing "frontend ready" "$stage_started"
 
 log "Starting Nginx"
 stage_started="$(now)"
-nginx -c "$PROJECT_ROOT/deployment/nginx.kaggle.conf" >"$LOG_DIR/nginx.log" 2>&1
-cp /kaggle/working/ai-tutor-runtime/nginx.pid "$RUNTIME_DIR/nginx.pid" 2>/dev/null || true
+nginx -c "$NGINX_CONF" >"$LOG_DIR/nginx.log" 2>&1
+# The config names its own pid file; keep a copy where stop_pid looks when the two differ.
+nginx_pid_file="$(awk '$1 == "pid" { sub(/;$/, "", $2); print $2; exit }' "$NGINX_CONF")"
+if [[ -n "$nginx_pid_file" && "$nginx_pid_file" != "$RUNTIME_DIR/nginx.pid" ]]; then
+  cp "$nginx_pid_file" "$RUNTIME_DIR/nginx.pid" 2>/dev/null || true
+fi
 wait_http "Public gateway" "http://127.0.0.1:$PUBLIC_PORT/" 30 "$LOG_DIR/nginx.log"
 wait_http "Proxied health endpoint" "http://127.0.0.1:$PUBLIC_PORT/api/health" 30 "$LOG_DIR/nginx.log"
 log "Proxied health:"
