@@ -372,6 +372,27 @@ class ShellScriptTests(unittest.TestCase):
         self.assertIn("safe to Stop the Pod", result.stdout)
         self.assertEqual(list((tmp / "run").glob("*.pid")), [])
 
+    def test_stop_quits_nginx_gracefully_even_though_it_removes_its_own_pid_file(self):
+        """Regression (first CI run): nginx deletes nginx.pid while exiting; stop.sh must not abort on it."""
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        runtime = posix(tmp / "run")
+        fake_nginx = (f"trap 'touch \"{runtime}/got-quit\"; rm -f \"{runtime}/nginx.pid\"; exit 0' QUIT; "
+                      "while :; do sleep 0.1; done")
+        # set -m: without job control a background job starts with SIGQUIT ignored (POSIX) and could not trap it.
+        script = (f"mkdir -p '{runtime}'\nset -m\n"
+                  f"bash -c '{fake_nginx.replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}' &\n"
+                  f"echo $! >'{runtime}/nginx.pid'\n"
+                  f"echo not-a-pid >'{runtime}/vllm.pid'\n"   # garbage and missing pid files are skipped
+                  "sleep 0.3\n"
+                  f"bash '{posix(RUNPOD / 'stop.sh')}' --no-backup; echo \"STOP_EXIT=$?\"\n")
+        result = run_bash(script, {"AI_TUTOR_RUNTIME_DIR": runtime, "AI_TUTOR_APP_DIR": posix(ROOT),
+                                   "AI_TUTOR_HOME": posix(tmp / "ai-tutor")})
+        self.assertIn("STOP_EXIT=0", result.stdout, result.stdout + result.stderr)
+        self.assertTrue((tmp / "run" / "got-quit").exists(), "nginx must receive QUIT (graceful), not TERM")
+        self.assertNotIn("did not exit", result.stdout)
+        self.assertIn("safe to Stop the Pod", result.stdout)
+
 
 class FakeResponse(io.BytesIO):
     def __init__(self, body: bytes, status: int = 200, cookies=()):

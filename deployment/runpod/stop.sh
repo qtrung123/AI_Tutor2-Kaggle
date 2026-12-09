@@ -28,13 +28,14 @@ stop_timeout="${AI_TUTOR_STOP_TIMEOUT:-30}"
 mkdir -p "$AI_TUTOR_RUNTIME_DIR"
 touch "$AI_TUTOR_RUNTIME_DIR/maintenance"   # the start.sh watchdog and backup loop pause
 
+# stop_pid NAME TIMEOUT [SIGNAL]: signal the pid recorded in $AI_TUTOR_RUNTIME_DIR/NAME.pid, wait, then KILL.
+# The pid file may vanish at any moment (a process removes its own on exit), so it is read defensively.
 stop_pid() {
-  local name="$1" timeout="$2" pid_file="$AI_TUTOR_RUNTIME_DIR/$1.pid" pid waited=0
-  [[ -s "$pid_file" ]] || return 0
-  pid="$(cat "$pid_file")"
+  local name="$1" timeout="$2" signal="${3:-TERM}" pid_file="$AI_TUTOR_RUNTIME_DIR/$1.pid" pid waited=0
+  pid="$(cat "$pid_file" 2>/dev/null || true)"
   if [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
     log "Stopping $name ($pid)"
-    kill -TERM "$pid" 2>/dev/null || true
+    kill "-$signal" "$pid" 2>/dev/null || true
     while kill -0 "$pid" 2>/dev/null && (( waited < timeout * 4 )); do sleep 0.25; waited=$((waited + 1)); done
     if kill -0 "$pid" 2>/dev/null; then
       log "WARNING: $name did not exit within ${timeout}s; killing it"
@@ -45,10 +46,8 @@ stop_pid() {
 }
 
 python "$AI_TUTOR_APP_DIR/deployment/cloudflare_gateway.py" stop --runtime-dir "$AI_TUTOR_RUNTIME_DIR" || true
-if [[ -f "$AI_TUTOR_RUNTIME_DIR/nginx.conf" ]]; then
-  nginx -s quit -c "$AI_TUTOR_RUNTIME_DIR/nginx.conf" 2>/dev/null || true
-fi
-stop_pid nginx 10
+# QUIT = nginx graceful shutdown (finish in-flight responses); its master pid is in nginx.pid (see the template).
+stop_pid nginx 10 QUIT
 # Uvicorn stops accepting connections on SIGTERM and lets in-flight requests finish.
 stop_pid backend "$stop_timeout"
 stop_pid frontend 10
