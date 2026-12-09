@@ -113,15 +113,14 @@ class PromptRenderingTest(unittest.TestCase):
             self.assertIn("State each fact once", prompt)
 
     def test_flashcard_prompt_languages(self):
-        groups = [({"topic_id": "t1", "name": "Locks"}, [{"content": "Mutex", "metadata": {"chunk_id": "c1"}}])]
         for language in ("auto", "english", "vietnamese"):
-            prompt = flashcard_service._prompt("doc.pdf", groups, language)
-            self.assertIn("just restate or translate the front.\nSome evidence may repeat", prompt)
-            self.assertIn(f"\n{load_prompt(f'flashcards/language_{language}.txt')}\nPreserve precise", prompt)
-            self.assertIn(f"Generate at most {flashcard_service.FLASHCARD_MAX_CARDS_PER_TOPIC} cards per topic block",
-                          prompt)
+            prompt = flashcard_service._prompt("doc.pdf", "A {mutex} guards data.", 1, 1, 12, language)
+            self.assertIn(f"\n{load_prompt('flashcards/bilingual_evidence.txt')}\n"
+                          f"{load_prompt(f'flashcards/language_{language}.txt')}\n\nBefore answering", prompt)
+            self.assertIn("Then write 8 to 12 flashcards", prompt)
+            self.assertTrue(prompt.endswith("DOCUMENT TEXT:\nA {mutex} guards data.\nEND OF DOCUMENT TEXT"))
         with self.assertRaises(KeyError):
-            flashcard_service._prompt("doc.pdf", groups, "klingon")
+            flashcard_service._prompt("doc.pdf", "text", 1, 1, 12, "klingon")
 
     def test_single_choice_prompt_follow_up_block(self):
         units = [{"unit_id": "U1", "evidence_excerpt": "E"}]

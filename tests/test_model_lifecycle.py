@@ -129,12 +129,13 @@ class GenerationFeatureSettingsTests(unittest.TestCase):
         self.assertEqual(CapturingLlm.built[0]["num_ctx"], summary_service.SUMMARY_NUM_CTX)
 
     def test_flashcards_keep_qwen_resident_on_a_shared_window_tier(self):
-        CapturingLlm.replies = ['{"topics":[{"topic_id":"alpha","cards":[{"front":"What is alpha?","back":"Alpha is the alpha concept.","source_chunk_ids":["alpha1"]}]},'
-                                '{"topic_id":"beta","cards":[{"front":"What is beta?","back":"Beta is the beta concept.","source_chunk_ids":["beta1"]}]}]}']
+        CapturingLlm.replies = ["Q: What does the alpha evidence explain?\nA: The alpha evidence explains the alpha concept clearly.\n\n"
+                                "Q: What does the beta evidence explain?\nA: The beta evidence explains the beta concept clearly."]
+        document_chunks = lambda d, o: self.chunks(d, "alpha", o) + self.chunks(d, "beta", o)   # noqa: E731
         with patch.object(flashcard_service, "ChatOllama", CapturingLlm), \
-             patch.object(flashcard_service, "get_topic_chunks", side_effect=self.chunks), \
+             patch.object(flashcard_service, "get_document_chunks", side_effect=document_chunks), \
              patch.object(flashcard_service, "resolve_generation_model", return_value=config.CHAT_MODEL):
-            flashcard_service.generate_flashcards(self.owner, "notes.pdf", ["alpha", "beta"], "qwen-2.5-7b")
+            flashcard_service.generate_flashcards(self.owner, "notes.pdf", model_id="qwen-2.5-7b")
         self.assertTrue(CapturingLlm.built)
         for kwargs in CapturingLlm.built:
             self.assertEqual(kwargs["keep_alive"], config.GENERATION_KEEP_ALIVE)

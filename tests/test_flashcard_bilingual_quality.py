@@ -1,334 +1,128 @@
-import json
-import tempfile
+"""Flashcard language quality: one study language per card and per set (Auto/English/Vietnamese), no
+translation pairs, preserved whitespace, rejected whitespace-corrupted text, per-language caching, and the
+context window of a generation call."""
+
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
-from backend import auth_store, flashcard_service, flashcard_store, indexed_document_store
+from backend import flashcard_service, flashcard_store
 from frontend_source import frontend_script_text
+from flashcard_fixtures import DOCUMENT_ID, MODEL_ID, RUNTIME_MODEL, FlashcardStoreTestCase, ScriptedLlm, page_chunks
 
-
-class FakeResponse:
-    def __init__(self, content):
-        self.content = content
-
-
-class FakeLlm:
-    responses: list = []
-    calls: list = []
-
-    def __init__(self, **_kwargs):
-        pass
-
-    def invoke(self, prompt):
-        self.__class__.calls.append(prompt)
-        return FakeResponse(self.__class__.responses.pop(0))
-
-
-def _cards_response(cards, topic_id="alpha"):
-    return json.dumps({"topics": [{"topic_id": topic_id, "cards": cards}]})
-
-
-def _multi_topic_response(topic_cards: list[tuple[str, list[dict]]]) -> str:
-    return json.dumps({
-        "topics": [{"topic_id": topic_id, "cards": cards} for topic_id, cards in topic_cards]
-    })
-
-
-EN_QA = {
-    "front": "When is eCos bitmap scheduling most efficient?",
-    "back": "When only a small number of threads are active.",
-    "source_chunk_ids": ["a1"],
-}
-VI_QA = {
-    "front": "Bộ lập lịch bitmap của eCos hiệu quả nhất khi nào?",
-    "back": "Khi chỉ có một số lượng nhỏ luồng đang hoạt động.",
-    "source_chunk_ids": ["a1"],
-}
-VI_QA_2 = {
-    "front": "Khi nào bộ nhớ đệm được sử dụng lại?",
-    "back": "Khi dữ liệu được truy cập lặp đi lặp lại nhiều lần.",
-    "source_chunk_ids": ["a1"],
-}
-# The reported bug: an English source sentence copied to Front, its Vietnamese translation
-# copied to Back -- a translation, not a real question/answer relationship.
-BAD_TRANSLATION = {
-    "front": "eCos scheduler supports bitmap scheduling for small numbers of active threads.",
-    "back": "Bộ lập lịch bitmap: Hiệu quả đối với một số lượng nhỏ luồng đang hoạt động.",
-    "source_chunk_ids": ["a1"],
-}
+BILINGUAL_PAGES = [("heaps", "", "a1",
+                    "eCos bitmap scheduling is most efficient when only a small number of threads are active. "
+                    "Bộ lập lịch bitmap của eCos hiệu quả nhất khi chỉ có một số lượng nhỏ luồng đang hoạt động. "
+                    "Bộ nhớ đệm được sử dụng lại khi dữ liệu được truy cập lặp đi lặp lại nhiều lần.")]
+EN_QA = ("When is eCos bitmap scheduling most efficient?", "When only a small number of threads are active.")
+VI_QA = ("Bộ lập lịch bitmap của eCos hiệu quả nhất khi nào?", "Khi chỉ có một số lượng nhỏ luồng đang hoạt động.")
+VI_QA_2 = ("Khi nào bộ nhớ đệm được sử dụng lại?", "Khi dữ liệu được truy cập lặp đi lặp lại nhiều lần.")
+# The reported bug: an English source sentence copied to Front, its Vietnamese translation copied to
+# Back -- a translation, not a real question/answer relationship.
+BAD_TRANSLATION = ("eCos scheduler supports bitmap scheduling for small numbers of active threads.",
+                   "Bộ lập lịch bitmap: Hiệu quả đối với một số lượng nhỏ luồng đang hoạt động.")
 # The reported corruption bug: identical content with all inter-word whitespace lost.
 CORRUPTED_BACK = "Bộlậplịchbitmap:Hiệuquảđốivớimộtsốlượngnhỏluồngđanghoạtđộng."
 
 
-class FlashcardBilingualQualityTests(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.db = Path(self.temp.name) / "cards.db"
-        self.patches = [
-            patch.object(auth_store, "DATABASE_PATH", self.db),
-            patch.object(indexed_document_store, "DATABASE_PATH", self.db),
-            patch.object(flashcard_store, "DATABASE_PATH", self.db),
-            patch.object(indexed_document_store, "INDEXED_FILES_PATH", Path(self.temp.name) / "missing.json"),
-        ]
-        for item in self.patches:
-            item.start()
-        self.owner = auth_store.create_user("Alice", "alice-lang@example.com", "long-password-a")["id"]
-        topics = [{"topic_id": "alpha", "name": "Scheduling", "subtopics": []}]
-        indexed_document_store.upsert_indexed_document(self.owner, "notes.pdf", {
-            "hash": "hash-1", "chunks": 1, "path": "notes.pdf", "topic_schema_version": 2, "topics": topics,
-        })
+def qa(*cards):
+    return "\n\n".join(f"Q: {front}\nA: {back}" for front, back in cards)
 
-    def tearDown(self):
-        for item in reversed(self.patches):
-            item.stop()
-        self.temp.cleanup()
 
-    @staticmethod
-    def chunks(_document_id, _topic_id, owner_id):
-        return [{"content": "Evidence content.", "metadata": {
-            "owner_id": owner_id, "document_id": "notes.pdf", "topic_id": "alpha",
-            "chunk_id": "a1", "chunk": 0,
-        }}]
+class FlashcardBilingualQualityTests(FlashcardStoreTestCase):
+    def generate(self, replies=(), language=None, **kwargs):
+        # Two cards asked for: a reply with one valid card is accepted without a second call.
+        return super().generate(replies, chunk_source=page_chunks(BILINGUAL_PAGES), language=language, target=2, **kwargs)
 
-    def generate(self, responses, language=None):
-        FakeLlm.responses = list(responses)
-        FakeLlm.calls = []
-        with patch.object(flashcard_service, "ChatOllama", FakeLlm), \
-             patch.object(flashcard_service, "get_topic_chunks", side_effect=self.chunks), \
-             patch.object(flashcard_service, "resolve_generation_model", return_value="runtime-model"):
-            return flashcard_service.generate_flashcards(
-                self.owner, "notes.pdf", ["alpha"], "model-a", language=language,
-            )
+    def fronts(self, result):
+        return [card["front"] for card in result["cards"]]
 
     def test_bilingual_source_does_not_create_english_front_vietnamese_back(self):
-        result = self.generate([_cards_response([BAD_TRANSLATION, EN_QA])])
+        result = self.generate([qa(BAD_TRANSLATION, EN_QA)])
         pairs = [(card["front"], card["back"]) for card in result["cards"]]
-        self.assertNotIn((BAD_TRANSLATION["front"], BAD_TRANSLATION["back"]), pairs)
-        self.assertIn((EN_QA["front"], EN_QA["back"]), pairs)
+        self.assertNotIn(BAD_TRANSLATION, pairs)
+        self.assertIn(EN_QA, pairs)
 
     def test_english_mode_produces_english_front_and_back(self):
-        result = self.generate([_cards_response([EN_QA, VI_QA])], language="english")
-        self.assertEqual(len(result["cards"]), 1)
-        self.assertEqual(result["cards"][0]["front"], EN_QA["front"])
+        result = self.generate([qa(EN_QA, VI_QA)], language="english")
+        self.assertEqual(self.fronts(result), [EN_QA[0]])
         self.assertEqual(result["flashcard_language"], "english")
+        self.assertIn("in English only", ScriptedLlm.prompts[0])
 
     def test_vietnamese_mode_produces_vietnamese_front_and_back(self):
-        result = self.generate([_cards_response([EN_QA, VI_QA])], language="vietnamese")
-        self.assertEqual(len(result["cards"]), 1)
-        self.assertEqual(result["cards"][0]["front"], VI_QA["front"])
+        result = self.generate([qa(EN_QA, VI_QA)], language="vietnamese")
+        self.assertEqual(self.fronts(result), [VI_QA[0]])
         self.assertEqual(result["flashcard_language"], "vietnamese")
+        self.assertIn("in Vietnamese only", ScriptedLlm.prompts[0])
 
     def test_auto_mode_selects_one_consistent_language_for_the_set(self):
-        result = self.generate([_cards_response([VI_QA, VI_QA_2, EN_QA])])
-        fronts = {card["front"] for card in result["cards"]}
-        self.assertEqual(fronts, {VI_QA["front"], VI_QA_2["front"]})
-        self.assertNotIn(EN_QA["front"], fronts)
+        result = self.generate([qa(VI_QA, VI_QA_2, EN_QA)])
+        self.assertEqual(set(self.fronts(result)), {VI_QA[0], VI_QA_2[0]})
         self.assertEqual(result["flashcard_language"], "auto")
+        self.assertEqual(result["metrics"]["rejected"]["language"], 1)
 
     def test_translation_pair_is_rejected_not_persisted_as_a_qa_pair(self):
-        reversed_pair = {"front": VI_QA["back"], "back": EN_QA["back"], "source_chunk_ids": ["a1"]}
-        result = self.generate([_cards_response([BAD_TRANSLATION, reversed_pair, EN_QA])])
-        fronts = {card["front"] for card in result["cards"]}
-        self.assertNotIn(BAD_TRANSLATION["front"], fronts)
-        self.assertNotIn(reversed_pair["front"], fronts)
-        self.assertIn(EN_QA["front"], fronts)
+        reversed_pair = (VI_QA[1], EN_QA[1])
+        result = self.generate([qa(BAD_TRANSLATION, reversed_pair, EN_QA)])
+        self.assertEqual(self.fronts(result), [EN_QA[0]])
 
     def test_whitespace_between_vietnamese_words_is_preserved(self):
         spaced_back = "Khi  chỉ có\nmột số lượng nhỏ luồng đang hoạt động."
-        card = {"front": VI_QA["front"], "back": spaced_back, "source_chunk_ids": ["a1"]}
-        result = self.generate([_cards_response([card])], language="vietnamese")
-        self.assertEqual(len(result["cards"]), 1)
-        back = result["cards"][0]["back"]
-        self.assertEqual(back, "Khi chỉ có một số lượng nhỏ luồng đang hoạt động.")
-        self.assertEqual(len(back.split()), len(spaced_back.split()))
+        result = self.generate([qa((VI_QA[0], spaced_back))], language="vietnamese")
+        self.assertEqual(result["cards"][0]["back"], "Khi chỉ có một số lượng nhỏ luồng đang hoạt động.")
 
     def test_corrupted_no_whitespace_card_is_rejected_and_set_recovers_via_retry(self):
-        corrupted = {
-            "front": "What does the bitmap scheduler optimize for?",
-            "back": CORRUPTED_BACK, "source_chunk_ids": ["a1"],
-        }
-        result = self.generate([_cards_response([corrupted]), _cards_response([EN_QA])])
+        corrupted = ("What does the bitmap scheduler optimize for?", CORRUPTED_BACK)
+        result = self.generate([qa(corrupted), qa(EN_QA)])
         self.assertEqual(result["llm_calls"], 2)
-        self.assertEqual(len(result["cards"]), 1)
-        self.assertEqual(result["cards"][0]["front"], EN_QA["front"])
+        self.assertEqual(self.fronts(result), [EN_QA[0]])
 
     def test_corrupted_card_mixed_with_valid_card_only_valid_one_kept(self):
-        corrupted = {
-            "front": "What does the bitmap scheduler optimize for?",
-            "back": CORRUPTED_BACK, "source_chunk_ids": ["a1"],
-        }
-        result = self.generate([_cards_response([corrupted, EN_QA])])
-        self.assertEqual(len(result["cards"]), 1)
-        self.assertEqual(result["cards"][0]["front"], EN_QA["front"])
+        corrupted = ("What does the bitmap scheduler optimize for?", CORRUPTED_BACK)
+        result = self.generate([qa(corrupted, EN_QA)])
+        self.assertEqual((result["llm_calls"], self.fronts(result)), (1, [EN_QA[0]]))
 
     def test_old_v1_cache_is_not_reused(self):
         legacy_identity = {
-            "owner_id": self.owner, "document_id": "notes.pdf", "document_hash": "hash-1",
+            "owner_id": self.owner, "document_id": DOCUMENT_ID, "document_hash": "hash-1",
             "topic_schema_version": 2, "flashcard_version": "grounded_flashcards_v1",
-            "model_id": "model-a", "runtime_model": "runtime-model", "topic_ids": ["alpha"],
+            "model_id": MODEL_ID, "runtime_model": RUNTIME_MODEL, "topic_ids": ["arrays", "heaps"],
             "flashcard_language": "auto",
         }
         flashcard_store.save_flashcards(legacy_identity, [{
-            "topic_id": "alpha", "topic_name": "Scheduling", "subtopic_id": None, "subtopic_name": None,
+            "topic_id": "heaps", "topic_name": "Binary Heaps", "subtopic_id": None, "subtopic_name": None,
             "front": "Legacy front", "back": CORRUPTED_BACK, "source_chunk_ids": ["a1"],
         }])
-        self.assertNotEqual(flashcard_service.FLASHCARD_VERSION, "grounded_flashcards_v1")
-        result = self.generate([_cards_response([EN_QA])])
+        self.assertNotIn("grounded_flashcards_v1", flashcard_service.ACCEPTED_FLASHCARD_VERSIONS)
+        result = self.generate([qa(EN_QA)])
         self.assertFalse(result["cache_hit"])
-        self.assertEqual(result["cards"][0]["front"], EN_QA["front"])
+        self.assertEqual(self.fronts(result), [EN_QA[0]])
 
     def test_cache_distinguishes_requested_language(self):
-        english_result = self.generate([_cards_response([EN_QA])], language="english")
-        self.assertFalse(english_result["cache_hit"])
-        vietnamese_result = self.generate([_cards_response([VI_QA])], language="vietnamese")
-        self.assertFalse(vietnamese_result["cache_hit"])
+        english_result = self.generate([qa(EN_QA)], language="english")
+        vietnamese_result = self.generate([qa(VI_QA)], language="vietnamese")
+        self.assertFalse(english_result["cache_hit"] or vietnamese_result["cache_hit"])
         self.assertNotEqual(english_result["set_id"], vietnamese_result["set_id"])
-        repeat_english = self.generate([], language="english")
+        repeat_english = self.cached(language="english")
         self.assertTrue(repeat_english["cache_hit"])
-        self.assertEqual(repeat_english["cards"][0]["front"], EN_QA["front"])
+        self.assertEqual(self.fronts(repeat_english), [EN_QA[0]])
 
 
-class FlashcardTopicCoverageTests(unittest.TestCase):
-    """Every selected topic must have at least one valid card before a set may persist -- a
-    generated 13-card set collapsing to 1-3 cards (or losing a whole topic) after language/
-    quality filtering must never be saved as-is."""
-
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.db = Path(self.temp.name) / "cards.db"
-        self.patches = [
-            patch.object(auth_store, "DATABASE_PATH", self.db),
-            patch.object(indexed_document_store, "DATABASE_PATH", self.db),
-            patch.object(flashcard_store, "DATABASE_PATH", self.db),
-            patch.object(indexed_document_store, "INDEXED_FILES_PATH", Path(self.temp.name) / "missing.json"),
-        ]
-        for item in self.patches:
-            item.start()
-        self.owner = auth_store.create_user("Carol", "carol-coverage@example.com", "long-password-c")["id"]
-        topics = [
-            {"topic_id": "alpha", "name": "Alpha", "subtopics": []},
-            {"topic_id": "beta", "name": "Beta", "subtopics": []},
-        ]
-        indexed_document_store.upsert_indexed_document(self.owner, "notes.pdf", {
-            "hash": "hash-1", "chunks": 2, "path": "notes.pdf", "topic_schema_version": 2, "topics": topics,
-        })
-
-    def tearDown(self):
-        for item in reversed(self.patches):
-            item.stop()
-        self.temp.cleanup()
-
-    @staticmethod
-    def chunks(_document_id, topic_id, owner_id):
-        chunk_id = "a1" if topic_id == "alpha" else "b1"
-        return [{"content": f"{topic_id} evidence.", "metadata": {
-            "owner_id": owner_id, "document_id": "notes.pdf", "topic_id": topic_id,
-            "chunk_id": chunk_id, "chunk": 0,
-        }}]
-
-    def generate(self, responses, language=None):
-        FakeLlm.responses = list(responses)
-        FakeLlm.calls = []
-        with patch.object(flashcard_service, "ChatOllama", FakeLlm), \
-             patch.object(flashcard_service, "get_topic_chunks", side_effect=self.chunks), \
-             patch.object(flashcard_service, "resolve_generation_model", return_value="runtime-model"):
-            return flashcard_service.generate_flashcards(
-                self.owner, "notes.pdf", ["alpha", "beta"], "model-a", language=language,
-            )
-
-    def _alpha_card(self):
-        return {"front": "What is Alpha?", "back": "Alpha is the first concept.", "source_chunk_ids": ["a1"]}
-
-    def _beta_card(self):
-        return {"front": "What is Beta?", "back": "Beta is the second concept.", "source_chunk_ids": ["b1"]}
-
-    def _incomplete_response(self):
-        # Beta's only candidate cites alpha's chunk_id, so it is discarded for bad provenance --
-        # beta ends up with zero surviving cards while alpha has one.
-        return _multi_topic_response([
-            ("alpha", [self._alpha_card()]),
-            ("beta", [{"front": "What is Beta?", "back": "Beta is the second concept.", "source_chunk_ids": ["a1"]}]),
-        ])
-
-    def test_one_selected_topic_filtered_to_zero_cards_is_not_persisted(self):
-        with self.assertRaises(ValueError):
-            self.generate([self._incomplete_response(), self._incomplete_response()])
-        self.assertEqual(flashcard_store.list_flashcards(self.owner, "notes.pdf"), [])
-
-    def test_retry_restores_full_topic_coverage_and_persists(self):
-        complete_response = _multi_topic_response([
-            ("alpha", [self._alpha_card()]), ("beta", [self._beta_card()]),
-        ])
-        result = self.generate([self._incomplete_response(), complete_response])
-        self.assertEqual(result["llm_calls"], 2)
-        self.assertFalse(result["cache_hit"])
-        self.assertEqual({card["topic_id"] for card in result["cards"]}, {"alpha", "beta"})
-        persisted = flashcard_store.list_flashcards(self.owner, "notes.pdf", result["set_id"])
-        self.assertEqual({card["topic_id"] for card in persisted}, {"alpha", "beta"})
-
-    def test_retry_still_missing_a_topic_fails_closed(self):
-        with self.assertRaisesRegex(ValueError, "beta"):
-            self.generate([self._incomplete_response(), self._incomplete_response()])
-        self.assertEqual(len(FakeLlm.calls), 2)
-        self.assertEqual(flashcard_store.list_flashcards(self.owner, "notes.pdf"), [])
-
-    def test_retry_is_a_targeted_fill_that_keeps_valid_cards(self):
-        beta_only = _multi_topic_response([("beta", [self._beta_card()])])
-        result = self.generate([self._incomplete_response(), beta_only])
-        self.assertEqual(result["llm_calls"], 2)
-        first_prompt, retry_prompt = FakeLlm.calls
-        self.assertIn("TOPIC_ID: alpha", first_prompt)
-        self.assertIn("TOPIC_ID: beta", first_prompt)
-        self.assertNotIn("TOPIC_ID: alpha", retry_prompt)  # alpha's valid card from attempt 1 is kept
-        self.assertIn("TOPIC_ID: beta", retry_prompt)
-        self.assertEqual([(card["topic_id"], card["front"]) for card in result["cards"]],
-                         [("alpha", "What is Alpha?"), ("beta", "What is Beta?")])
-
-    def test_a_missing_topic_group_does_not_discard_the_other_topics_cards(self):
-        # The model returns only one of two groups (a count mismatch used to discard the whole reply).
-        alpha_only = _multi_topic_response([("alpha", [self._alpha_card()])])
-        beta_only = _multi_topic_response([("beta", [self._beta_card()])])
-        result = self.generate([alpha_only, beta_only])
-        self.assertEqual(result["llm_calls"], 2)
-        self.assertEqual({card["topic_id"] for card in result["cards"]}, {"alpha", "beta"})
-
-    def test_prompt_uses_short_chunk_refs_and_grounding_is_still_per_topic(self):
-        response = _multi_topic_response([
-            ("alpha", [{"front": "What is Alpha?", "back": "Alpha is the first concept.", "source_chunk_ids": ["C1"]}]),
-            ("beta", [
-                {"front": "What is Beta?", "back": "Beta is the second concept.", "source_chunk_ids": ["C2"]},
-                {"front": "Is Beta first?", "back": "No, Alpha comes before it.", "source_chunk_ids": ["C1"]},
-            ]),
-        ])
-        result = self.generate([response])
-        self.assertIn("[chunk_id=C1 ", FakeLlm.calls[0])
-        self.assertNotIn("[chunk_id=a1 ", FakeLlm.calls[0])
-        # Aliases are stored as the real chunk IDs; beta's card citing alpha's chunk is still rejected.
-        self.assertEqual([(card["topic_id"], card["source_chunk_ids"]) for card in result["cards"]],
-                         [("alpha", ["a1"]), ("beta", ["b1"])])
-        persisted = flashcard_store.list_flashcards(self.owner, "notes.pdf", result["set_id"])
-        self.assertEqual(sorted(card["source_chunk_ids"][0] for card in persisted), ["a1", "b1"])
-
+class FlashcardContextWindowTests(FlashcardStoreTestCase):
     def test_every_attempt_sets_a_context_window_larger_than_ollamas_4096_default(self):
-        kwargs_calls = []
-
-        class RecordingLlm(FakeLlm):
-            def __init__(self, **kwargs):
-                kwargs_calls.append(kwargs)
-
-        FakeLlm.responses = [self._incomplete_response(), _multi_topic_response([("beta", [self._beta_card()])])]
-        FakeLlm.calls = []
-        with patch.object(flashcard_service, "ChatOllama", RecordingLlm), \
-             patch.object(flashcard_service, "get_topic_chunks", side_effect=self.chunks), \
-             patch.object(flashcard_service, "resolve_generation_model", return_value="runtime-model"):
-            flashcard_service.generate_flashcards(self.owner, "notes.pdf", ["alpha", "beta"], "model-a")
-        self.assertEqual([kwargs["num_ctx"] for kwargs in kwargs_calls], [16384, 16384])
+        self.generate([RuntimeError("token repeat limit reached")])
+        self.assertEqual(len(ScriptedLlm.options), 2)
+        for options in ScriptedLlm.options:
+            self.assertGreater(options["num_ctx"], 4096)
+            self.assertIn(options["num_ctx"], flashcard_service._NUM_CTX_TIERS)
+            self.assertEqual(options["num_predict"], flashcard_service.FLASHCARD_OUTPUT_TOKENS)
 
     def test_context_window_grows_with_a_large_document_prompt(self):
-        self.assertEqual(flashcard_service._num_ctx_for("x" * 9000, 4), 16384)  # ~Embedded Systems.pdf size
-        self.assertEqual(flashcard_service._num_ctx_for("x" * 40000, 4), 32768)
-        self.assertEqual(flashcard_service._num_ctx_for("x" * 400000, 4), 32768)  # capped at the Summary tier
+        self.assertEqual(flashcard_service._num_ctx_for("x" * 9000), 16384)
+        self.assertEqual(flashcard_service._num_ctx_for("x" * 40000), 32768)
+        self.assertEqual(flashcard_service._num_ctx_for("x" * 400000), 32768)  # capped at the Summary tier
+        # A full Summary-sized part plus the instructions and the reply fits the largest window.
+        prompt = flashcard_service._prompt("d", "x" * flashcard_service.SUMMARY_PART_CHARS, 1, 2, 10, "auto")
+        self.assertLessEqual(len(prompt) // 2 + flashcard_service.FLASHCARD_OUTPUT_TOKENS, 32768)
 
 
 class FlashcardLayoutCssTests(unittest.TestCase):

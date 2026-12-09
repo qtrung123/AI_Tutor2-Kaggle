@@ -210,21 +210,23 @@ def count_latest_flashcards(owner_id: str) -> dict[str, int]:
 
 
 def get_latest_flashcard_set_info(owner_id: str, document_id: str, document_hash: str, topic_schema_version: int,
-                                  flashcard_version: str) -> dict | None:
+                                  flashcard_version) -> dict | None:
     """Model/language-agnostic lookup for the Study Planner: the newest flashcard set generated
     from the document's CURRENT content/topic schema/card format, with its current card count
-    (user-added and deleted cards included). Never loads card bodies."""
+    (user-added and deleted cards included). `flashcard_version` is one format or the accepted
+    formats. Never loads card bodies."""
     initialize_flashcard_store()
+    versions = (flashcard_version,) if isinstance(flashcard_version, str) else tuple(flashcard_version)
     with _connect(autocommit=True) as connection:  # one read: no BEGIN/COMMIT round trips
         row = connection.execute(
-            """
+            f"""
             SELECT s.set_id, s.model_id, s.created_at,
                    (SELECT COUNT(*) FROM flashcards c WHERE c.set_id = s.set_id AND c.owner_id = s.owner_id) AS card_count
             FROM flashcard_sets s
             WHERE s.owner_id=? AND s.document_id=? AND s.document_hash=? AND s.topic_schema_version=?
-              AND s.flashcard_version=?
+              AND s.flashcard_version IN ({", ".join("?" for _ in versions)})
             ORDER BY s.created_at DESC, s.set_id DESC LIMIT 1
             """,
-            (owner_id, document_id, document_hash, topic_schema_version, flashcard_version),
+            (owner_id, document_id, document_hash, topic_schema_version, *versions),
         ).fetchone()
     return dict(row) if row else None

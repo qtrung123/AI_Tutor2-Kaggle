@@ -36,7 +36,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from backend import quiz_diagnostics
-from backend.flashcard_service import FLASHCARD_VERSION
+from backend.flashcard_service import ACCEPTED_FLASHCARD_VERSIONS
 from backend.flashcard_store import get_latest_flashcard_set_info, list_flashcards
 from backend.model_benchmark_store import load_benchmark_state, save_benchmark_state
 from backend.model_registry import (
@@ -94,7 +94,7 @@ def flashcard_snapshot(document: dict, owner_id: str) -> dict:
     quiz_service._usable_flashcards), reduced to a count and a content hash."""
     info = get_latest_flashcard_set_info(
         owner_id, document["id"], str(document.get("hash") or ""), int(document.get("topic_schema_version") or 0),
-        FLASHCARD_VERSION,
+        ACCEPTED_FLASHCARD_VERSIONS,
     )
     cards = list_flashcards(owner_id, document["id"], info["set_id"]) if info else []
     hint_terms = flashcard_hint_terms(cards)

@@ -12,7 +12,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 
 from backend import quiz_store, study_planner_store
-from backend.flashcard_service import FLASHCARD_VERSION
+from backend.flashcard_service import ACCEPTED_FLASHCARD_VERSIONS
 from backend.flashcard_store import get_latest_flashcard_set_info
 from backend.indexed_document_store import get_indexed_document
 from backend.knowledge_gap_service import detect_knowledge_gaps
@@ -251,7 +251,7 @@ def get_document_study_state(owner_id: str, document_id: str, plan_id: str | Non
         generated_at=summary_row["created_at"],
     ) if summary_row else SummaryState(available=False)
 
-    card_row = get_latest_flashcard_set_info(owner_id, document_id, document_hash, schema_version, FLASHCARD_VERSION)
+    card_row = get_latest_flashcard_set_info(owner_id, document_id, document_hash, schema_version, ACCEPTED_FLASHCARD_VERSIONS)
     card_count = int(card_row["card_count"]) if card_row else 0
     flashcards = FlashcardState(
         available=card_count > 0, set_id=card_row["set_id"] if card_row else None,

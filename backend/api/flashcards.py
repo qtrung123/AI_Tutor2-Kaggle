@@ -60,8 +60,10 @@ def flashcards_detail(document_id: str, topic_ids: list[str] | None = Query(defa
     except FlashcardGenerationError as error:
         # Technical detail (model/runtime failure, e.g. an Ollama repeat-limit abort or malformed
         # JSON) stays server-side; the client only ever sees the safe, model-agnostic message.
-        print(f"[flashcards] generation failed for document_id={document_id}: {error.technical_message}")
-        raise HTTPException(status_code=502, detail=error.safe_message) from error
+        print(f"[flashcards] generation failed for document_id={document_id} reason={error.reason}: {error.technical_message}")
+        # The header tells this application's own 502 apart from an nginx/Cloudflare upstream 502.
+        raise HTTPException(status_code=502, detail=error.safe_message,
+                            headers={"X-Flashcards-Failure": error.reason}) from error
     except ValueError as error:
         raise HTTPException(status_code=404 if str(error) == "Document not found." else 400, detail=str(error)) from error
     except Exception as error:
@@ -78,8 +80,9 @@ def flashcards_regenerate(document_id: str, request: FlashcardGenerateRequest,
         return generate_flashcards(current_user["id"], document_id, model_id=request.model_id,
                                    language=request.language, regenerate=True)
     except FlashcardGenerationError as error:
-        print(f"[flashcards] regeneration failed for document_id={document_id}: {error.technical_message}")
-        raise HTTPException(status_code=502, detail=error.safe_message) from error
+        print(f"[flashcards] regeneration failed for document_id={document_id} reason={error.reason}: {error.technical_message}")
+        raise HTTPException(status_code=502, detail=error.safe_message,
+                            headers={"X-Flashcards-Failure": error.reason}) from error
     except ValueError as error:
         raise HTTPException(status_code=404 if str(error) == "Document not found." else 400, detail=str(error)) from error
     except Exception as error:

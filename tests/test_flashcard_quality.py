@@ -1,215 +1,178 @@
-"""Regression tests for flashcard quality (FLASHCARD_VERSION v3).
+"""Card quality of document-based Flashcards (FLASHCARD_VERSION v4): what a saved card must satisfy (one
+question, a concise answer, numbers and wording found in the text, no vague or administrative cards) and
+duplicate / near-duplicate handling that still keeps distinct operations and complexities apart.
 
-Administrative-only topics get no cards, every topic with subject matter (however short) must get cards,
-cards are one fact each, numbers must come from the evidence, the same question is never asked twice,
-and the evidence is the topic's contiguous text.
-"""
-import json
-import tempfile
-import textwrap
+Replaces the topic-based v3 checks (administrative-only topics, per-topic evidence and provenance): cards
+are no longer generated per topic."""
+
 import unittest
-from collections import Counter
-from pathlib import Path
-from unittest.mock import patch
 
-from langchain_core.documents import Document
+from backend import flashcard_service
+from flashcard_fixtures import GOOD_REPLY, PAGES, FlashcardStoreTestCase, ScriptedLlm
 
-from backend import auth_store, flashcard_service, flashcard_store, indexed_document_store, summary_service
-from backend.ingest import add_topic_metadata, split_documents
-from backend.topic_extractor import TopicExtractor
-
-BOUNDARY = {"start": {}, "end": {}}
-TOPICS = [
-    {"topic_id": "title", "name": "Example College Course 1.234", "boundary": BOUNDARY, "subtopics": []},
-    {"topic_id": "short", "name": "Algorithm", "boundary": BOUNDARY, "subtopics": []},
-    {"topic_id": "sched", "name": "Round Robin", "boundary": BOUNDARY, "subtopics": []},
-]
-LONG = ("Round robin scheduling gives each ready process a time quantum of 10 milliseconds in turn. "
-        "A preempted process returns to the tail of the ready queue. ") * 6
-EVIDENCE = {   # chunk aliases in the prompt: t1 -> C1, k1 -> C2, s1 -> C3
-    "title": [{"content": "Example College Course 1.234\nInstructors: A. Author, B. Writer\nSpring 2020\n"
-                          "For information about citing these materials or our Terms of Use, visit: https://example.edu/terms",
-               "metadata": {"chunk_id": "t1", "page": 0}}],
-    "short": [{"content": "Algorithm\nAn algorithm maps each input to a single output.\n"
-                          "It solves a problem if it returns a correct output for every input.",
-               "metadata": {"chunk_id": "k1", "page": 0}}],
-    "sched": [{"content": LONG, "metadata": {"chunk_id": "s1", "page": 1}}],
-}
-SHORT_CARD = {"front": "What does an algorithm map each input to?", "back": "A single output.", "source_chunk_ids": ["C2"]}
-GOOD = {"front": "What does round robin give each ready process?",
-        "back": "Each ready process gets a time quantum of 10 milliseconds in turn.", "source_chunk_ids": ["C3"]}
+TEXT = "\n".join(text for *_rest, text in PAGES)
+WORDS = flashcard_service._words(TEXT)
 
 
-def _reply(groups: dict) -> str:
-    return json.dumps({"topics": [{"topic_id": topic_id, "cards": cards} for topic_id, cards in groups.items()]})
+def problem(front, back, language="auto", text=TEXT):
+    return flashcard_service.card_problem(front, back, text, WORDS, language)
 
 
-class FakeLlm:
-    replies: list = []
-    prompts: list = []
+class CardValidationTests(unittest.TestCase):
+    def test_a_good_card_passes(self):
+        self.assertEqual(problem("What does extract-min cost in a binary heap?",
+                                 "Extract-min sifts the swapped root down, which costs O(log n)."), "")
+        self.assertEqual(problem("What is the amortized cost of append in a dynamic array?", "O(1) amortized."), "")
 
-    def __init__(self, **_kwargs):
-        pass
+    def test_rejections(self):
+        cases = {
+            "multiple_questions": ("What is a heap? How is it stored?", "A complete binary tree stored in an array."),
+            "vague": ("What does the above example show?", "Doubling the buffer makes copies rare."),
+            "unsupported_number": ("How many children does a heap node have?", "A heap node has exactly 3 children."),
+            "ungrounded": ("Who invented the binary heap?", "Williams invented heaps for heapsort sorting in sixty-four."),
+            "too_long": ("What is a dynamic array?", " ".join(["element"] * 80)),
+            "restates_front": ("Is append O(1) amortized?", "O(1) amortized"),
+            "empty": ("What is a heap?", ""),
+            "unsafe": ("Where are the lecture slides published?", "They are published at https://example.com/slides."),
+            "language": ("What is a binary heap?", "Đây là một cây nhị phân hoàn chỉnh được lưu trong mảng."),
+        }
+        for reason, (front, back) in cases.items():
+            with self.subTest(reason=reason):
+                self.assertEqual(problem(front, back), reason)
 
-    def invoke(self, prompt):
-        self.prompts.append(prompt)
-        return type("Response", (), {"content": self.replies.pop(0), "response_metadata": {}})()
+    def test_vague_fronts_need_their_own_subject(self):
+        for front in ("What does this slide define?", "What is shown in the following figure?",
+                      "What does the lecture say in this lecture about heaps?", "Define it."):
+            with self.subTest(front=front):
+                self.assertEqual(problem(front, "A binary heap is a complete binary tree."), "vague")
 
+    def test_numbers_must_come_from_the_text_the_model_read(self):
+        heap_text = PAGES[1][3]
+        self.assertEqual(problem("What does insert cost in a binary heap?", "O(log n).", text=heap_text), "")
+        self.assertEqual(problem("What is the amortized cost of append?", "O(1) amortized.", text=heap_text),
+                         "unsupported_number")
 
-class AdministrativeDetectionTests(unittest.TestCase):
-    def detect(self, text: str, name: str = "Heading") -> bool:
-        return flashcard_service._is_administrative_only({"name": name, "subtopics": []}, [{"content": text}])
+    def test_paraphrase_is_allowed_but_invented_content_is_not(self):
+        self.assertEqual(problem("Why is appending to a dynamic array cheap on average?",
+                                 "Because doubling the buffer makes copying rare."), "")
+        self.assertEqual(problem("Why are heaps used by operating systems?",
+                                 "Operating systems schedule processes with priority queues implemented as heaps "
+                                 "because kernels require fairness guarantees."), "ungrounded")
 
-    def test_title_blocks_licence_pages_and_people_or_date_lines_are_administrative(self):
-        for text in (
-            "Spring 2020\nFor information about citing these materials or our Terms of Use, visit: https://ocw.example.edu/terms",
-            "Example State University\nDepartment of Computer Science\nInstructors: A. Author, B. Writer\nFall 2023",
-            "© 2021 Example Press. All rights reserved.\nLicensed under Creative Commons BY-NC-SA.",
-            "Prepared by: C. Teacher\nMarch 3, 2022\nContact: c.teacher@example.edu",
-        ):
-            with self.subTest(text=text):
-                self.assertTrue(self.detect(text))
-
-    def test_any_subject_matter_keeps_the_topic_even_when_short(self):
-        for text in (
-            "An algorithm maps each input to a single output.",
-            "Static Array (L01) Insertion Sort (L03)\nLinked List (L02) Selection Sort (L03)",
-            "1 def birthday_match(students):\n2 n = len(students)",
-            "Example College\nThe goal of this class is to teach you to solve computation problems.",
-            "HTTP servers listen on port 80 for requests.",
-            "TCP is reliable.",           # very short, but no administrative marker at all
-            "Mutex",
-        ):
-            with self.subTest(text=text):
-                self.assertFalse(self.detect(text))
-
-    def test_heading_lines_alone_are_not_subject_matter(self):
-        topic = {"name": "Closing Notes", "subtopics": [{"name": "Further Reading"}]}
-        self.assertTrue(flashcard_service._is_administrative_only(
-            topic, [{"content": "Closing Notes\nFurther Reading\nhttps://example.edu/reading"}]))
-
-
-class FlashcardQualityTests(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        db = Path(self.temp.name) / "cards.db"
-        self.patches = [
-            patch.object(auth_store, "DATABASE_PATH", db),
-            patch.object(indexed_document_store, "DATABASE_PATH", db),
-            patch.object(flashcard_store, "DATABASE_PATH", db),
-            patch.object(indexed_document_store, "INDEXED_FILES_PATH", Path(self.temp.name) / "missing.json"),
-        ]
-        for item in self.patches:
-            item.start()
-        self.owner = auth_store.create_user("Alice", "alice-quality@example.com", "long-password-a")["id"]
-        indexed_document_store.upsert_indexed_document(self.owner, "notes.pdf", {
-            "hash": "hash-1", "chunks": 3, "path": "notes.pdf", "topic_schema_version": 8, "topics": TOPICS,
-        })
-
-    def tearDown(self):
-        for item in reversed(self.patches):
-            item.stop()
-        self.temp.cleanup()
-
-    def generate(self, *replies: str, topic_ids=None):
-        FakeLlm.replies, FakeLlm.prompts = list(replies), []
-        with patch.object(flashcard_service, "_topic_evidence", side_effect=lambda _d, t, _o: EVIDENCE[t["topic_id"]]), \
-             patch.object(flashcard_service, "ChatOllama", FakeLlm), \
-             patch.object(flashcard_service, "resolve_generation_model", return_value="runtime-model"):
-            return flashcard_service.generate_flashcards(self.owner, "notes.pdf", topic_ids, "model-a")
-
-    def test_all_topics_skips_the_administrative_topic_and_keeps_the_short_knowledge_topic(self):
-        result = self.generate(_reply({"short": [SHORT_CARD], "sched": [GOOD]}))
-        self.assertEqual([card["topic_id"] for card in result["cards"]], ["short", "sched"])
-        self.assertEqual(result["topic_ids"], ["title", "short", "sched"])
-        self.assertEqual(result["llm_calls"], 1)
-        self.assertNotIn("TOPIC_ID: title", FakeLlm.prompts[0])
-        self.assertIn("TOPIC_ID: short", FakeLlm.prompts[0])
-
-    def test_a_short_knowledge_topic_with_an_empty_card_list_is_retried(self):
-        result = self.generate(_reply({"short": [], "sched": [GOOD]}), _reply({"short": [SHORT_CARD]}))
-        self.assertEqual(result["llm_calls"], 2)
-        self.assertEqual([card["topic_id"] for card in result["cards"]], ["short", "sched"])
-        self.assertIn("TOPIC_ID: short", FakeLlm.prompts[1])
-        self.assertNotIn("TOPIC_ID: sched", FakeLlm.prompts[1])
-
-    def test_a_short_knowledge_topic_that_never_gets_a_card_fails_instead_of_being_skipped(self):
-        with self.assertRaises(flashcard_service.FlashcardGenerationError) as raised:
-            self.generate(_reply({"short": [], "sched": [GOOD]}), _reply({"short": []}))
-        self.assertIn("short", str(raised.exception))
-
-    def test_a_short_knowledge_topic_selected_alone_gets_cards(self):
-        # Aliases are renumbered for a smaller selection, so this card cites the real chunk ID instead.
-        result = self.generate(_reply({"short": [{**SHORT_CARD, "source_chunk_ids": ["k1"]}]}), topic_ids=["short"])
-        self.assertEqual([card["front"] for card in result["cards"]], [SHORT_CARD["front"]])
-
-    def test_an_administrative_topic_selected_alone_reports_no_study_content(self):
-        with self.assertRaisesRegex(ValueError, "no study content"):
-            self.generate(topic_ids=["title"])
-        self.assertEqual(FakeLlm.prompts, [])
-
-    def test_numbers_must_come_from_the_evidence(self):
-        unsupported = {**GOOD, "front": "How long is the round robin time quantum?", "back": "The quantum is 20 milliseconds."}
-        result = self.generate(_reply({"short": [SHORT_CARD], "sched": [unsupported, GOOD]}))
-        self.assertEqual([card["back"] for card in result["cards"] if card["topic_id"] == "sched"], [GOOD["back"]])
-
-    def test_one_fact_cards_reject_double_questions_and_overlong_answers(self):
-        double = {**GOOD, "front": "What is round robin? Where does a preempted process go?"}
-        overlong = {**GOOD, "front": "Explain round robin scheduling.", "back": " ".join(["detail"] * 61)}
-        result = self.generate(_reply({"short": [SHORT_CARD], "sched": [double, overlong, GOOD]}))
-        self.assertEqual([card["front"] for card in result["cards"] if card["topic_id"] == "sched"], [GOOD["front"]])
-
-    def test_the_same_question_is_kept_once_even_with_another_answer(self):
-        again = {**GOOD, "front": "what does Round Robin give each ready process", "back": "A turn on the processor."}
-        tail = {"front": "Where does a preempted process return?", "back": "To the tail of the ready queue.",
-                "source_chunk_ids": ["C3"]}
-        result = self.generate(_reply({"short": [SHORT_CARD], "sched": [GOOD, again, tail]}))
-        self.assertEqual([card["front"] for card in result["cards"] if card["topic_id"] == "sched"],
-                         [GOOD["front"], tail["front"]])
-
-    def test_prompt_states_the_quality_and_grounding_rules(self):
-        self.generate(_reply({"short": [SHORT_CARD], "sched": [GOOD]}))
-        prompt = FakeLlm.prompts[0]
-        for rule in ("Never make a card about administrative material", "give each block at least one card",
-                     "One card, one fact.", "Never pair items from different\ncolumns",
-                     "ask only about what the code visibly does", "never compute, round, or invent a number",
-                     "never ask the same question twice"):
-            with self.subTest(rule=rule):
-                self.assertIn(rule, prompt)
-
-    def test_version_change_keeps_older_sets_out_of_the_cache(self):
-        self.assertEqual(flashcard_service.FLASHCARD_VERSION, "grounded_flashcards_v3")
+    def test_requested_language_is_enforced(self):
+        self.assertEqual(problem("What is stored in a binary heap array?", "A complete binary tree.", "vietnamese"),
+                         "language")
 
 
-class FlashcardEvidenceTests(unittest.TestCase):
-    def test_boundary_topic_reads_contiguous_evidence_once_with_correct_subtopic_labels(self):
-        body = "\n".join(textwrap.wrap(" ".join(
-            f"Step {index}: the scheduler assigns processor time to ready processes by policy." for index in range(40)), 90))
-        page = (f"Section 1: Scheduling\n{body[:500]}\nScheduling Criteria\n{body[500:1500]}\n"
-                f"Section 2: Memory\n{body[1500:2600]}")
-        documents = [Document(page_content=page, metadata={"page": 0, "source": "n.pdf", "document_id": "n.pdf",
-                                                            "owner_id": "o"})]
-        chunks = split_documents(documents)
-        topics = add_topic_metadata(documents, chunks, [f"h_{i}" for i in range(len(chunks))], TopicExtractor())
-        records = [{"content": c.page_content, "metadata": {**c.metadata, "chunk": i}} for i, c in enumerate(chunks)]
-        topic = topics[0]
-        with patch.object(summary_service, "get_document_chunks", return_value=records):
-            evidence = flashcard_service._topic_evidence("n.pdf", topic, "o")
-        expected = page[:topic["boundary"]["end"]["char_offset"]]
-        self.assertEqual("".join(item["content"] for item in evidence), expected)   # no CHUNK_OVERLAP repeat
-        prompt = flashcard_service._prompt("n.pdf", [(topic, evidence)], "english",
-                                           flashcard_service._chunk_refs([(topic, evidence)]))
-        lines = [line for line in prompt.split("EVIDENCE:", 1)[1].splitlines() if line.strip() and "[chunk_id=" not in line]
-        self.assertEqual([line for line, count in Counter(lines).items() if count > 1 and line != "END_TOPIC"], [])
-        subtopic_id = topic["subtopics"][0]["subtopic_id"]
-        self.assertIn(f"subtopic_id={subtopic_id}]\nScheduling Criteria", prompt)
-        self.assertTrue({item["metadata"]["chunk_id"] for item in evidence} <= {f"h_{i}" for i in range(len(chunks))})
+class FalsePositiveTests(unittest.TestCase):
+    """Valid technical and Vietnamese cards that the filters must not reject."""
+    VI_TEXT = ("Ngăn xếp (stack) hoạt động theo nguyên tắc LIFO. Thao tác push thêm phần tử vào đỉnh ngăn xếp với "
+               "độ phức tạp O(1) trong mọi trường hợp. Thao tác pop lấy phần tử ở đỉnh ra với độ phức tạp O(1) "
+               "trong mọi trường hợp. Các thuật toán sắp xếp O(n log n) gồm heap sort và merge sort.")
 
-    def test_legacy_topic_without_boundary_reads_primary_chunks(self):
-        chunk = {"content": "legacy", "metadata": {"chunk_id": "c1"}}
-        with patch.object(flashcard_service, "get_topic_chunks", return_value=[chunk]) as lookup:
-            self.assertEqual(flashcard_service._topic_evidence("n.pdf", {"topic_id": "t1", "name": "T"}, "o"), [chunk])
-        lookup.assert_called_once_with("n.pdf", "t1", "o")
+    def vi_problem(self, front, back, language="auto"):
+        return flashcard_service.card_problem(front, back, self.VI_TEXT, flashcard_service._words(self.VI_TEXT), language)
+
+    def test_vietnamese_card_with_an_english_technical_answer_is_kept(self):
+        for language in ("auto", "vietnamese"):
+            with self.subTest(language=language):
+                self.assertEqual(self.vi_problem("Thuật toán sắp xếp nào có độ phức tạp O(n log n)?",
+                                                 "Heap sort, merge sort", language), "")
+                self.assertEqual(self.vi_problem("Độ phức tạp của thao tác push trên ngăn xếp là gì?",
+                                                 "O(1) amortized time", language), "")
+                self.assertEqual(self.vi_problem("Ngăn xếp hoạt động theo nguyên tắc nào?", "LIFO", language), "")
+
+    def test_vietnamese_answers_paraphrasing_the_text_are_grounded(self):
+        self.assertEqual(self.vi_problem("Thao tác pop làm gì trên ngăn xếp?",
+                                         "Thao tác pop lấy phần tử ở đỉnh ngăn xếp ra, với độ phức tạp O(1)."), "")
+
+    def test_an_english_sentence_answering_a_vietnamese_question_is_still_a_translation_pair(self):
+        self.assertEqual(self.vi_problem("Ngăn xếp hoạt động theo nguyên tắc nào?",
+                                         "The stack works by the LIFO principle."), "language")
+
+    def test_technical_answers_are_kept(self):
+        for front, back in (
+                ("Define a min-heap.", "A binary heap where every parent is smaller than or equal to its children."),
+                ("What does insert cost in a binary heap?", "O(log n)"),
+                ("What is the worst-case cost of a single append?", "O(n), when the buffer is copied."),
+                ("Which operation sifts the swapped root down?", "Extract-min")):
+            with self.subTest(front=front):
+                self.assertEqual(problem(front, back), "")
+
+    def test_vietnamese_answers_differing_only_in_the_operation_are_not_duplicates(self):
+        kept = [{"front": "Độ phức tạp của thao tác push trên ngăn xếp là gì?",
+                 "back": "Thao tác push trên ngăn xếp có độ phức tạp O(1) trong mọi trường hợp."}]
+        self.assertFalse(flashcard_service.is_duplicate(
+            {"front": "Độ phức tạp của thao tác pop trên ngăn xếp là gì?",
+             "back": "Thao tác pop trên ngăn xếp có độ phức tạp O(1) trong mọi trường hợp."}, kept))
+        self.assertTrue(flashcard_service.is_duplicate(
+            {"front": "Thao tác push trên ngăn xếp tốn bao nhiêu thời gian?",
+             "back": "Thao tác push trên ngăn xếp có độ phức tạp O(1) trong mọi trường hợp."}, kept))
+
+    def test_english_answers_differing_only_in_the_operation_are_not_duplicates(self):
+        kept = [{"front": "What does push cost on an array-backed stack in every case?",
+                 "back": "Push on an array-backed stack takes O(1) time in every case without resizing."}]
+        self.assertFalse(flashcard_service.is_duplicate(
+            {"front": "What does pop cost on an array-backed stack in every case?",
+             "back": "Pop on an array-backed stack takes O(1) time in every case without resizing."}, kept))
+
+
+class DuplicateTests(unittest.TestCase):
+    KEPT = [{"front": "What is the amortized cost of append in a dynamic array?",
+             "back": "Append is O(1) amortized because doubling makes copies rare."}]
+
+    def test_the_same_question_is_a_duplicate_whatever_its_wording_details(self):
+        for front in ("what is the AMORTIZED cost of append in a dynamic array",
+                      "What is the amortized cost of an append to a dynamic array?",
+                      "In a dynamic array, what is the amortized cost of append?"):
+            with self.subTest(front=front):
+                self.assertTrue(flashcard_service.is_duplicate({"front": front, "back": "Something else."}, self.KEPT))
+
+    def test_a_repeated_substantial_answer_is_a_duplicate(self):
+        self.assertTrue(flashcard_service.is_duplicate(
+            {"front": "Why is appending to a dynamic array cheap on average?",
+             "back": "Appending is O(1) amortized because doubling makes copies rare."}, self.KEPT))
+
+    def test_different_questions_about_one_subject_are_kept(self):
+        self.assertFalse(flashcard_service.is_duplicate(
+            {"front": "What is the worst-case cost of a single append in a dynamic array?",
+             "back": "A single append costs O(n) when the whole buffer is copied."}, self.KEPT))
+        bst = [{"front": "What is the worst-case time complexity of search in a binary search tree?",
+                "back": "O(h), where h is the height of the tree."}]
+        self.assertFalse(flashcard_service.is_duplicate(
+            {"front": "What is the worst-case time complexity of insert in a binary search tree?",
+             "back": "O(h), where h is the height of the tree."}, bst))
+        self.assertFalse(flashcard_service.is_duplicate(
+            {"front": "What is a complete binary tree?", "back": "Every level is full except possibly the last."},
+            [{"front": "What is the complexity of a binary tree search?", "back": "O(h)."}]))
+
+
+class SavedCardQualityTests(FlashcardStoreTestCase):
+    def test_duplicates_in_a_reply_are_saved_once(self):
+        repeated = (GOOD_REPLY + "\nQ: What does a dynamic array do when its buffer is full?\n"
+                    "A: It allocates a larger buffer.\n")
+        result = self.generate([repeated])
+        fronts = [card["front"] for card in result["cards"]]
+        self.assertEqual(len(fronts), len(set(fronts)))
+        self.assertEqual(result["metrics"]["rejected"].get("duplicate"), 1)
+
+    def test_invalid_cards_are_dropped_and_valid_ones_saved(self):
+        reply = GOOD_REPLY + ("\nQ: What is a heap? Why use it?\nA: A tree.\n"
+                              "Q: How many children does a heap node have?\nA: Exactly 3 children.\n"
+                              "Q: Who teaches the course?\nA: See https://example.com.\n")
+        result = self.generate([reply])
+        self.assertEqual(len(ScriptedLlm.prompts), 1)   # enough valid cards: no second call
+        self.assertEqual(len(result["cards"]), 5)
+        self.assertEqual(result["metrics"]["rejected"],
+                         {"multiple_questions": 1, "unsupported_number": 1, "unsafe": 1})
+
+    def test_the_count_is_a_target_with_a_small_tolerance(self):
+        many = "\n".join(f"Q: Which element does step {letter} of extract-min in a binary heap move?\n"
+                         f"A: Extract-min swaps the root with the last element, case {letter}."
+                         for letter in "bcdefghjklmnopqr")   # not "a": a stopword, so its card would repeat another
+        result = self.generate([many], target=4)
+        self.assertEqual(len(result["cards"]), 4 + flashcard_service.EXTRA_CARDS_ALLOWED)
+        self.assertGreater(result["metrics"]["rejected"]["over_limit"], 0)
 
 
 if __name__ == "__main__":
