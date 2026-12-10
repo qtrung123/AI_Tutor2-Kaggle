@@ -13,9 +13,7 @@ from backend.quiz_store import (
     get_latest_attempt,
     get_quiz,
     list_document_quizzes,
-    list_completed_answer_snapshots_by_topic,
     list_quiz_history as load_quiz_history,
-    invalidate_document_quizzes_for_topic_schema,
     quiz_cache_key,
     save_quiz,
     save_quiz_validation_event,
@@ -55,11 +53,10 @@ from backend.quiz_units import (
     validate_candidate,
 )
 from backend.model_registry import describe_generation_model
-from backend.mastery_service import calculate_mastery, recompute_topic_mastery
 from backend import quiz_diagnostics
 from backend.auth_store import LEGACY_USER_ID
 from backend.quiz_common import QUIZ_DIFFICULTIES, _document_lookup, list_indexed_documents
-from backend.document_retrieval import get_document_chunks, get_schema_topic_evidence
+from backend.document_retrieval import get_document_chunks
 from backend.flashcard_store import count_latest_flashcards
 from backend.flashcard_quiz_service import (
     QUIZ_CUSTOM_MAX_QUESTIONS,
@@ -78,18 +75,20 @@ QUIZ_V2_ALLOWED_QUESTION_COUNTS = set(QUIZ_ALLOWED_QUESTION_COUNTS)
 # the cache, so an older multiple-choice-only quiz is never returned for a new request.
 QUIZ_COMPOSITION_VERSION = "unified_mix_v1"
 QUIZ_GENERATION_KEEP_ALIVE = GENERATION_KEEP_ALIVE   # shared with Chat (config.py)
+# A quiz always covers the whole document. Its (document, difficulty) slot is stored under this fixed
+# scope id; the name labels its questions.
+DOCUMENT_SCOPE_ID = "document"
+DOCUMENT_SCOPE_NAME = "Entire document"
 
 # Live Quiz path ("Study Units", see backend/quiz_units.py and _generate_quiz_from_units): no
 # Planner, concept extraction, Question Blueprint, slots, or LLM repair/fill loops. At most THREE LLM
 # calls per request: one candidate-generation call and, only if the validated pool is short of
 # question_count, up to two bounded top-ups. Bad distractors and too-short quotes are repaired
-# locally, without a call. The V2 Planner-based engines (_generate_topic_quiz_v2,
-# _run_document_single_choice_quiz in backend/quiz_legacy_v2.py, built on
-# backend/assessment_planner.py) are kept for comparison and are not on the live path.
+# locally, without a call.
 
 
 class QuizGenerationError(ValueError):
-    """Structured topic-quiz failure that is safe to expose through the API."""
+    """Structured quiz-generation failure that is safe to expose through the API."""
 
     def __init__(
         self, message: str, *, stage: str, valid_questions: int = 0,
@@ -177,9 +176,6 @@ def _repeats_mixed_question(question: dict, mix: dict) -> bool:
 
 def _generate_quiz_from_units(
     document: dict,
-    scope: str,
-    scope_topic_id: str,
-    scope_topic_name: str,
     chunks: list[dict],
     difficulty: str,
     owner_id: str,
@@ -193,8 +189,7 @@ def _generate_quiz_from_units(
 
     The quiz is single_choice ONLY (4 options, exactly 1 correct): no multiple_select and no
     fill_blank step. It is written in ONE language -- the document's primary/source language,
-    detected deterministically before the first call from its structure (title, topic and subtopic
-    names) and its source text in original order (detect_quiz_language) -- stated in every call's
+    detected deterministically before the first call from its title and its source text in original order (detect_quiz_language) -- stated in every call's
     prompt, and enforced by
     validate_candidate (a wrong-language candidate is rejected like any other invalid one).
 
@@ -214,7 +209,7 @@ def _generate_quiz_from_units(
     (or the time budget does, or two calls in a row add nothing). Only when there is not a single
     valid candidate does generation fail. No rule is relaxed and nothing is invented to reach the
     target; every question keeps its evidence in the context the model was shown. No Planner,
-    topics, slots, coverage requirement or per-question calls. Provenance (excerpt and
+    slots, coverage requirement or per-question calls. Provenance (excerpt and
     source_chunk_ids) is derived by the backend from where the model's evidence_quote is found.
     """
     diag = quiz_diagnostics.get_current()
@@ -222,8 +217,8 @@ def _generate_quiz_from_units(
     timings = {"topic_chunk_retrieval_ms": retrieval_ms}
     llm_calls = 0
     generation_run_id = str(uuid4())
-    scope_topic = {"topic_id": scope_topic_id, "name": scope_topic_name}
-    scope_label = scope_topic_name if scope == "topic" else str(document.get("title") or document["id"])
+    scope_topic = {"topic_id": DOCUMENT_SCOPE_ID, "name": DOCUMENT_SCOPE_NAME}
+    scope_label = str(document.get("title") or document["id"])
 
     stage_started = time.perf_counter()
     diag.record_retrieved_chunks(chunks)
@@ -250,8 +245,7 @@ def _generate_quiz_from_units(
     cards = usable_flashcards(owner_id, document["id"])
     count_mode = "auto" if question_count is None else "custom"
     if question_count is None:
-        topic_count = 1 if scope == "topic" else len(document.get("topics") or [])
-        question_count = auto_question_count(units, cards, topic_count)
+        question_count = auto_question_count(units, cards)
     mix = build_document_question_mix(
         owner_id, document["id"], units, scope_topic, difficulty, question_count, random.Random(generation_run_id),
         language=language, cards=cards,
@@ -438,8 +432,7 @@ def _generate_quiz_from_units(
                 "owner_id": owner_id,
                 "document_id": document["id"],
                 "document_hash": document.get("hash", ""),
-                "topic_id": scope_topic_id,
-                "topic_schema_version": int(document.get("topic_schema_version", 0)),
+                "topic_id": DOCUMENT_SCOPE_ID,
                 "difficulty": difficulty,
                 "batch_index": 1,
                 "generation_attempt": call_number,
@@ -553,13 +546,13 @@ def _generate_quiz_from_units(
         "document_hash": document.get("hash", ""),
         "title": quiz_title or document.get("title", document["id"]),
         "difficulty": difficulty,
-        "topic_id": scope_topic_id,
-        "topic_name": scope_topic_name,
-        "assessment_scope": scope,
+        "topic_id": DOCUMENT_SCOPE_ID,
+        "topic_name": DOCUMENT_SCOPE_NAME,
+        "assessment_scope": "document",
         "assessment_plan": {
             "planner_version": QUIZ_ENGINE_VERSION,
             "generation_engine": "context_candidates",
-            "scope": scope,
+            "scope": "document",
             "context_group_count": len(shown_ids),
             "study_units": [public_unit(units_by_id[uid]) for uid in sorted(shown_ids, key=lambda uid: units_by_id[uid]["index"])],
             "context": {
@@ -567,7 +560,6 @@ def _generate_quiz_from_units(
                 "chars_total": document_chars, "chars_shown": shown_chars,
                 "share_of_document_shown": round(shown_chars / document_chars, 3) if document_chars else 0.0,
             },
-            "excluded_topic_ids": [],
             "target_questions": question_count,
             "total_questions": actual_count,
             "status": status,
@@ -592,7 +584,6 @@ def _generate_quiz_from_units(
             "generation_model": generation_model,
         },
         "generation_model": generation_model,
-        "topic_schema_version": int(document.get("topic_schema_version", 0)),
         "question_count": actual_count,
         "created_at": utc_now_iso(),
         "questions": selected,
@@ -611,14 +602,11 @@ def _generate_quiz_from_units(
 
 
 def _structure_labels(document: dict) -> list[str]:
-    """The document's structural labels in order: its title (file extension removed), then every
-    topic name and subtopic name. Used only to detect the quiz language."""
+    """The document's title (file extension removed), as a structural label. Used only to detect the
+    quiz language."""
     title = re.sub(r"\.(?:pdf|docx?|pptx?|txt|md)$", "", str(document.get("title") or ""), flags=re.IGNORECASE)
-    labels = [title.replace("_", " ")]
-    for topic in document.get("topics") or []:
-        labels.append(str(topic.get("name") or ""))
-        labels.extend(str(subtopic.get("name") or "") for subtopic in topic.get("subtopics") or [])
-    return [label for label in labels if label.strip()]
+    title = title.replace("_", " ")
+    return [title] if title.strip() else []
 
 
 def _resolve_quiz_title(quiz_name: str | None, previous_title: str | None, fallback: str) -> str:
@@ -654,7 +642,7 @@ def _quiz_variant_status(quiz: dict, owner_id: str = LEGACY_USER_ID) -> dict:
 
     Every field here is scoped to this exact quiz_id -- in particular the progress/status fields
     are read from the latest attempt for THIS quiz specifically, so a sibling quiz sharing the same
-    (document, topic, difficulty) slot never bleeds its progress into this one.
+    (document, difficulty) slot never bleeds its progress into this one.
     """
     plan = quiz.get("assessment_plan") or {}
     model = quiz.get("generation_model") or plan.get("generation_model") or {}
@@ -671,7 +659,7 @@ def _quiz_variant_status(quiz: dict, owner_id: str = LEGACY_USER_ID) -> dict:
         "title": quiz.get("title") or "",
         "topic_id": quiz["topic_id"],
         "topic_name": quiz.get("topic_name") or "",
-        "assessment_scope": quiz.get("assessment_scope") or ("document" if quiz["topic_id"] == "document" else "topic"),
+        "assessment_scope": "document",
         "difficulty": quiz["difficulty"],
         "question_count": actual,
         "requested_count": requested,
@@ -704,8 +692,7 @@ def _with_count_fields(quiz: dict, requested: int) -> dict:
 def generate_quiz(
     document_id: str,
     difficulty: str,
-    assessment_scope: str,
-    topic_id: str | None = None,
+    assessment_scope: str = "document",
     regenerate: bool = False,
     owner_id: str = LEGACY_USER_ID,
     model_id: str = CHAT_MODEL,
@@ -724,12 +711,12 @@ def generate_quiz(
     request_id = str(uuid4())
     with quiz_diagnostics.start_run(
         request_id=request_id, document_id=document_id, assessment_scope=assessment_scope,
-        topic_id=topic_id, difficulty=difficulty, question_count=question_count, model_id=model_id,
+        topic_id=DOCUMENT_SCOPE_ID, difficulty=difficulty, question_count=question_count, model_id=model_id,
     ) as diag:
         diag.log_start()
         try:
             result = _generate_quiz(
-                document_id, difficulty, assessment_scope, topic_id, regenerate,
+                document_id, difficulty, assessment_scope, regenerate,
                 owner_id, model_id, question_count, quiz_name,
             )
             _with_count_fields(result, question_count)
@@ -750,8 +737,7 @@ def generate_quiz(
 def _generate_quiz(
     document_id: str,
     difficulty: str,
-    assessment_scope: str,
-    topic_id: str | None = None,
+    assessment_scope: str = "document",
     regenerate: bool = False,
     owner_id: str = LEGACY_USER_ID,
     model_id: str = CHAT_MODEL,
@@ -775,19 +761,13 @@ def _generate_quiz(
     print(f"[quiz-service] difficulty={difficulty}")
     document = known_documents[document_id]
     assessment_scope = str(assessment_scope).lower().strip()
-    if assessment_scope not in {"topic", "document"}:
-        raise ValueError("assessment_scope must be topic or document.")
+    if assessment_scope != "document":
+        raise ValueError("assessment_scope must be document.")
     if question_count is not None and not QUIZ_CUSTOM_MIN_QUESTIONS <= int(question_count) <= QUIZ_CUSTOM_MAX_QUESTIONS:
         raise ValueError(f"question_count must be between {QUIZ_CUSTOM_MIN_QUESTIONS} and {QUIZ_CUSTOM_MAX_QUESTIONS}.")
-    topic_lookup = {topic.get("topic_id"): topic for topic in document.get("topics", [])}
-    if assessment_scope == "topic" and topic_id not in topic_lookup:
-        raise ValueError("topic_id was not found in the selected document.")
-    scope_topic_id = str(topic_id) if assessment_scope == "topic" else "document"
-    topic_schema_version = int(document.get("topic_schema_version", 0))
-    invalidate_document_quizzes_for_topic_schema(document_id, topic_schema_version, owner_id)
     cache_lookup_started = time.perf_counter()
-    cache_key = quiz_cache_key(document_id, difficulty, scope_topic_id, owner_id)
-    saved_quiz = get_quiz(document_id, difficulty, scope_topic_id, owner_id)
+    cache_key = quiz_cache_key(document_id, difficulty, DOCUMENT_SCOPE_ID, owner_id)
+    saved_quiz = get_quiz(document_id, difficulty, DOCUMENT_SCOPE_ID, owner_id)
     diag.set_stage_ms("cache_lookup_ms", (time.perf_counter() - cache_lookup_started) * 1000)
 
     if not regenerate:
@@ -819,29 +799,14 @@ def _generate_quiz(
         quiz_name, (saved_quiz or {}).get("title"), document.get("title", document_id)
     )
 
-    # Live path ("Study Units", see backend/quiz_units.py): no Planner, concept extraction,
-    # Question Blueprint, slots or repair/fill loops, for both scopes. Retrieval is unchanged --
-    # get_schema_topic_evidence for a topic quiz, get_document_chunks for a whole-document quiz --
-    # and the chunks become excerpts in _generate_quiz_from_units (one call, at most one top-up).
-    #
-    # The V2 Planner-based engines in backend/quiz_legacy_v2.py (_generate_topic_quiz_v2 for topic
-    # scope, _run_document_single_choice_quiz for document scope) are kept for comparison; they are
-    # not invoked from here.
+    # Live path ("Study Units", see backend/quiz_units.py): every chunk of the document, in order,
+    # becomes excerpts in _generate_quiz_from_units (one call, at most two top-ups).
     retrieval_started = time.perf_counter()
-    if assessment_scope == "topic":
-        topic = topic_lookup[topic_id]
-        chunks = get_schema_topic_evidence(document_id, topic, owner_id)
-        scope_topic_name = str(topic.get("name") or topic_id)
-    else:
-        chunks = get_document_chunks(document_id, owner_id)
-        scope_topic_name = "Entire document"
+    chunks = get_document_chunks(document_id, owner_id)
     retrieval_ms = round((time.perf_counter() - retrieval_started) * 1000)
 
     return _generate_quiz_from_units(
         document=document,
-        scope=assessment_scope,
-        scope_topic_id=scope_topic_id,
-        scope_topic_name=scope_topic_name,
         chunks=chunks,
         difficulty=difficulty,
         owner_id=owner_id,
@@ -879,101 +844,36 @@ def list_quiz_statuses(owner_id: str = LEGACY_USER_ID) -> list[dict]:
 
 
 def build_learning_dashboard(student_id: str = LEGACY_USER_ID) -> dict:
-    """Aggregate real indexed-document, attempt, and mastery state for Overview."""
+    """Aggregate the indexed documents and quiz attempts for Overview."""
     documents = list_indexed_documents(student_id)
-    # Every topic's answer evidence in one read (same rows list_completed_answer_snapshots returns).
-    snapshots = list_completed_answer_snapshots_by_topic(student_id, [document["id"] for document in documents])
-    mastery_rows = []
-    for document in documents:
-        for topic in document.get("topics", []):
-            history = snapshots.get((document["id"], topic["topic_id"]), [])
-            mastery = {
-                "student_id": student_id,
-                "document_id": document["id"],
-                "topic_id": topic["topic_id"],
-                **calculate_mastery(history, len({row["quiz_id"] for row in history})),
-            }
-            mastery_rows.append({
-                **mastery,
-                "topic_name": topic.get("name") or topic["topic_id"],
-                "document_name": document.get("title") or document["id"],
-            })
-
     attempts = load_quiz_history(student_id=student_id, include_practice=False)   # assessment only
-    answer_rows = [result for attempt in attempts for result in attempt.get("question_results", [])]
-    answered_questions = len(answer_rows)
-    assessed = [mastery for mastery in mastery_rows if mastery.get("has_evidence")]
+    answered_questions = sum(len(attempt.get("question_results", [])) for attempt in attempts)
     latest_attempt = attempts[0] if attempts else None
     latest_summary = None
     if latest_attempt:
-        represented_topics = sorted({
-            str(result.get("topic_id")) for result in latest_attempt.get("question_results", [])
-            if result.get("topic_id") and result.get("topic_id") != "document"
-        })
         latest_summary = {
             "attempt_id": latest_attempt.get("attempt_id"),
             "document_id": latest_attempt.get("document_id"),
-            "topic_id": latest_attempt.get("topic_id"),
             "difficulty": latest_attempt.get("difficulty"),
             "score": latest_attempt.get("score", 0),
             "total": latest_attempt.get("total", 0),
             "completed_at": latest_attempt.get("completed_at") or latest_attempt.get("submitted_at"),
-            "represented_topic_ids": represented_topics,
         }
-
-    mastery_by_document = {}
-    for mastery in mastery_rows:
-        mastery_by_document.setdefault(mastery["document_id"], []).append(mastery)
-    material_rows = []
-    for document in documents:
-        rows = mastery_by_document.get(document["id"], [])
-        material_rows.append({
-            "document_id": document["id"],
-            "document_name": document.get("title") or document["id"],
-            "topic_count": len(document.get("topics", [])),
-            "assessed_topic_count": sum(int(bool(row.get("has_evidence"))) for row in rows),
-            "indexed": True,
-        })
-
     return {
         "student_id": student_id,
-        "metrics": {
-            "documents": len(documents),
-            "topics_assessed": len(assessed),
-            "total_topics": len(mastery_rows),
-            "answered_questions": answered_questions,
-            "topics_mastered": sum(row.get("mastery_level") == "Mastered" for row in mastery_rows),
-        },
-        "mastery": sorted(
-            mastery_rows,
-            key=lambda row: (not row.get("has_evidence"), -int(row.get("answered_questions", 0)), row["document_name"], row["topic_name"]),
-        ),
+        "metrics": {"documents": len(documents), "answered_questions": answered_questions},
         "latest_attempt": latest_summary,
-        "materials": material_rows,
+        "materials": [
+            {"document_id": document["id"], "document_name": document.get("title") or document["id"], "indexed": True}
+            for document in documents
+        ],
     }
 
 
 def delete_quiz(quiz_id: str, owner_id: str = LEGACY_USER_ID) -> dict:
-    """
-    Permanently delete one quiz along with its own questions, attempts, and answers.
-
-    The source document and its topic hierarchy are never touched. If the
-    deleted quiz had completed attempts, mastery for the topics those answers
-    fed is recomputed from whatever attempts remain; topics untouched by this
-    quiz keep their existing mastery unchanged.
-    """
+    """Permanently delete one quiz along with its own questions, attempts, and answers. The source
+    document is never touched."""
     result = _delete_quiz_row(quiz_id, owner_id)
     if result is None:
         raise ValueError("Quiz was not found.")
-    document_id = result["document_id"]
-    recomputed = [
-        recompute_topic_mastery(owner_id, document_id, topic_id)
-        for topic_id in result["affected_topic_ids"]
-    ]
-    return {
-        "quiz_id": quiz_id,
-        "document_id": document_id,
-        "deleted": True,
-        "recomputed_topic_ids": result["affected_topic_ids"],
-        "mastery": recomputed,
-    }
+    return {"quiz_id": quiz_id, "document_id": result["document_id"], "deleted": True}

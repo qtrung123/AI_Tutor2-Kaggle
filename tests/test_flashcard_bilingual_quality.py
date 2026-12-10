@@ -9,7 +9,7 @@ from backend import flashcard_service, flashcard_store
 from frontend_source import frontend_script_text
 from flashcard_fixtures import DOCUMENT_ID, MODEL_ID, RUNTIME_MODEL, FlashcardStoreTestCase, ScriptedLlm, page_chunks
 
-BILINGUAL_PAGES = [("heaps", "", "a1",
+BILINGUAL_PAGES = [("a1",
                     "eCos bitmap scheduling is most efficient when only a small number of threads are active. "
                     "Bộ lập lịch bitmap của eCos hiệu quả nhất khi chỉ có một số lượng nhỏ luồng đang hoạt động. "
                     "Bộ nhớ đệm được sử dụng lại khi dữ liệu được truy cập lặp đi lặp lại nhiều lần.")]
@@ -84,15 +84,13 @@ class FlashcardBilingualQualityTests(FlashcardStoreTestCase):
     def test_old_v1_cache_is_not_reused(self):
         legacy_identity = {
             "owner_id": self.owner, "document_id": DOCUMENT_ID, "document_hash": "hash-1",
-            "topic_schema_version": 2, "flashcard_version": "grounded_flashcards_v1",
-            "model_id": MODEL_ID, "runtime_model": RUNTIME_MODEL, "topic_ids": ["arrays", "heaps"],
-            "flashcard_language": "auto",
+            "flashcard_version": "grounded_flashcards_v1",
+            "model_id": MODEL_ID, "runtime_model": RUNTIME_MODEL, "flashcard_language": "auto",
         }
         flashcard_store.save_flashcards(legacy_identity, [{
-            "topic_id": "heaps", "topic_name": "Binary Heaps", "subtopic_id": None, "subtopic_name": None,
             "front": "Legacy front", "back": CORRUPTED_BACK, "source_chunk_ids": ["a1"],
         }])
-        self.assertNotIn("grounded_flashcards_v1", flashcard_service.ACCEPTED_FLASHCARD_VERSIONS)
+        self.assertNotEqual("grounded_flashcards_v1", flashcard_service.FLASHCARD_VERSION)
         result = self.generate([qa(EN_QA)])
         self.assertFalse(result["cache_hit"])
         self.assertEqual(self.fronts(result), [EN_QA[0]])

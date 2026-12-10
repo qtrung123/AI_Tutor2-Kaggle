@@ -26,24 +26,24 @@ locally or on a Kaggle GPU. No cloud AI API is required.
 - A preview of the proposed schedule before it is confirmed.
 - Sessions can be started, completed step by step, skipped or rescheduled.
 - The plan adapts after a quiz, a missed session or a deadline change. For example, a low score
-  leads to a weak-topic review and a quiz retry. The learner previews the proposed changes before
+  leads to a review session and a quiz retry. The learner previews the proposed changes before
   applying them.
 - Optional Google Calendar sync avoids busy times and adds study sessions as calendar events.
 
 ### Study tools
 
-- **Document processing:** PDF and TXT uploads are chunked and embedded, and the topics of each
-  document are detected. Scanned pages are read with OCR. A vision model can optionally describe
+- **Document processing:** PDF and TXT uploads are chunked and embedded for retrieval. Scanned
+  pages are read with OCR. A vision model can optionally describe
   figures when a GPU is available.
-- **Summaries:** topic-by-topic document summaries, generated as background jobs.
+- **Summaries:** section-by-section document summaries, generated as background jobs.
 - **Flashcards:** generated from the document, with practice quizzes built from the cards (short
   answer, fill in the blank, matching).
 - **Quizzes:** built from a document and its flashcards. The model writes multiple choice
   questions, and the flashcards add word-bank fill-in-the-blank and matching activities. Quizzes
   have three difficulty levels, an automatic size or a custom 5–40 questions, and an explanation
   for any question on request.
-- **Progress:** topic mastery from quiz results, per-document progress, and a "next up" view on
-  the home page.
+- **Progress:** per-document progress (latest quiz score and trend, study plan), and a "next up"
+  view on the home page.
 - **Accounts and subjects:** each user's data is private, and documents can be grouped into subjects.
 
 ## Tech stack
@@ -71,7 +71,7 @@ flowchart LR
 ```
 
 The backend is organized by feature. `backend/api/` holds the HTTP routers, `*_service.py` files
-hold the business logic (RAG chat, ingestion, summaries, flashcards, quizzes, mastery, planner), and
+hold the business logic (RAG chat, ingestion, summaries, flashcards, quizzes, planner), and
 `*_store.py` files handle persistence. Setting `DATABASE_URL` switches storage from local
 SQLite/Chroma to PostgreSQL with pgvector and private Supabase Storage.
 
@@ -169,7 +169,7 @@ frontend/
   index.html, styles.css, app.js
   js/                   Feature scripts (chat, quiz, planner, session, ...)
   server.js             Static file server
-prompts/                LLM prompts by feature (chat, quiz, summary, flashcards, topics, vision)
+prompts/                LLM prompts by feature (chat, quiz, summary, flashcards, vision)
 deployment/             Kaggle startup, nginx and persistence scripts
 docs/                   Architecture and flow diagrams
 tests/                  pytest suite

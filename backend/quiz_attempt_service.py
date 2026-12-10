@@ -6,7 +6,6 @@ import re
 from uuid import uuid4
 
 from backend.auth_store import LEGACY_USER_ID
-from backend.mastery_service import recompute_topic_mastery
 from backend.quiz_common import QUIZ_DIFFICULTIES, _document_lookup
 from backend.quiz_options import OPTION_LETTERS
 from backend.quiz_store import (
@@ -26,7 +25,6 @@ from backend.quiz_store import (
     save_quiz_progress,
     utc_now_iso,
     WRITTEN_QUESTION_TYPES,
-    FLASHCARD_WRITTEN_PLANNER_VERSION,
     MULTI_BLANK_QUESTION_TYPE,
 )
 from backend.quiz_units import fill_blank_is_correct, normalize_fill_blank_answer
@@ -464,16 +462,6 @@ def submit_quiz_attempt(
         "answers": {key: (value if len(value) > 1 else value[0]) for key, value in normalized_answers.items()},
         "question_results": results,
     }, topic_id, student_id)
-    # Flashcard written practice is not mastery evidence (its answers are excluded from mastery), so
-    # submitting it recomputes nothing.
-    practice = str((quiz.get("assessment_plan") or {}).get("planner_version") or "") == FLASHCARD_WRITTEN_PLANNER_VERSION
-    represented_topics = [] if practice else sorted({str(result["topic_id"]) for result in results if result.get("topic_id")})
-    saved["mastery_by_topic"] = {
-        represented_topic: recompute_topic_mastery(student_id, document_id, represented_topic)
-        for represented_topic in represented_topics
-    }
-    if len(represented_topics) == 1:
-        saved["mastery"] = saved["mastery_by_topic"][represented_topics[0]]
     saved["attempt_summary"] = get_quiz_attempt_summary(quiz["quiz_id"], student_id)
     return saved
 

@@ -1,5 +1,5 @@
 """Real-browser tests for the Flashcards toolbar and keyboard study (headless Chrome, mock API from
-tests/test_flashcard_ui_states.py): Filter and Shuffle stay visible while Language, Regenerate and Manage
+tests/test_flashcard_ui_states.py): Shuffle stays visible while Language, Regenerate and Manage
 Cards sit in a "More" menu (closed by a choice, Escape or a click elsewhere); Left/Right move between
 cards and Space flips, but never while typing, in a field or a dialog, and Space on a focused control is
 left to that control. Skipped without Chrome.
@@ -36,10 +36,10 @@ const press = (key, target = document.body) => {
   await openStudySession("lecture.pdf", "flashcards");
   await loadDocumentFlashcards(); await sleep(300);
 
-  // Filter Topics' select, Shuffle and More sit on one line: same vertical center, same height.
-  out.alignment = ["flashcard-topic-filter", "shuffle-flashcards"].map((id) => $(id)).concat(more().querySelector("summary"))
+  // Shuffle and More sit on one line: same vertical center, same height.
+  out.alignment = ["shuffle-flashcards"].map((id) => $(id)).concat(more().querySelector("summary"))
     .map((el) => { const r = el.getBoundingClientRect(); return {center: Math.round(r.top + r.height / 2), height: Math.round(r.height)}; });
-  out.closed = {filter: shown($("flashcard-topic-filter")), shuffle: shown($("shuffle-flashcards")), more: shown(more().querySelector("summary")),
+  out.closed = {filter: Boolean($("flashcard-topic-filter")), shuffle: shown($("shuffle-flashcards")), more: shown(more().querySelector("summary")),
     language: shown($("flashcard-language-select")), regenerate: shown($("regenerate-flashcards-button")), manage: shown($("manage-flashcards"))};
   more().querySelector("summary").click(); await sleep(50);
   out.opened = {open: more().open, language: shown($("flashcard-language-select")), regenerate: shown($("regenerate-flashcards-button")),
@@ -64,8 +64,6 @@ const press = (key, target = document.body) => {
   // Not while typing or in a field, and Space on a focused button is left to the button.
   $("chat-input").focus(); press("ArrowRight", $("chat-input")); press(" ", $("chat-input"));
   out.whileTyping = card();
-  $("flashcard-topic-filter").focus(); press("ArrowRight", $("flashcard-topic-filter"));
-  out.inSelect = card();
   $("flashcard").focus(); out.spaceOnButtonPrevented = press(" ", $("flashcard"));
   out.spaceOnButton = card();
   // Not on another tab.
@@ -107,14 +105,14 @@ class FlashcardToolbarTests(unittest.TestCase):
         self.assertNotIn("fatal", self.out)
         self.assertEqual(self.out["errors"], [])
 
-    def test_filter_shuffle_and_more_are_aligned(self):
+    def test_shuffle_and_more_are_aligned(self):
         centers = {item["center"] for item in self.out["alignment"]}
         heights = {item["height"] for item in self.out["alignment"]}
-        self.assertLessEqual(max(centers) - min(centers), 1)   # Shuffle no longer sits above the select
-        self.assertEqual(len(heights), 1)   # one control height for the select and both buttons
+        self.assertLessEqual(max(centers) - min(centers), 1)
+        self.assertEqual(len(heights), 1)   # one control height for both buttons
 
     def test_secondary_actions_are_grouped_under_more(self):
-        self.assertEqual(self.out["closed"], {"filter": True, "shuffle": True, "more": True,
+        self.assertEqual(self.out["closed"], {"filter": False, "shuffle": True, "more": True,   # no topic filter
                                               "language": False, "regenerate": False, "manage": False})
         self.assertEqual(self.out["opened"], {"open": True, "language": True, "regenerate": True, "manage": True, "overflow": False})
 
@@ -135,7 +133,6 @@ class FlashcardToolbarTests(unittest.TestCase):
 
     def test_shortcuts_never_interfere_with_typing_fields_or_focused_controls(self):
         self.assertEqual(self.out["whileTyping"], {"position": "2 / 3", "side": "Front"})
-        self.assertEqual(self.out["inSelect"], {"position": "2 / 3", "side": "Front"})
         self.assertFalse(self.out["spaceOnButtonPrevented"])   # the focused button handles Space itself
         self.assertEqual(self.out["spaceOnButton"], {"position": "2 / 3", "side": "Front"})
         self.assertEqual(self.out["otherTab"], {"position": "2 / 3", "side": "Front"})

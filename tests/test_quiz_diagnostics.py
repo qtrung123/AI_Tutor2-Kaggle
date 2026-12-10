@@ -3,7 +3,7 @@
 These tests prove two things at once, matching the instrumentation brief:
 1. The diagnostics module itself records timing/call/retry data correctly in
    isolation (no quiz pipeline involved).
-2. Wiring it into quiz_service.py / assessment_planner.py does not change
+2. Wiring it into quiz_service.py does not change
    Quiz generation behavior, output, or error handling -- only observes it.
 
 No new tokenizer, no new database table, no change to prompts/models/retry
@@ -21,83 +21,7 @@ from unittest.mock import patch
 
 from quiz_fixtures import candidates, make_chunks, spread_facts
 
-from backend import assessment_planner, quiz_diagnostics, quiz_legacy_v2, quiz_service, quiz_store
-from backend.quiz_legacy_v2 import _run_document_single_choice_batch
-
-
-DOCUMENT = {"id": "lecture.pdf", "title": "Lecture", "hash": "hash", "topic_schema_version": 2}
-DOCUMENT_SCOPE = {"topic_id": "document", "name": "Entire document"}
-
-
-def make_slot(index: int, phrase: str) -> dict:
-    facts = f"{phrase} fact one is documented. {phrase} fact two is documented."
-    return {
-        "slot_id": f"S{index}", "topic_id": "topic_1", "topic_name": "Topic 1",
-        "concept_id": f"aconcept_{index}", "name": f"Concept {index}", "concept_plan_id": "plan_1",
-        "source_subtopic_ids": ["sub_1"], "concept_origin": "structural",
-        "source_chunk_ids": [f"chunk_{index}"], "assessment_capacity": 5,
-        "evidence_excerpt": facts, "evidence_variants": [], "topic_evidence_variants": [],
-    }
-
-
-def good_candidate(slot: dict) -> dict:
-    phrase = slot["evidence_excerpt"].split(" fact")[0]
-    return {
-        "slot_id": slot["slot_id"],
-        "question": f"{phrase} fact one is documented for this concept.",
-        "options": [f"{phrase} fact one", "Wrong A", "Wrong B", "Wrong C"], "correct_answer": 0,
-        "explanation": f"{phrase} fact one is documented.",
-    }
-
-
-class SequencedOllama:
-    """Fake ChatOllama whose response is computed on demand by the test via `respond`.
-    Mirrors the fake already used in tests/test_document_quiz_blueprint.py."""
-
-    respond = None
-    response_metadata_factory = None  # optional: () -> dict, defaults to {}
-
-    def __init__(self, **_kwargs):
-        pass
-
-    def invoke(self, prompt):
-        import json
-        candidates = self.__class__.respond(prompt)
-        metadata = self.__class__.response_metadata_factory() if self.__class__.response_metadata_factory else {}
-        return SimpleNamespace(content=json.dumps({"questions": candidates}), response_metadata=metadata)
-
-
-class RaisingOllama:
-    def __init__(self, **_kwargs):
-        pass
-
-    def invoke(self, _prompt):
-        raise RuntimeError("model unavailable")
-
-
-def run_sc_batch(sc_slots, respond, response_metadata_factory=None):
-    """Drive _run_document_single_choice_batch in isolation, inside a diagnostics run,
-    and return (accepted_count, sc_timings, diag)."""
-    SequencedOllama.respond = respond
-    SequencedOllama.response_metadata_factory = response_metadata_factory
-    accepted_by_slot: dict = {}
-    accepted_stems: list = []
-    remaining_slot_ids = {s["slot_id"] for s in sc_slots}
-    rejection_reasons_by_slot: dict = {}
-    results = {
-        "accepted": 0, "accepted_with_warnings": 0, "rejected": 0,
-        "hard_rejections": 0, "quality_warnings": 0, "reasons": [],
-    }
-    slot_positions = {s["slot_id"]: index for index, s in enumerate(sc_slots)}
-    with quiz_diagnostics.start_run(request_id="test-request") as diag, \
-         patch.object(quiz_legacy_v2, "ChatOllama", SequencedOllama), \
-         patch.object(quiz_legacy_v2, "save_quiz_validation_event"):
-        accepted_count, sc_timings = _run_document_single_choice_batch(
-            DOCUMENT, "medium", sc_slots, "owner", "model", "run-id",
-            accepted_by_slot, accepted_stems, remaining_slot_ids, rejection_reasons_by_slot,
-            results, slot_positions, sc_slots,
-        )
-    return accepted_count, sc_timings, diag
+from backend import quiz_diagnostics, quiz_service, quiz_store
 
 
 @contextmanager
@@ -202,165 +126,6 @@ class DiagnosticsUnitTests(unittest.TestCase):
         self.assertIsInstance(quiz_diagnostics.get_current(), quiz_diagnostics._NullDiagnostics)
 
 
-class SingleChoiceBatchDiagnosticsTests(unittest.TestCase):
-    """Drives the real, live _run_document_single_choice_batch with a faked ChatOllama,
-    the same way tests/test_document_quiz_blueprint.py does, and inspects what the
-    diagnostics recorder captured."""
-
-    def test_clean_generation_records_one_generator_call_and_no_retries(self):
-        slots = [make_slot(i, f"Item{i}") for i in range(1, 4)]
-
-        def respond(prompt):
-            return [good_candidate(s) for s in slots if f"{s['slot_id']}|" in prompt]
-
-        accepted_count, _timings, diag = run_sc_batch(slots, respond)
-
-        self.assertEqual(accepted_count, 3)
-        self.assertEqual(len(diag.llm_calls), 1)
-        self.assertEqual(diag.llm_calls[0].stage, "generator")
-        self.assertTrue(diag.llm_calls[0].success)
-        self.assertEqual(diag.retries, [])
-        summary = diag.summary()
-        self.assertEqual(summary["generator_calls"], 1)
-        self.assertEqual(summary["repair_calls"], 0)
-        self.assertEqual(summary["retry_count"], 0)
-
-    def test_one_failing_slot_triggers_a_repair_call_and_a_retry_record(self):
-        slots = [make_slot(i, f"Item{i}") for i in range(1, 4)]
-        failing_slot_id = slots[0]["slot_id"]
-        attempts = {"count": 0}
-
-        def respond(prompt):
-            attempts["count"] += 1
-            requested = [s for s in slots if f"{s['slot_id']}|" in prompt]
-            return [
-                good_candidate(s) for s in requested
-                if not (s["slot_id"] == failing_slot_id and attempts["count"] == 1)
-            ]
-
-        accepted_count, _timings, diag = run_sc_batch(slots, respond)
-
-        self.assertEqual(accepted_count, 3)  # the failing slot recovers via repair
-        stages = [call.stage for call in diag.llm_calls]
-        self.assertIn("generator", stages)
-        self.assertIn("repair", stages)
-        self.assertGreaterEqual(len(diag.retries), 1)
-        self.assertTrue(any(retry.concept_id == failing_slot_id for retry in diag.retries))
-        summary = diag.summary()
-        self.assertGreaterEqual(summary["retry_count"], 1)
-        self.assertGreaterEqual(summary["repair_calls"], 1)
-
-    def test_missing_response_metadata_does_not_break_generation_or_instrumentation(self):
-        """SequencedOllama returns response_metadata={} by default (no load/prompt-eval keys
-        at all) -- exactly like the existing test fixtures in test_document_quiz_blueprint.py.
-        Generation must still succeed, and token fields must be recorded as null, not guessed."""
-        slots = [make_slot(1, "Item1")]
-
-        def respond(prompt):
-            return [good_candidate(s) for s in slots if f"{s['slot_id']}|" in prompt]
-
-        accepted_count, _timings, diag = run_sc_batch(slots, respond, response_metadata_factory=dict)
-
-        self.assertEqual(accepted_count, 1)
-        self.assertEqual(len(diag.llm_calls), 1)
-        self.assertIsNone(diag.llm_calls[0].input_tokens)
-        self.assertIsNone(diag.llm_calls[0].output_tokens)
-
-    def test_a_raising_llm_call_is_recorded_as_a_failure_and_generation_still_fails_closed(self):
-        """Matches the existing repo convention (test_document_quiz_blueprint.py's
-        TypePlannerFallbackTests) for a raising fake model. Document-scope quizzes have no
-        deterministic fallback, so every call raising means the slot stays unfilled --
-        exactly the pre-existing behavior; this test only adds an assertion about what
-        diagnostics captured on top of that unchanged behavior."""
-        slots = [make_slot(1, "Item1")]
-        with quiz_diagnostics.start_run(request_id="test-raising") as diag, \
-             patch.object(quiz_legacy_v2, "ChatOllama", RaisingOllama), \
-             patch.object(quiz_legacy_v2, "save_quiz_validation_event"):
-            accepted_by_slot: dict = {}
-            accepted_stems: list = []
-            remaining_slot_ids = {s["slot_id"] for s in slots}
-            rejection_reasons_by_slot: dict = {}
-            results = {
-                "accepted": 0, "accepted_with_warnings": 0, "rejected": 0,
-                "hard_rejections": 0, "quality_warnings": 0, "reasons": [],
-            }
-            accepted_count, _sc_timings = _run_document_single_choice_batch(
-                DOCUMENT, "medium", slots, "owner", "model", "run-id",
-                accepted_by_slot, accepted_stems, remaining_slot_ids, rejection_reasons_by_slot,
-                results, {slots[0]["slot_id"]: 0}, slots,
-            )
-
-        self.assertEqual(accepted_count, 0)  # unchanged existing behavior: no fallback, slot stays missing
-        self.assertGreaterEqual(len(diag.llm_calls), 1)
-        self.assertTrue(all(not call.success for call in diag.llm_calls))
-        self.assertTrue(all(call.exception_type == "RuntimeError" for call in diag.llm_calls))
-
-
-class PlannerDiagnosticsTests(unittest.TestCase):
-    """Drives assessment_planner._plan_seeds() directly with a faked ChatOllama."""
-
-    def _seeds(self):
-        return [{
-            "subtopic_id": "sub1", "name": "Sub 1",
-            "chunks": [{"content": "Reliable delivery is documented here.", "metadata": {"chunk_id": "c1"}}],
-        }]
-
-    def test_planner_call_is_recorded_on_success(self):
-        class FakePlanner:
-            def __init__(self, **_kwargs):
-                pass
-
-            def invoke(self, _prompt):
-                import json
-                return SimpleNamespace(
-                    content=json.dumps({"concepts": [{"name": "Reliable delivery", "source_subtopic_ids": ["sub1"], "source_chunk_ids": ["c1"]}]}),
-                    response_metadata={"prompt_eval_count": 42, "eval_count": 7},
-                )
-
-        with quiz_diagnostics.start_run(request_id="planner-test") as diag, \
-             patch.object(assessment_planner, "ChatOllama", FakePlanner):
-            concepts = assessment_planner._plan_seeds("Topic Name", self._seeds())
-
-        self.assertEqual(len(concepts), 1)
-        planner_calls = [call for call in diag.llm_calls if call.stage == "planner"]
-        self.assertEqual(len(planner_calls), 1)
-        self.assertTrue(planner_calls[0].success)
-        self.assertEqual(planner_calls[0].input_tokens, 42)
-        self.assertEqual(planner_calls[0].output_tokens, 7)
-        self.assertEqual(diag.summary()["planner_calls"], 1)
-
-    def test_planner_failure_is_recorded_and_still_raises(self):
-        with quiz_diagnostics.start_run(request_id="planner-fail-test") as diag, \
-             patch.object(assessment_planner, "ChatOllama", RaisingOllama):
-            with self.assertRaises(RuntimeError):
-                assessment_planner._plan_seeds("Topic Name", self._seeds())
-
-        planner_calls = [call for call in diag.llm_calls if call.stage == "planner"]
-        self.assertEqual(len(planner_calls), 1)
-        self.assertFalse(planner_calls[0].success)
-        self.assertEqual(planner_calls[0].exception_type, "RuntimeError")
-
-    def test_build_topic_plan_fallback_is_unaffected_by_a_planner_failure(self):
-        """build_topic_plan() already catches _plan_seeds() exceptions and falls back to
-        deterministic concepts -- this must remain true unchanged with diagnostics wired in."""
-        topic = {
-            "topic_id": "topic_1", "name": "Topic 1", "boundary": {"start": {}, "end": {}},
-            "subtopics": [{"subtopic_id": "sub1", "name": "Sub 1", "boundary": {"start": {}, "end": {}}}],
-        }
-        chunks = [{
-            "content": "Reliable delivery is documented here.",
-            "metadata": {"chunk_id": "c1", "start_index": 0, "page": 1},
-        }]
-        with quiz_diagnostics.start_run(request_id="fallback-test"), \
-             patch.object(assessment_planner, "ChatOllama", RaisingOllama), \
-             patch.object(assessment_planner, "build_structural_seeds", return_value=[{
-                 "subtopic_id": "sub1", "name": "Sub 1", "chunks": chunks, "source_chunk_ids": ["c1"], "order": 0,
-             }]):
-            plan = assessment_planner.build_topic_plan(topic, chunks)
-
-        self.assertTrue(plan["concepts"])  # deterministic fallback still produced usable concepts
-
-
 class _FakeV3DiagModel:
     """Minimal ChatOllama stand-in for the live Study Units pipeline diagnostics tests."""
     payloads = []
@@ -400,10 +165,7 @@ class GenerateQuizWrapperBehaviorTests(unittest.TestCase):
         self.temp_dir.cleanup()
 
     def _document(self, document_id: str) -> dict:
-        return {
-            "id": document_id, "title": "Doc", "hash": "hash", "topic_schema_version": 2,
-            "topics": [{"topic_id": "topic_a", "name": "A"}],
-        }
+        return {"id": document_id, "title": "Doc", "hash": "hash"}
 
     @contextmanager
     def _mocked_pipeline(self, document, candidate_count: int = 12):
@@ -411,7 +173,6 @@ class GenerateQuizWrapperBehaviorTests(unittest.TestCase):
         _FakeV3DiagModel.payloads = [{"questions": _v3_diag_candidates(candidate_count)}]
         with ExitStack() as stack:
             stack.enter_context(patch.object(quiz_service, "_document_lookup", return_value={document["id"]: document}))
-            stack.enter_context(patch.object(quiz_service, "invalidate_document_quizzes_for_topic_schema"))
             stack.enter_context(patch.object(quiz_service, "get_document_chunks", return_value=_v3_diag_chunks(12)))
             stack.enter_context(patch.object(quiz_service, "ChatOllama", _FakeV3DiagModel))
             stack.enter_context(patch.object(quiz_service, "save_quiz_validation_event"))
@@ -481,7 +242,6 @@ class GenerateQuizWrapperBehaviorTests(unittest.TestCase):
 
         with capture_diagnostics() as captured, \
              patch.object(quiz_service, "_document_lookup", return_value={document["id"]: document}), \
-             patch.object(quiz_service, "invalidate_document_quizzes_for_topic_schema"), \
              patch.object(quiz_service, "get_document_chunks", return_value=_v3_diag_chunks(12)), \
              patch.object(quiz_service, "ChatOllama", _FakeV3DiagModel), \
              patch.object(quiz_service, "save_quiz_validation_event"):

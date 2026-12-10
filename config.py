@@ -74,7 +74,7 @@ QUIZ_VALIDATION_MODEL = os.getenv("QUIZ_VALIDATION_MODEL", CHAT_MODEL)
 # asks for a different num_ctx than the loaded one, and unloads it after keep_alive idle time.
 # - CHAT_NUM_CTX matches the live Quiz window (backend/quiz_units.QUIZ_NUM_CTX) and the first
 #   Flashcards tier, so moving between Chat, Quiz and Flashcards keeps Qwen loaded.
-# - GENERATION_KEEP_ALIVE is sent by Chat, Quiz, Summary, Flashcards and topic refinement (so it
+# - GENERATION_KEEP_ALIVE is sent by Chat, Quiz, Summary and Flashcards (so it
 #   holds without the Kaggle server default too); deployment/start_kaggle.sh also makes it Ollama's
 #   server default (OLLAMA_KEEP_ALIVE) for calls that set none, and warms Qwen with both values.
 # - Summary (32768) and a large Flashcards prompt (32768 tier) deliberately use a bigger window than
@@ -97,28 +97,6 @@ QUIZ_GENERATION_RETRY_LIMIT = int(os.getenv("QUIZ_GENERATION_RETRY_LIMIT", "3"))
 
 # Flashcard generation limits (card count, attempts per part) live in backend/flashcard_service.py,
 # as the Summary's do in backend/summary_service.py.
-
-MASTERY_DIFFICULTY_WEIGHTS = {
-    "easy": float(os.getenv("MASTERY_EASY_WEIGHT", "1.0")),
-    "medium": float(os.getenv("MASTERY_MEDIUM_WEIGHT", "1.5")),
-    "difficult": float(os.getenv("MASTERY_DIFFICULT_WEIGHT", "2.0")),
-}
-MASTERY_QUALITY_WEIGHTS = {
-    "accepted": 1.0,
-    "accepted_quality_warning": float(os.getenv("MASTERY_QUALITY_WARNING_WEIGHT", "0.75")),
-}
-MASTERY_MIN_QUESTIONS = int(os.getenv("MASTERY_MIN_QUESTIONS", "3"))
-MASTERY_MIN_CONCEPT_COVERAGE = float(os.getenv("MASTERY_MIN_CONCEPT_COVERAGE", "0.6"))
-MASTERY_DEVELOPING_THRESHOLD = float(os.getenv("MASTERY_DEVELOPING_THRESHOLD", "50"))
-MASTERY_PROFICIENT_THRESHOLD = float(os.getenv("MASTERY_PROFICIENT_THRESHOLD", "70"))
-MASTERY_MASTERED_THRESHOLD = float(os.getenv("MASTERY_MASTERED_THRESHOLD", "85"))
-
-AUTO_QUIZ_MAX_PER_TOPIC = int(os.getenv("AUTO_QUIZ_MAX_PER_TOPIC", "8"))
-AUTO_QUIZ_MAX_DOCUMENT = int(os.getenv("AUTO_QUIZ_MAX_DOCUMENT", "40"))
-STRUCTURAL_EVIDENCE_MIN_OVERLAP_CHARS = int(os.getenv("STRUCTURAL_EVIDENCE_MIN_OVERLAP_CHARS", "80"))
-STRUCTURAL_EVIDENCE_MIN_CHUNK_RATIO = float(os.getenv("STRUCTURAL_EVIDENCE_MIN_CHUNK_RATIO", "0.15"))
-STRUCTURAL_EVIDENCE_MIN_SPAN_RATIO = float(os.getenv("STRUCTURAL_EVIDENCE_MIN_SPAN_RATIO", "0.20"))
-STRUCTURAL_EVIDENCE_ONLY_CHUNK_MIN_CHARS = int(os.getenv("STRUCTURAL_EVIDENCE_ONLY_CHUNK_MIN_CHARS", "32"))
 
 # Model dùng để embedding
 EMBEDDING_MODEL = os.getenv("OLLAMA_EMBEDDING_MODEL", "bge-m3")

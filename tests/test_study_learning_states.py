@@ -3,11 +3,10 @@
 Learning states, from persisted data only:
 - no quiz yet               -> learn first (summary, flashcards), create a first quiz, then review;
 - quiz created, not taken   -> study what is not studied yet, the initial quiz, then review;
-- quiz < 60%                -> weak-topic review, practice, quiz retry;
-- quiz 60-79%               -> review of the incorrect topics, then reassessment;
+- quiz < 60%                -> review of the missed questions, practice, quiz retry;
+- quiz 60-79%               -> review of the incorrect answers, then reassessment;
 - quiz >= 80%               -> lighter spaced repetition.
-Weak topics come only from persisted topic mastery; missing resources become explicit preparation
-steps; adaptation proposals are balanced like the initial plan. "Now" is Mon 2026-09-28 08:00
+Missing resources become explicit preparation steps; adaptation proposals are balanced like the initial plan. "Now" is Mon 2026-09-28 08:00
 (scheduler) / Thu 2026-09-24 12:00 (adaptation engine).
 """
 
@@ -23,10 +22,9 @@ from test_study_scheduler import (
     MONDAY, ScheduleAssertions, context, day_of, make_state, material, weekly,
 )
 
-from backend import quiz_store, study_plan_api_service, study_planner_store
-from backend.document_study_state import QuizState, WeakTopic, derive_learning_state, get_document_study_state
+from backend import study_plan_api_service, study_planner_store
+from backend.document_study_state import QuizState, derive_learning_state
 from backend.main import app
-from backend.mastery_service import calculate_mastery
 from backend.study_adaptation import AdaptationContext, AdaptationTrigger, propose_adaptation
 from backend.study_scheduler import plan_schedule, select_candidates
 
@@ -40,10 +38,6 @@ def with_quiz_created(state, quiz_id="q-new", questions=10):
                      latest_quiz_question_count=questions)
     learning_state, reason = derive_learning_state(state.summary, state.flashcards, quiz, 0, None)
     return replace(state, quiz=quiz, learning_state=learning_state, state_reason=reason)
-
-
-def weak(*topics):
-    return tuple(WeakTopic(f"t-{name.lower()}", name, severity, score) for name, severity, score in topics)
 
 
 def candidates(state, deadline=None):
@@ -107,15 +101,12 @@ class LearningStateTests(ScheduleAssertions, unittest.TestCase):
 
     # -- scored quizzes ------------------------------------------------------------------------------
 
-    def test_low_score_prioritizes_weak_topic_review_and_retry(self):
-        state = replace(make_state("d", cards=20, percentage=40.0),
-                        weak_topics=weak(("Regression", "high", 30.0), ("Sampling", "moderate", 55.0)))
-        steps = candidates(state)
+    def test_low_score_prioritizes_review_and_retry(self):
+        steps = candidates(make_state("d", cards=20, percentage=40.0))
         self.assertEqual([(c.activity_type, c.reason.code, c.estimated_minutes) for c in steps],
                          [("review", "low_quiz_score", 30), ("flashcards", "retrieval_practice", 20),
                           ("quiz_retry", "low_quiz_score", 35)])
-        self.assertIn("Regression, Sampling", steps[0].reason.message)
-        self.assertEqual([t["name"] for t in steps[0].reason.metadata["weak_topics"]], ["Regression", "Sampling"])
+        self.assertIn("review the questions you missed", steps[0].reason.message)
         self.assertEqual(steps[0].reason.metadata["percentage"], 40.0)
         self.assertEqual(steps[-1].artifact_id, "q-d")
 
@@ -124,13 +115,11 @@ class LearningStateTests(ScheduleAssertions, unittest.TestCase):
     # without flashcards): never back to the summary before being assessed again.
 
     def test_very_low_score_relearns_from_the_summary_before_practice_and_retry(self):
-        state = replace(make_state("d", summary=True, cards=20, percentage=17.0),
-                        weak_topics=weak(("Regression", "high", 10.0), ("Sampling", "high", 20.0)))
-        steps = candidates(state)
+        steps = candidates(make_state("d", summary=True, cards=20, percentage=17.0))
         self.assertEqual([(c.activity_type, c.reason.code, c.estimated_minutes) for c in steps],
                          [("summary", "low_quiz_score", 45), ("review", "low_quiz_score", 30),
                           ("flashcards", "retrieval_practice", 20), ("quiz_retry", "low_quiz_score", 35)])
-        self.assertIn("re-read the summary on Regression, Sampling", steps[0].reason.message)
+        self.assertIn("relearn the foundations -- re-read the summary.", steps[0].reason.message)
         self.assertNotIn("preparation", steps[0].reason.metadata)        # the summary already exists
         self.assertEqual({c.reason.metadata["learning_stage"] for c in steps}, {"very_low_score"})
         self.assertEqual(steps[-1].artifact_id, "q-d")
@@ -192,13 +181,12 @@ class LearningStateTests(ScheduleAssertions, unittest.TestCase):
             with self.subTest(state=name):
                 self.assertEqual([c.activity_type for c in candidates(state)], expected)
 
-    def test_moderate_score_reviews_incorrect_topics_then_reassesses(self):
-        state = replace(make_state("d", cards=20, percentage=70.0), weak_topics=weak(("Probability", "moderate", 62.0)))
-        steps = candidates(state)
+    def test_moderate_score_reviews_incorrect_answers_then_reassesses(self):
+        steps = candidates(make_state("d", cards=20, percentage=70.0))
         self.assertEqual([(c.activity_type, c.reason.code, c.estimated_minutes) for c in steps],
                          [("review", "review_due", 30), ("flashcards", "retrieval_practice", 20),
                           ("quiz_retry", "review_due", 35)])
-        self.assertIn("topics you got wrong (Probability)", steps[0].reason.message)
+        self.assertIn("review the questions you got wrong", steps[0].reason.message)
         self.assertEqual(steps[0].reason.metadata["learning_stage"], "moderate_score")
 
     def test_strong_score_gets_lighter_spaced_repetition(self):
@@ -212,12 +200,6 @@ class LearningStateTests(ScheduleAssertions, unittest.TestCase):
         self.assertGreaterEqual(days[0], MONDAY.date() + timedelta(days=4))     # spaced, not tomorrow
         self.assertGreater(days[1], days[0] + timedelta(days=5))                # repetition further out
 
-    def test_strong_score_with_a_clearly_weak_topic_still_reviews_it(self):
-        state = replace(make_state("d", percentage=85.0), weak_topics=weak(("Ethics", "high", 35.0)))
-        steps = candidates(state)
-        self.assertEqual([(c.activity_type, c.estimated_minutes) for c in steps], [("review", 30)])
-        self.assertIn("Ethics is still weak", steps[0].reason.message)
-
     def test_score_thresholds_are_60_and_80(self):
         for percentage, stage in ((59.9, "low_score"), (60.0, "moderate_score"), (79.9, "moderate_score"),
                                   (80.0, "strong_score")):
@@ -225,12 +207,12 @@ class LearningStateTests(ScheduleAssertions, unittest.TestCase):
                 first = candidates(make_state("d", percentage=percentage))[0]
                 self.assertEqual(first.reason.metadata["learning_stage"], stage)
 
-    def test_weak_topics_are_never_invented(self):
-        for percentage in (40.0, 70.0):
+    def test_score_steps_carry_no_topic_data(self):
+        for percentage in (17.0, 40.0, 70.0):
             with self.subTest(percentage=percentage):
-                first = candidates(make_state("d", percentage=percentage))[0]
-                self.assertEqual(first.reason.metadata["weak_topics"], [])
-                self.assertNotIn("(", first.reason.message.split(":", 1)[1])   # no topic list quoted
+                for step in candidates(make_state("d", percentage=percentage)):
+                    self.assertNotIn("weak_topics", step.reason.metadata)
+                    self.assertNotIn("(", step.reason.message.split(":", 1)[-1])   # no topic list quoted
 
     # -- missing resources ---------------------------------------------------------------------------
 
@@ -274,34 +256,6 @@ class LearningStateTests(ScheduleAssertions, unittest.TestCase):
         short = plan_schedule(tight)
         self.assertEqual(short.capacity.status, "at_risk")
         self.assertIn("quiz_retry", [c.activity_type for c in short.capacity.unscheduled])
-
-
-class PersistedMasteryTests(PlannerDatabaseMixin, unittest.TestCase):
-    """Weak topics come from the topic mastery the quiz pipeline already saves."""
-
-    def setUp(self):
-        self.start_planner_database()
-        self.alice = self.user("Alice")
-        self.add_document(self.alice, "stats", "Statistics")
-
-    def save_mastery(self, topic_id, correct, total):
-        rows = [{"is_correct": index < correct, "question_difficulty": "easy"} for index in range(total)]
-        quiz_store.save_topic_mastery({"student_id": self.alice, "document_id": "stats", "topic_id": topic_id,
-                                       **calculate_mastery(rows, completed_attempts=1)})
-
-    def test_weak_topics_come_from_saved_mastery_and_only_after_a_quiz(self):
-        self.save_mastery("regression", 1, 8)    # Weak
-        self.save_mastery("means", 8, 8)         # Mastered: not a gap
-        self.save_mastery("tiny", 0, 1)          # not enough evidence: never reported
-        self.assertEqual(get_document_study_state(self.alice, "stats").weak_topics, ())   # no completed quiz yet
-        self.add_quiz(self.alice, "stats", "q1")
-        self.add_attempt(self.alice, "stats", "q1", score=4, answered=10, completed=True,
-                         completed_at="2026-09-27T19:00:00+00:00")
-        state = get_document_study_state(self.alice, "stats")
-        self.assertEqual([(t.topic_id, t.severity) for t in state.weak_topics], [("regression", "high")])
-        review = select_candidates(material(state), MONDAY)[0]
-        self.assertEqual((review.activity_type, review.reason.code), ("review", "low_quiz_score"))
-        self.assertIn("regression", review.reason.message)
 
 
 def session(session_id, document_id, activity, start, minutes, status="scheduled", reason="new_material"):
@@ -377,7 +331,7 @@ class BalancedAdaptationTests(unittest.TestCase):
 
 
 class AdaptationApiTests(PlannerDatabaseMixin, unittest.TestCase):
-    """End to end: the preview after a real persisted quiz attempt names the saved weak topic."""
+    """End to end: the preview after a real persisted quiz attempt uses its saved score."""
 
     def setUp(self):
         self.start_planner_database()
@@ -395,20 +349,16 @@ class AdaptationApiTests(PlannerDatabaseMixin, unittest.TestCase):
         self.plan = self.client.post("/api/planner/plans", json={"title": "Exams"}).json()
         self.client.post(f"/api/planner/plans/{self.plan['plan_id']}/materials", json={"document_id": "mkt"})
 
-    def test_quiz_completed_preview_uses_saved_results_and_mastery(self):
+    def test_quiz_completed_preview_uses_saved_results(self):
         self.add_summary(self.alice, "mkt")
         self.add_quiz(self.alice, "mkt", "q1")
         self.add_attempt(self.alice, "mkt", "q1", score=5, answered=10, completed=True,
                          completed_at="2026-09-24T04:00:00+00:00")
-        rows = [{"is_correct": False, "question_difficulty": "easy"} for _ in range(6)]
-        quiz_store.save_topic_mastery({"student_id": self.alice, "document_id": "mkt", "topic_id": "pricing",
-                                       **calculate_mastery(rows, completed_attempts=1)})
         body = self.client.post(f"/api/planner/plans/{self.plan['plan_id']}/adaptation/preview", json={
             "trigger": {"kind": "quiz_completed", "document_id": "mkt"}, "utc_offset_minutes": 0,
             "local_now": "2026-09-24T12:00:00"}).json()
         self.assertEqual([(a["activity_type"], a["duration_minutes"]) for a in body["added"]],
                          [("review", 30), ("quiz_retry", 35)])   # no flashcards exist: no flashcard practice
-        self.assertIn("pricing", body["added"][0]["message"])
         self.assertIn("50%", body["added"][0]["message"])
         self.assertEqual(study_planner_store.list_sessions(self.alice, plan_id=self.plan["plan_id"]), [])   # preview only
 

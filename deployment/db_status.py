@@ -28,7 +28,6 @@ OWNED_TABLES = {
     "flashcards": "owner_id",
     "quizzes": "owner_id",
     "quiz_attempts": "student_id",
-    "topic_mastery": "student_id",
     "study_plans": "owner_id",
     "study_sessions": "owner_id",
     "availability_slots": "owner_id",

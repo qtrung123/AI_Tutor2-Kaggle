@@ -906,7 +906,7 @@ async function plannerSessionAction(session, kind, button, group) {
           ? { ...session, activity_type: result.step_activity_type, artifact_id: result.step_artifact_id || null }
           : session;
         const quizTarget = await plannerQuizTarget(quizSession);
-        await openStudySession(session.document_id, "quiz", "", { quizTarget });
+        await openStudySession(session.document_id, "quiz", { quizTarget });
         // No quiz yet: the Quiz tab's unified Create Quiz sheet (nothing is generated until the
         // learner asks). Without flashcards it shows "Create Flashcards first" with a link to them.
         if (!quizTarget && !result.artifact_available && typeof openQuizCreateDialog === "function") openQuizCreateDialog();
@@ -2734,7 +2734,7 @@ const PLANNER_STRATEGY_LABELS = {
 };
 const PLANNER_DURATION_LABELS = {
   summary: "Summary (new material)", flashcards: "Flashcards", quiz: "Quiz", quiz_retry: "Quiz retry",
-  review: "Weak-topic review", written_quiz: "Written quiz", final_review: "Final review", light_review: "Light spaced review",
+  review: "Review", written_quiz: "Written quiz", final_review: "Final review", light_review: "Light spaced review",
 };
 let plannerPreferences = null;
 

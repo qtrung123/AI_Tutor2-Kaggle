@@ -71,7 +71,7 @@ const historyCard = (title) => [...document.querySelectorAll(".quiz-history-card
   };
 
   // Message shape for the other question types (same builder, crafted Review items).
-  const base = {options: [], selected: [], correct: [], unanswered: false, isCorrect: false, explanation: "", topicName: "", conceptName: ""};
+  const base = {options: [], selected: [], correct: [], unanswered: false, isCorrect: false, explanation: "", conceptName: ""};
   out.multi = quizReviewExplainMessage({...base, questionType: "multi_select", question: "Which are prime?",
     options: ["A. 2", "B. 4", "C. 5", "D. 9"], selected: ["A", "B"], correct: ["A", "C"]}, {});
   out.fill = quizReviewExplainMessage({...base, questionType: "fill_blank", question: "The capital of France is ____.",
@@ -133,7 +133,7 @@ class QuizReviewExplainMoreUiTests(unittest.TestCase):
         self.assertIn("Correct answer: B. beta", message)
         self.assertIn("I answered it incorrectly", message)
         self.assertIn("Saved explanation: Beta follows from the definition.", message)
-        self.assertIn('topic "Topic 1"', message)
+        self.assertNotIn("topic", message.lower())   # quiz questions carry no topic any more
         self.assertIn("Why the correct answer is correct", message)
         self.assertIn("Why my answer is wrong", message)
         self.assertIn("underlying concept", message)

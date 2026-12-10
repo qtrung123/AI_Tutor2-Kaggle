@@ -1,8 +1,7 @@
 """Request-scoped performance instrumentation for Quiz generation.
 
 This module is diagnostic-only: it measures where time and LLM calls go inside
-the existing Quiz generation pipeline (backend/quiz_service.py,
-backend/assessment_planner.py). It never changes prompts, models, retry
+the existing Quiz generation pipeline (backend/quiz_service.py). It never changes prompts, models, retry
 limits, validation rules, or generated quiz content -- it only observes and
 logs.
 

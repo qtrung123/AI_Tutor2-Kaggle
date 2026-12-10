@@ -23,19 +23,18 @@ def _initialize_schema(connection: db.Connection) -> None:
         """
         CREATE TABLE IF NOT EXISTS flashcard_sets (
             set_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, document_id TEXT NOT NULL,
-            document_hash TEXT NOT NULL, topic_schema_version INTEGER NOT NULL,
+            document_hash TEXT NOT NULL,
             flashcard_version TEXT NOT NULL, model_id TEXT NOT NULL, runtime_model TEXT NOT NULL,
-            topic_ids_json TEXT NOT NULL, created_at TEXT NOT NULL,
+            created_at TEXT NOT NULL,
             FOREIGN KEY (owner_id) REFERENCES users(id)
         );
         CREATE INDEX IF NOT EXISTS idx_flashcard_set_identity ON flashcard_sets(
-            owner_id, document_id, document_hash, topic_schema_version,
+            owner_id, document_id, document_hash,
             flashcard_version, model_id, runtime_model, created_at DESC
         );
         CREATE TABLE IF NOT EXISTS flashcards (
             flashcard_id TEXT PRIMARY KEY, set_id TEXT NOT NULL, owner_id TEXT NOT NULL,
-            document_id TEXT NOT NULL, topic_id TEXT NOT NULL, topic_name TEXT NOT NULL,
-            subtopic_id TEXT, subtopic_name TEXT, front TEXT NOT NULL, back TEXT NOT NULL,
+            document_id TEXT NOT NULL, front TEXT NOT NULL, back TEXT NOT NULL,
             source_chunk_ids_json TEXT NOT NULL DEFAULT '[]', is_favorite INTEGER NOT NULL DEFAULT 0,
             position INTEGER NOT NULL, created_at TEXT NOT NULL,
             FOREIGN KEY (set_id) REFERENCES flashcard_sets(set_id) ON DELETE CASCADE,
@@ -53,9 +52,7 @@ def _initialize_schema(connection: db.Connection) -> None:
 def _card(row) -> dict:
     return {
         "flashcard_id": row["flashcard_id"], "set_id": row["set_id"], "owner_id": row["owner_id"],
-        "document_id": row["document_id"], "topic_id": row["topic_id"],
-        "topic_name": row["topic_name"], "subtopic_id": row["subtopic_id"],
-        "subtopic_name": row["subtopic_name"], "front": row["front"], "back": row["back"],
+        "document_id": row["document_id"], "front": row["front"], "back": row["back"],
         "source_chunk_ids": json.loads(row["source_chunk_ids_json"] or "[]"),
         "is_favorite": bool(row["is_favorite"]), "created_at": row["created_at"],
     }
@@ -66,14 +63,13 @@ def get_compatible_flashcards(identity: dict) -> dict | None:
     with _connect() as connection:
         rows = connection.execute(
             """SELECT * FROM flashcard_sets WHERE owner_id=? AND document_id=? AND document_hash=?
-               AND topic_schema_version=? AND flashcard_version=? AND model_id=? AND runtime_model=?
-               AND flashcard_language=?
-               ORDER BY created_at DESC""",
+               AND flashcard_version=? AND model_id=? AND runtime_model=? AND flashcard_language=?
+               ORDER BY created_at DESC LIMIT 1""",
             (identity["owner_id"], identity["document_id"], identity["document_hash"],
-             identity["topic_schema_version"], identity["flashcard_version"], identity["model_id"],
+             identity["flashcard_version"], identity["model_id"],
              identity["runtime_model"], identity.get("flashcard_language") or "auto"),
         ).fetchall()
-        target = next((row for row in rows if json.loads(row["topic_ids_json"]) == identity["topic_ids"]), None)
+        target = rows[0] if rows else None
         if not target:
             return None
         cards = connection.execute(
@@ -89,22 +85,18 @@ def save_flashcards(identity: dict, cards: list[dict]) -> dict:
     with _connect() as connection:
         connection.execute(
             """INSERT INTO flashcard_sets (set_id, owner_id, document_id, document_hash,
-               topic_schema_version, flashcard_version, model_id, runtime_model, topic_ids_json,
-               created_at, flashcard_language)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               flashcard_version, model_id, runtime_model, created_at, flashcard_language)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (set_id, identity["owner_id"], identity["document_id"], identity["document_hash"],
-             identity["topic_schema_version"], identity["flashcard_version"], identity["model_id"],
-             identity["runtime_model"], json.dumps(identity["topic_ids"]), created_at,
+             identity["flashcard_version"], identity["model_id"], identity["runtime_model"], created_at,
              identity.get("flashcard_language") or "auto"),
         )
         for position, card in enumerate(cards):
             card_id = card.get("flashcard_id") or str(uuid4())
             connection.execute(
-                """INSERT INTO flashcards (flashcard_id, set_id, owner_id, document_id, topic_id,
-                   topic_name, subtopic_id, subtopic_name, front, back, source_chunk_ids_json,
-                   is_favorite, position, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (card_id, set_id, identity["owner_id"], identity["document_id"], card["topic_id"],
-                 card["topic_name"], card.get("subtopic_id"), card.get("subtopic_name"), card["front"],
+                """INSERT INTO flashcards (flashcard_id, set_id, owner_id, document_id, front, back,
+                   source_chunk_ids_json, is_favorite, position, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (card_id, set_id, identity["owner_id"], identity["document_id"], card["front"],
                  card["back"], json.dumps(card.get("source_chunk_ids") or []), int(card.get("is_favorite", False)),
                  position, created_at),
             )
@@ -140,12 +132,10 @@ def add_flashcard(owner_id: str, document_id: str, set_id: str, card: dict) -> d
             raise ValueError("Flashcard set not found.")
         position = connection.execute("SELECT COALESCE(MAX(position), -1) + 1 FROM flashcards WHERE set_id=?", (set_id,)).fetchone()[0]
         connection.execute(
-            """INSERT INTO flashcards (flashcard_id,set_id,owner_id,document_id,topic_id,topic_name,
-               subtopic_id,subtopic_name,front,back,source_chunk_ids_json,is_favorite,position,created_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (card_id, set_id, owner_id, document_id, card["topic_id"], card["topic_name"], card.get("subtopic_id"),
-             card.get("subtopic_name"), card["front"], card["back"], json.dumps(card.get("source_chunk_ids") or []),
-             int(card.get("is_favorite", False)), position, created_at),
+            """INSERT INTO flashcards (flashcard_id,set_id,owner_id,document_id,front,back,
+               source_chunk_ids_json,is_favorite,position,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)""",
+            (card_id, set_id, owner_id, document_id, card["front"], card["back"],
+             json.dumps(card.get("source_chunk_ids") or []), int(card.get("is_favorite", False)), position, created_at),
         )
         row = connection.execute("SELECT * FROM flashcards WHERE flashcard_id=?", (card_id,)).fetchone()
     return _card(row)
@@ -209,24 +199,21 @@ def count_latest_flashcards(owner_id: str) -> dict[str, int]:
     return {row["document_id"]: int(row["card_count"]) for row in rows}
 
 
-def get_latest_flashcard_set_info(owner_id: str, document_id: str, document_hash: str, topic_schema_version: int,
-                                  flashcard_version) -> dict | None:
+def get_latest_flashcard_set_info(owner_id: str, document_id: str, document_hash: str,
+                                  flashcard_version: str) -> dict | None:
     """Model/language-agnostic lookup for the Study Planner: the newest flashcard set generated
-    from the document's CURRENT content/topic schema/card format, with its current card count
-    (user-added and deleted cards included). `flashcard_version` is one format or the accepted
-    formats. Never loads card bodies."""
+    from the document's CURRENT content and card format, with its current card count
+    (user-added and deleted cards included). Never loads card bodies."""
     initialize_flashcard_store()
-    versions = (flashcard_version,) if isinstance(flashcard_version, str) else tuple(flashcard_version)
     with _connect(autocommit=True) as connection:  # one read: no BEGIN/COMMIT round trips
         row = connection.execute(
-            f"""
+            """
             SELECT s.set_id, s.model_id, s.created_at,
                    (SELECT COUNT(*) FROM flashcards c WHERE c.set_id = s.set_id AND c.owner_id = s.owner_id) AS card_count
             FROM flashcard_sets s
-            WHERE s.owner_id=? AND s.document_id=? AND s.document_hash=? AND s.topic_schema_version=?
-              AND s.flashcard_version IN ({", ".join("?" for _ in versions)})
+            WHERE s.owner_id=? AND s.document_id=? AND s.document_hash=? AND s.flashcard_version=?
             ORDER BY s.created_at DESC, s.set_id DESC LIMIT 1
             """,
-            (owner_id, document_id, document_hash, topic_schema_version, *versions),
+            (owner_id, document_id, document_hash, flashcard_version),
         ).fetchone()
     return dict(row) if row else None

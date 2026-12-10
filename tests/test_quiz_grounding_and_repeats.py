@@ -25,7 +25,7 @@ from backend.quiz_units import (
 )
 
 SCOPE = {"topic_id": "document", "name": "Entire document"}
-DOCUMENT = {"id": "lecture.pdf", "title": "Lecture", "hash": "hash", "topic_schema_version": 2}
+DOCUMENT = {"id": "lecture.pdf", "title": "Lecture", "hash": "hash"}
 
 
 def validate(raw, units, accepted=None):
@@ -288,7 +288,7 @@ class FollowUpsPreferUnusedEvidenceTests(unittest.TestCase):
             patch.object(quiz_service, "save_quiz", side_effect=lambda _d, _x, quiz, _o: quiz),
         ):
             return _generate_quiz_from_units(
-                document=DOCUMENT, scope="document", scope_topic_id="document", scope_topic_name="Entire document",
+                document=DOCUMENT,
                 chunks=chunks, difficulty="easy", owner_id="owner", model_id="qwen-test", regenerate=False,
                 question_count=question_count,
             )
@@ -529,7 +529,7 @@ class CountsPartialsAndStoppingStillHoldTests(unittest.TestCase):
             patch.object(quiz_service, "save_quiz", side_effect=lambda _d, _x, quiz, _o: quiz),
         ):
             return _generate_quiz_from_units(
-                document=DOCUMENT, scope="document", scope_topic_id="document", scope_topic_name="Entire document",
+                document=DOCUMENT,
                 chunks=chunks or make_chunks(12, 2), difficulty="easy", owner_id="owner", model_id="qwen-test", regenerate=False,
                 question_count=question_count,
             )

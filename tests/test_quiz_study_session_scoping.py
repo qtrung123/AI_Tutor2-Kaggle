@@ -162,15 +162,17 @@ class QuizStudySessionScopingTests(unittest.TestCase):
         regeneration_body = function_body("regenerateAssessmentQuiz")
         regenerate_request_body = function_body("requestQuizRegeneration")
 
-        for field in ("document_id", "assessment_scope", "topic_id", "difficulty", "question_count", "model_id"):
+        for field in ("document_id", "assessment_scope", "difficulty", "question_count", "model_id"):
             self.assertIn(field, selection_body)
+        self.assertNotIn("topic_id", selection_body)
         self.assertIn("body: JSON.stringify(request)", request_body)
         self.assertIn("const generationRequest = selectedQuizGenerationRequest()", generation_body)
         self.assertIn("requestGeneratedQuiz(generationRequest)", generation_body)
         self.assertIn("const generationRequest = selectedQuizGenerationRequest()", regeneration_body)
         self.assertIn("quizGenerationRequestKey(generationRequest)", regeneration_body)   # regenerate still touches currentQuiz directly, so it still needs staleness protection
-        for field in ("difficulty", "assessment_scope", "topic_id", "question_count", "model_id"):
+        for field in ("difficulty", "assessment_scope", "question_count", "model_id"):
             self.assertIn(f"{field}: request.{field}", regenerate_request_body)
+        self.assertNotIn("topic_id: request.topic_id", regenerate_request_body)
         self.assertNotIn("selectedDifficulty()", request_body)
         self.assertNotIn("selectedQuestionCount()", request_body)
 

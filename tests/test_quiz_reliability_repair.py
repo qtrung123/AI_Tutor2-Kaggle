@@ -21,7 +21,7 @@ from backend.quiz_service import _generate_quiz_from_units
 from backend.quiz_units import CandidateRejected, build_study_units, repair_evidence, squash, validate_candidate
 
 SCOPE = {"topic_id": "document", "name": "Entire document"}
-DOCUMENT = {"id": "go.pdf", "title": "Go Networking", "hash": "hash", "topic_schema_version": 2}
+DOCUMENT = {"id": "go.pdf", "title": "Go Networking", "hash": "hash"}
 
 GO_TEXT = (
     'TCP Server in Go. The server calls net.Listen("tcp", ":8080") to listen for incoming connections. '
@@ -280,7 +280,7 @@ class CallBudgetTests(unittest.TestCase):
             patch.object(quiz_service, "save_quiz", side_effect=lambda _d, _x, quiz, _o: quiz),
         ):
             return _generate_quiz_from_units(
-                document=DOCUMENT, scope="document", scope_topic_id="document", scope_topic_name="Entire document",
+                document=DOCUMENT,
                 chunks=make_chunks(12, 2), difficulty="easy", owner_id="owner", model_id="qwen-test", regenerate=False,
                 question_count=question_count,
             )

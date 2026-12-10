@@ -21,13 +21,11 @@ from backend.quiz_units import (
     text_language, vietnamese_share,
 )
 
-DOCUMENT = {"id": "lecture.pdf", "title": "Lecture", "hash": "hash", "topic_schema_version": 2}
+DOCUMENT = {"id": "lecture.pdf", "title": "Lecture", "hash": "hash"}
 TOPIC = {"topic_id": "t1", "name": "Scheduling"}
-# Structure (title + topic/subtopic names) of a Vietnamese-primary and an English-primary document.
-VI_STRUCTURE = {"title": "Bài giảng hệ điều hành nhúng.pdf",
-                "topics": [{"topic_id": "t1", "name": "Lập lịch tiến trình", "subtopics": [{"name": "Đồng bộ hóa luồng"}]}]}
-EN_STRUCTURE = {"title": "Embedded Operating Systems.pdf",
-                "topics": [{"topic_id": "t1", "name": "Section 1: Process Scheduling", "subtopics": [{"name": "Thread Synchronization"}]}]}
+# The title of a Vietnamese-primary and an English-primary document.
+VI_STRUCTURE = {"title": "Bài giảng hệ điều hành nhúng.pdf"}
+EN_STRUCTURE = {"title": "Embedded Operating Systems.pdf"}
 REAL_PDF = Path(__file__).resolve().parents[1] / "data" / "Embedded Systems.pdf"
 ENGLISH_DIRECTIVE = "Write ALL question text, answer options and explanations in English only."
 VIETNAMESE_DIRECTIVE = "Write ALL question text, answer options and explanations in Vietnamese only."
@@ -103,22 +101,19 @@ def texts(chunks: list[dict]) -> list[str]:
 
 
 def run_generate(payloads, chunks, scope="document", structure=None):
-    document = {**DOCUMENT, "topics": [TOPIC], **(structure or {})}
+    document = {**DOCUMENT, **(structure or {})}
     FakeModel.reset(payloads)
     with (
         patch.object(quiz_service, "_document_lookup", return_value={DOCUMENT["id"]: document}),
-        patch.object(quiz_service, "invalidate_document_quizzes_for_topic_schema"),
         patch.object(quiz_service, "get_quiz", return_value=None),
         patch.object(quiz_service, "get_document_chunks", return_value=chunks),
-        patch.object(quiz_service, "get_schema_topic_evidence", return_value=chunks),
         patch.object(quiz_service, "ChatOllama", FakeModel),
         patch.object(quiz_service, "save_quiz_validation_event"),
         patch.object(quiz_service, "save_quiz", side_effect=lambda _d, _x, quiz, _o: quiz),
         patch.object(quiz_units, "select_flashcard_fill_blanks") as cloze_step,
     ):
         quiz = quiz_service.generate_quiz(
-            DOCUMENT["id"], "easy", scope, topic_id=document["topics"][0]["topic_id"] if scope == "topic" else None,
-            question_count=12, owner_id="owner",
+            DOCUMENT["id"], "easy", scope, question_count=12, owner_id="owner",
         )
     cloze_step.assert_not_called()
     return quiz
@@ -151,10 +146,9 @@ class SingleChoiceContractTests(unittest.TestCase):
         self.assertEqual(quiz["assessment_plan"]["llm_calls"], 1)   # clean run: the candidate call only
         self.assertEqual(len(FakeModel.prompts), 1)
 
-    def test_topic_quiz_is_single_choice_only(self):
-        quiz = run_generate([{"questions": candidates(range(15))}], make_chunks(12, 2), scope="topic")
-        self.assertEqual(quiz["assessment_scope"], "topic")
-        self.assert_single_choice_quiz(quiz)
+    def test_only_the_document_scope_exists(self):
+        with self.assertRaises(ValueError):
+            run_generate([{"questions": candidates(range(15))}], make_chunks(12, 2), scope="topic")
 
     def test_engine_version_is_bumped_so_old_mixed_quizzes_are_not_reused(self):
         self.assertEqual(QUIZ_ENGINE_VERSION, "simple_context_v10")
@@ -306,11 +300,10 @@ class CacheVersionTests(unittest.TestCase):
     3-call budget) never satisfies a new Normal Quiz request; a saved v10 quiz does. Old rows are not deleted or rewritten: regeneration saves a new artifact."""
 
     def request(self, saved):
-        document = {**DOCUMENT, "topics": []}
+        document = dict(DOCUMENT)
         FakeModel.reset([{"questions": candidates(range(15))}])
         with (
             patch.object(quiz_service, "_document_lookup", return_value={DOCUMENT["id"]: document}),
-            patch.object(quiz_service, "invalidate_document_quizzes_for_topic_schema"),
             patch.object(quiz_service, "get_quiz", return_value=saved),
             patch.object(quiz_service, "get_document_chunks", return_value=make_chunks(12, 2)),
             patch.object(quiz_service, "ChatOllama", FakeModel),
@@ -413,7 +406,8 @@ class BilingualGenerationTests(unittest.TestCase):
         quiz = run_generate([{"questions": mixed}, {"questions": candidates(range(15, 16))}], chunks, structure=EN_STRUCTURE)
         plan = quiz["assessment_plan"]
         self.assertEqual(plan["language"], "english")
-        self.assertEqual(plan["language_detection"]["detection_basis"], "structural")
+        # Only the title is a structural label now (no topic headings): the bilingual order decides.
+        self.assertEqual(plan["language_detection"]["detection_basis"], "bilingual_order")
         self.assertEqual(len(quiz["questions"]), 12)
         # The model writes the multiple choice questions; multi_blank ones come from the document's
         # sentences in the quiz language only.
@@ -432,7 +426,8 @@ class BilingualGenerationTests(unittest.TestCase):
                             chunks, structure=VI_STRUCTURE)
         plan = quiz["assessment_plan"]
         self.assertEqual(plan["language"], "vietnamese")
-        self.assertEqual(plan["language_detection"]["detection_basis"], "structural")
+        # Only the title is a structural label now (no topic headings): the bilingual order decides.
+        self.assertEqual(plan["language_detection"]["detection_basis"], "bilingual_order")
         self.assertEqual(plan["validation_results"]["rejection_codes"].get("language_mismatch"), 3)
         self.assertEqual(len(quiz["questions"]), 12)
         self.assertLessEqual({"single_choice"}, set(plan["type_distribution"]))
@@ -443,7 +438,7 @@ class BilingualGenerationTests(unittest.TestCase):
 
     def test_detection_diagnostics_are_persisted(self):
         quiz = run_generate([{"questions": candidates(range(15))}], bilingual_chunks("english"),
-                            structure={"title": "x.pdf", "topics": [{"topic_id": "t1", "name": "", "subtopics": []}]})
+                            structure={"title": "x.pdf"})
         detection = quiz["assessment_plan"]["language_detection"]
         self.assertEqual(set(detection), {
             "detected_language", "detection_basis", "structural_en_votes", "structural_vi_votes",

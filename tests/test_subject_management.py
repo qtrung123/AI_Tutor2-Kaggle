@@ -38,10 +38,9 @@ class SubjectStoreTestCase(unittest.TestCase):
         self.alice = auth_store.create_user("Alice", "alice@example.com", "correct-horse-123")["id"]
         self.bob = auth_store.create_user("Bob", "bob@example.com", "correct-horse-123")["id"]
 
-    def add_document(self, owner_id: str, document_id: str, topics=None) -> dict:
+    def add_document(self, owner_id: str, document_id: str, chunks: int = 3) -> dict:
         return indexed_document_store.upsert_indexed_document(owner_id, document_id, {
-            "hash": f"hash-{document_id}", "chunks": 3, "path": f"/data/{document_id}",
-            "topic_schema_version": 5, "topics": topics or [{"topic_id": "t1", "name": "Cells"}],
+            "hash": f"hash-{document_id}", "chunks": chunks, "path": f"/data/{document_id}",
         })
 
     def subject_of(self, owner_id: str, document_id: str):
@@ -137,10 +136,10 @@ class SubjectStoreTests(SubjectStoreTestCase):
         before = indexed_document_store.get_indexed_document(self.alice, "a.pdf")
         subject_store.assign_documents(self.alice, ["a.pdf"], biology)
         self.assertEqual(indexed_document_store.list_indexed_documents(self.alice)[0]["subject_id"], biology)
-        self.add_document(self.alice, "a.pdf", topics=[{"topic_id": "t2", "name": "Genetics"}])   # topic refresh / re-index
+        self.add_document(self.alice, "a.pdf", chunks=5)   # re-index
         after = indexed_document_store.get_indexed_document(self.alice, "a.pdf")
         self.assertEqual(after["subject_id"], biology)
-        self.assertEqual(after["topics"], [{"topic_id": "t2", "name": "Genetics"}])
+        self.assertEqual(after["chunks"], 5)
         self.assertEqual(before["hash"], after["hash"])
 
     def test_deleting_a_subject_only_unassigns_its_documents(self):
@@ -332,13 +331,13 @@ class UploadWithSubjectTests(SubjectStoreTestCase):
         return {"id": request.headers.get("x-user", self.alice)}
 
     def fake_index_files(self, paths, owner_id):
-        """Parsing, topics and vectors are index_files()'s job and unchanged: this stand-in only
+        """Parsing and vectors are index_files()'s job and unchanged: this stand-in only
         registers the documents like it does."""
         self.index_calls.append((owner_id, [path.name for path in paths]))
         for path in paths:
             self.add_document(owner_id, path.name)
         return {"new_files": len(paths), "new_chunks": 3 * len(paths), "skipped_files": [],
-                "topic_refreshed_files": [], "indexed_documents": [path.name for path in paths],
+                "indexed_documents": [path.name for path in paths],
                 "total_indexed_files": len(paths)}
 
     def upload(self, names, data=None, user=None):
@@ -437,8 +436,8 @@ class DashboardSubjectPayloadTests(SubjectStoreTestCase):
         for name in ("a.pdf", "b.pdf"):
             self.add_document(self.alice, name)
         subject_store.assign_documents(self.alice, ["a.pdf"], biology)
-        dashboard = {"materials": [{"document_id": "a.pdf", "document_name": "a.pdf", "topic_count": 1, "assessed_topic_count": 0},
-                                   {"document_id": "b.pdf", "document_name": "b.pdf", "topic_count": 1, "assessed_topic_count": 0}],
+        dashboard = {"materials": [{"document_id": "a.pdf", "document_name": "a.pdf"},
+                                   {"document_id": "b.pdf", "document_name": "b.pdf"}],
                      "metrics": {}}
         with patch.object(learning, "build_learning_dashboard", return_value=dashboard), \
              patch.object(learning.study_progress, "latest_quiz_percentages", return_value={}), \

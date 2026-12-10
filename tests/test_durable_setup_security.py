@@ -175,18 +175,51 @@ class LockDownStatementTests(unittest.TestCase):
              patch.object(durable_setup.db, "connect", return_value=FakeConnection()), \
              patch.object(durable_setup.document_storage, "durable_storage_enabled", return_value=False), \
              patch.object(durable_setup.vector_store, "_vector_schema", return_value="public"), \
+             patch.object(durable_setup, "check_no_legacy_topic_schema", side_effect=lambda: order.append("check")), \
              patch.object(durable_setup, "initialize_all_stores", side_effect=lambda: order.append("create")), \
              patch.object(durable_setup, "lock_down_api_roles",
                           side_effect=lambda connection: order.append("lock") or (0, [])), \
              patch("builtins.print"):
             durable_setup.run()
-        self.assertEqual(order, ["create", "lock"])
+        self.assertEqual(order, ["check", "create", "lock"])   # an old topic schema is refused before anything is created
 
     def test_without_api_roles_only_row_level_security_is_enabled(self):
         connection = RecordingConnection(["users", "study_preferences"], roles=())
         self.assertEqual(durable_setup.lock_down_api_roles(connection), (2, []))
         self.assertFalse(any(statement.startswith("REVOKE") for statement in connection.statements))
 
+
+class LegacyTopicSchemaGuardTests(unittest.TestCase):
+    """A database from before the Topic Extractor / Topic Mastery removal is refused at startup, with a
+    clear message, before any insert can fail on its old NOT NULL topic columns. Nothing is changed."""
+
+    def setUp(self):
+        self.database = LocalDatabase()
+        self.addCleanup(self.database.close)
+
+    def test_a_fresh_database_passes(self):
+        durable_setup.initialize_all_stores()
+        durable_setup.check_no_legacy_topic_schema()
+        self.assertEqual(durable_setup.main(), 0)
+
+    def test_an_old_topic_database_is_refused_and_left_untouched(self):
+        with closing(sqlite3.connect(self.database.path)) as connection:
+            connection.executescript(
+                "CREATE TABLE indexed_documents (owner_id TEXT NOT NULL, document_id TEXT NOT NULL, "
+                "topic_schema_version INTEGER NOT NULL, topics_json TEXT NOT NULL DEFAULT '[]');"
+                "INSERT INTO indexed_documents VALUES ('u', 'old.pdf', 5, '[]');"
+                "CREATE TABLE topic_mastery (owner_id TEXT);")
+            connection.commit()
+        with self.assertRaises(durable_setup.LegacyTopicSchemaError) as raised:
+            durable_setup.check_no_legacy_topic_schema()
+        self.assertIn("topic_mastery", str(raised.exception))
+        self.assertIn("indexed_documents.topic_schema_version", str(raised.exception))
+        self.assertIn("re-upload your PDFs", str(raised.exception))
+        self.assertEqual(durable_setup.main(), 1)   # start_kaggle.sh stops with this message
+        with closing(sqlite3.connect(self.database.path)) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM indexed_documents").fetchone()[0], 1)
+            self.assertIn("topic_mastery", {row[0] for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'").fetchall()})
 
 if __name__ == "__main__":
     unittest.main()

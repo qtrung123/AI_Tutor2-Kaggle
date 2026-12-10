@@ -47,7 +47,7 @@ class CardValidationTests(unittest.TestCase):
                 self.assertEqual(problem(front, "A binary heap is a complete binary tree."), "vague")
 
     def test_numbers_must_come_from_the_text_the_model_read(self):
-        heap_text = PAGES[1][3]
+        heap_text = PAGES[1][1]
         self.assertEqual(problem("What does insert cost in a binary heap?", "O(log n).", text=heap_text), "")
         self.assertEqual(problem("What is the amortized cost of append?", "O(1) amortized.", text=heap_text),
                          "unsupported_number")

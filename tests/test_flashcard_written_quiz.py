@@ -27,8 +27,6 @@ from backend.quiz_units import FILL_BLANK_MARKER, squash
 
 DOC = "notes.pdf"
 OTHER_DOC = "other.pdf"
-TOPICS = [{"topic_id": "sched", "name": "Scheduling", "subtopics": []},
-          {"topic_id": "sync", "name": "Synchronization", "subtopics": []}]
 
 # The document's own text. Only these chunks may serve as fill_blank evidence.
 CHUNKS = [
@@ -40,19 +38,19 @@ CHUNKS = [
      "metadata": {"chunk_id": "c2", "chunk": 1}},
 ]
 
-# (front, back, topic, source chunks). Cards 1-4 have a concise answer written in the document; card 5
+# (front, back, source chunks). Cards 1-4 have a concise answer written in the document; card 5
 # is a concise term that the document never states; cards 6-10 have long sentence answers.
 CARDS = [
-    ("Which component orders runnable processes for the CPU?", "The scheduler", "sched", ["c1"]),
-    ("What saves the registers of the running process?", "context switch", "sched", ["c1"]),
-    ("What guards shared counters between threads?", "Semaphore", "sync", ["c2"]),
-    ("What are the fixed size units of virtual memory called?", "pages", "sync", ["c2"]),
-    ("Which effect lets particles cross barriers?", "Quantum tunneling", "sync", []),
-    ("Why do processes need a scheduler?", "Because many runnable processes compete for a limited number of CPU cores at the same time.", "sched", ["c1"]),
-    ("Explain what a context switch costs.", "It spends CPU time saving and restoring registers instead of running useful work for processes.", "sched", ["c1"]),
-    ("How does a semaphore protect a counter?", "It lets only one thread at a time enter the section that updates the shared counter value.", "sync", ["c2"]),
-    ("Why is memory split into pages?", "Fixed size pages let the kernel map memory flexibly and avoid external fragmentation problems.", "sync", ["c2"]),
-    ("What happens without synchronization?", "Two threads can interleave their updates and the final counter value becomes wrong or lost.", "sync", ["c2"]),
+    ("Which component orders runnable processes for the CPU?", "The scheduler", ["c1"]),
+    ("What saves the registers of the running process?", "context switch", ["c1"]),
+    ("What guards shared counters between threads?", "Semaphore", ["c2"]),
+    ("What are the fixed size units of virtual memory called?", "pages", ["c2"]),
+    ("Which effect lets particles cross barriers?", "Quantum tunneling", []),
+    ("Why do processes need a scheduler?", "Because many runnable processes compete for a limited number of CPU cores at the same time.", ["c1"]),
+    ("Explain what a context switch costs.", "It spends CPU time saving and restoring registers instead of running useful work for processes.", ["c1"]),
+    ("How does a semaphore protect a counter?", "It lets only one thread at a time enter the section that updates the shared counter value.", ["c2"]),
+    ("Why is memory split into pages?", "Fixed size pages let the kernel map memory flexibly and avoid external fragmentation problems.", ["c2"]),
+    ("What happens without synchronization?", "Two threads can interleave their updates and the final counter value becomes wrong or lost.", ["c2"]),
 ]
 CONCISE_GROUNDED = 4   # document-sentence blanks: Planner written quizzes only, never Practice as Quiz
 # Cards 6-10: a sentence answer whose one key word becomes the blank.
@@ -61,13 +59,12 @@ CARD_CLOZE = 5
 
 def save_cards(owner_id: str, document_id: str, cards=CARDS, model_id: str = "model-a") -> dict:
     identity = {
-        "owner_id": owner_id, "document_id": document_id, "document_hash": "hash-1", "topic_schema_version": 2,
+        "owner_id": owner_id, "document_id": document_id, "document_hash": "hash-1",
         "flashcard_version": FLASHCARD_VERSION, "model_id": model_id, "runtime_model": "runtime",
-        "topic_ids": ["sched", "sync"], "flashcard_language": "auto",
+        "flashcard_language": "auto",
     }
     return flashcard_store.save_flashcards(identity, [
-        {"topic_id": topic, "topic_name": topic.title(), "front": front, "back": back, "source_chunk_ids": sources}
-        for front, back, topic, sources in cards
+        {"front": front, "back": back, "source_chunk_ids": sources} for front, back, sources in cards
     ])
 
 
@@ -102,7 +99,7 @@ class FlashcardWrittenQuizTests(unittest.TestCase):
         for owner in (self.alice, self.bob):
             for document_id in (DOC, OTHER_DOC):
                 indexed_document_store.upsert_indexed_document(owner, document_id, {
-                    "hash": "hash-1", "chunks": 2, "path": document_id, "topic_schema_version": 2, "topics": TOPICS,
+                    "hash": "hash-1", "chunks": 2, "path": document_id,
                 })
         self.alice_set = save_cards(self.alice, DOC)
 
@@ -199,7 +196,7 @@ class FlashcardWrittenQuizTests(unittest.TestCase):
     def test_flashcard_text_is_never_used_as_evidence(self):
         # "Quantum tunneling" is written in a flashcard (its own back, and another card's front below)
         # but never in the document: it must not become a fill_blank question.
-        save_cards(self.alice, DOC, cards=[*CARDS[:4], CARDS[4], ("Quantum tunneling is?", "barrier crossing", "sync", [])])
+        save_cards(self.alice, DOC, cards=[*CARDS[:4], CARDS[4], ("Quantum tunneling is?", "barrier crossing", [])])
         quiz = self.create(mode="fill_blank").json()
         fills = [q for q in quiz["questions"] if q["question_type"] == "fill_blank"]
         self.assertNotIn("quantum", " ".join(q["question"] + q["correct_answer"] for q in fills).lower())
@@ -242,10 +239,10 @@ class FlashcardWrittenQuizTests(unittest.TestCase):
 
     def test_mixed_with_fourteen_cards_is_six_short_four_fill_and_one_matching(self):
         extra = [
-            ("Which unit maps pages to frames?", "the kernel", "sync", ["c2"]),
-            ("What runs in every time slice?", "runnable processes", "sched", ["c1"]),
-            ("Why do threads need a semaphore?", "Without one two threads could update shared counters together and corrupt them.", "sync", ["c2"]),
-            ("What is a time slice?", "A short fixed interval of processor time given to one runnable process by the scheduler.", "sched", ["c1"]),
+            ("Which unit maps pages to frames?", "the kernel", ["c2"]),
+            ("What runs in every time slice?", "runnable processes", ["c1"]),
+            ("Why do threads need a semaphore?", "Without one two threads could update shared counters together and corrupt them.", ["c2"]),
+            ("What is a time slice?", "A short fixed interval of processor time given to one runnable process by the scheduler.", ["c1"]),
         ]
         save_cards(self.alice, DOC, cards=[*CARDS, *extra])
         quiz = self.create(mode="mixed").json()
@@ -337,13 +334,12 @@ class FlashcardWrittenQuizTests(unittest.TestCase):
         self.assertEqual(results[2]["correct_answers"], second["correct_answers"])
         self.assertEqual(results[3]["selected_answers"], [])                         # unanswered
         self.assertEqual(attempt["score"], 1)
-        self.assertEqual(attempt["mastery_by_topic"], {})
+        self.assertNotIn("mastery_by_topic", attempt)
         history = self.alice_client.get(f"/api/quiz-history/{attempt['attempt_id']}").json()
         stored = {r["question_id"]: r for r in history["question_results"]}
         self.assertEqual(stored[2]["selected_answers"], wrong)
         self.assertEqual(stored[2]["question_type"], "matching")
         self.assertEqual(stored[1]["question"], first["question"])
-        self.assertEqual(quiz_store.list_completed_answer_snapshots(self.alice, DOC, "sched"), [])
         self.assertEqual(self.alice_client.get(f"/api/quiz-history/{attempt['attempt_id']}/retake").status_code, 200)
 
     def test_selection_is_random_but_always_exact_and_distinct(self):
@@ -366,8 +362,8 @@ class FlashcardWrittenQuizTests(unittest.TestCase):
 
     # 6 ------------------------------------------------------------------------------------------
     def test_owner_document_and_set_isolation(self):
-        other_set = save_cards(self.alice, OTHER_DOC, cards=[("Other doc prompt?", "other answer", "sched", [])])
-        bob_set = save_cards(self.bob, DOC, cards=[("Bob prompt?", "bob answer", "sched", [])])
+        other_set = save_cards(self.alice, OTHER_DOC, cards=[("Other doc prompt?", "other answer", [])])
+        bob_set = save_cards(self.bob, DOC, cards=[("Bob prompt?", "bob answer", [])])
         # Another owner's set, or another document's set, yields no cards for this request.
         self.assertEqual(self.create(set_id=bob_set["set_id"], mode="short_answer").status_code, 409)
         self.assertEqual(self.create(set_id=other_set["set_id"], mode="short_answer").status_code, 409)
@@ -381,7 +377,7 @@ class FlashcardWrittenQuizTests(unittest.TestCase):
         self.assertIsNone(response.json().get("quiz"))
 
     def test_an_explicit_older_set_is_used_exactly(self):
-        newer = save_cards(self.alice, DOC, cards=[("Newer prompt?", "newer", "sched", [])])
+        newer = save_cards(self.alice, DOC, cards=[("Newer prompt?", "newer", [])])
         self.assertEqual([q["question"] for q in self.create(mode="short_answer").json()["questions"]], ["Newer prompt?"])
         quiz = self.create(mode="short_answer", set_id=self.alice_set["set_id"]).json()
         self.assertEqual(len(quiz["questions"]), 10)
@@ -445,9 +441,6 @@ class FlashcardWrittenQuizTests(unittest.TestCase):
         self.assertEqual(self.alice_client.post(f"/api/quiz-history/{attempt['attempt_id']}/self-check", json={"question_id": 8, "is_correct": True}).status_code, 400)
         self.assertEqual(self.bob_client.post(f"/api/quiz-history/{attempt['attempt_id']}/self-check", json={"question_id": 7, "is_correct": True}).status_code, 404)
 
-        # Flashcard practice (partly self-marked) is not mastery evidence.
-        self.assertEqual(quiz_store.list_completed_answer_snapshots(self.alice, DOC, "sched"), [])
-
         retake = self.alice_client.get(f"/api/quiz-history/{attempt['attempt_id']}/retake")
         self.assertEqual(retake.status_code, 200)
         self.assertEqual(retake.json()["quiz"]["quiz_id"], quiz["quiz_id"])
@@ -461,7 +454,7 @@ class FlashcardWrittenQuizTests(unittest.TestCase):
     # 9 ------------------------------------------------------------------------------------------
     def test_ordinary_quizzes_stay_compatible_and_unaffected(self):
         normal = quiz_store.save_quiz(DOC, "easy", {
-            "title": "Normal quiz", "topic_id": "document", "assessment_scope": "document", "topic_schema_version": 2,
+            "title": "Normal quiz", "topic_id": "document", "assessment_scope": "document",
             "assessment_plan": {"planner_version": "study_units_v1"},
             "questions": [
                 {"id": 1, "question": "Which one orders processes?", "options": ["A. scheduler", "B. pager", "C. cache", "D. disk"],
@@ -481,8 +474,6 @@ class FlashcardWrittenQuizTests(unittest.TestCase):
         })
         self.assertEqual(submit.status_code, 200, submit.text)
         self.assertEqual(submit.json()["score"], 2)
-        # Normal quiz answers remain mastery evidence.
-        self.assertEqual(len(quiz_store.list_completed_answer_snapshots(self.alice, DOC, "sched")), 1)
         self.assertIsNotNone(quiz_store.get_quiz_by_id(written["quiz_id"], self.alice))
 
     # Practice isolation ---------------------------------------------------------------------------
@@ -494,7 +485,7 @@ class FlashcardWrittenQuizTests(unittest.TestCase):
             for index in range(1, 6)
         ]
         normal = quiz_store.save_quiz(DOC, "easy", {
-            "title": "Normal quiz", "topic_id": "document", "assessment_scope": "document", "topic_schema_version": 2,
+            "title": "Normal quiz", "topic_id": "document", "assessment_scope": "document",
             "assessment_plan": {"planner_version": "study_units_v1", "requested_count": 5}, "questions": questions,
         }, self.alice)
         submit = self.alice_client.post(f"/api/quiz/{DOC}/submit", json={
@@ -512,16 +503,11 @@ class FlashcardWrittenQuizTests(unittest.TestCase):
                         for q in quiz["questions"]},
         })
         self.assertEqual(submit.json()["percentage"], 100.0)
-        self.assertEqual(submit.json()["mastery_by_topic"], {})   # practice recomputes no mastery
         return {"quiz": quiz, "attempt": submit.json()}
 
     def test_later_perfect_practice_never_replaces_the_normal_quiz_score(self):
         normal = self.normal_quiz_at_40_percent()
-        mastery_before = quiz_store.list_topic_mastery(self.alice, DOC)
         practice = self.perfect_practice()
-        # Creating and submitting practice leaves the cached mastery rows exactly as they were.
-        self.assertEqual(quiz_store.list_topic_mastery(self.alice, DOC), mastery_before)
-        self.assertEqual(len(mastery_before), 1)
 
         # DocumentStudyState (Planner scheduling/adaptation input): still the normal 40% -> low_quiz_score.
         state = get_document_study_state(self.alice, DOC)
@@ -541,13 +527,6 @@ class FlashcardWrittenQuizTests(unittest.TestCase):
         self.assertEqual(dashboard["metrics"]["current_quiz_performance"]["average_percentage"], 40.0)
         self.assertEqual(dashboard["latest_attempt"]["attempt_id"], normal["attempt"]["attempt_id"])
         self.assertEqual(dashboard["metrics"]["answered_questions"], 5)
-
-        # Mastery / knowledge gaps / recommendations inputs are untouched by the practice attempt.
-        self.assertEqual(len(quiz_store.list_completed_answer_snapshots(self.alice, DOC, "sched")), 5)
-        self.assertEqual(quiz_store.list_completed_answer_snapshots(self.alice, DOC, "sync"), [])
-        identities = {(row["document_id"], row["topic_id"]) for row in quiz_store.list_mastery_identities(self.alice)}
-        self.assertEqual(identities, {(DOC, "sched")})
-        self.assertEqual(self.alice_client.get(f"/api/knowledge-gaps/{DOC}").status_code, 200)
 
         # Written practice stays visible in its own history/results.
         history = self.alice_client.get("/api/quiz-history", params={"document_id": DOC}).json()

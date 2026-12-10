@@ -20,7 +20,7 @@ from backend.quiz_units import (
     validate_candidate,
 )
 
-DOCUMENT = {"id": "lecture.pdf", "title": "Lecture", "hash": "hash", "topic_schema_version": 2}
+DOCUMENT = {"id": "lecture.pdf", "title": "Lecture", "hash": "hash"}
 SCOPE = {"topic_id": "document", "name": "Entire document"}
 # Facts 15, 20 and 21 are tested by none of the single-choice (candidates(range(15))) fixtures,
 # so their clozes are not duplicates.
@@ -177,11 +177,10 @@ class LiveEntryPointTests(unittest.TestCase):
     and never builds a fill_blank question, even when the document has usable flashcards."""
 
     def test_normal_quiz_makes_no_fill_blank_questions_even_with_flashcards(self):
-        document = {**DOCUMENT, "topics": []}
+        document = dict(DOCUMENT)
         FakeModel.reset([{"questions": candidates(range(15))}])   # the candidate call only
         with (
             patch.object(quiz_service, "_document_lookup", return_value={DOCUMENT["id"]: document}),
-            patch.object(quiz_service, "invalidate_document_quizzes_for_topic_schema"),
             patch.object(quiz_service, "get_quiz", return_value=None),
             patch.object(quiz_service, "get_document_chunks", return_value=make_chunks(12, 2)),
             patch.object(quiz_service, "ChatOllama", FakeModel),

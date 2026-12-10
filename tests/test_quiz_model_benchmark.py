@@ -24,7 +24,7 @@ from backend import model_registry
 from backend.model_registry import resolve_generation_model
 from backend.quiz_units import QUIZ_ENGINE_VERSION, QUIZ_NUM_CTX, QUIZ_PROMPT_VERSION, candidate_target
 
-DOCUMENT = {"id": "lecture.pdf", "title": "Lecture", "hash": "hash-1", "topic_schema_version": 2, "topics": [], "chunks": 12}
+DOCUMENT = {"id": "lecture.pdf", "title": "Lecture", "hash": "hash-1", "chunks": 12}
 QWEN_REF = resolve_generation_model("qwen-2.5-7b")
 GEMMA_REF = resolve_generation_model("gemma3-12b")
 

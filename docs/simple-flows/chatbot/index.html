@@ -149,10 +149,17 @@
   <div class="notes">
     <div class="card explain">
       <h2>Giải thích</h2>
-      <p><b>Bước 3–4 — tìm ngữ cảnh.</b> Máy không so chữ, mà so <i>ý nghĩa</i>: BGE-M3 nhận câu hỏi và trả về một vector số. ChromaDB lấy vector đó, so với vector của các đoạn đã lưu khi upload, và trả về tối đa 4 đoạn gần nghĩa nhất — chỉ trong tài liệu của cuộc trò chuyện này.</p>
-      <p><b>Bước 5–6 — viết câu trả lời.</b> Backend ghép câu hỏi, các đoạn tài liệu và vài tin nhắn gần nhất thành một prompt. Qwen đọc prompt đó và viết câu trả lời chỉ dựa trên các đoạn được đưa vào, trả về từng phần một.</p>
-      <p><b>Bước 7–8 — hiện dần.</b> Mỗi phần Qwen viết ra được FastAPI chuyển ngay về trình duyệt qua SSE, nên User thấy câu trả lời “được gõ” dần thay vì đợi đến cuối.</p>
-      <p><b>Sau bước 8 — lưu và trích dẫn</b> (không vẽ trong sơ đồ). Khi Qwen viết xong, backend lưu câu hỏi, câu trả lời và nguồn trích dẫn vào SQLite trong một lần, rồi gửi tín hiệu kết thúc (<code>done</code>). Frontend hiện lại bản đã lưu và thêm nguồn trích dẫn (tên file, số trang) bên dưới.</p>
+      <ol class="journey">
+        <li>User gõ câu hỏi về tài liệu và bấm “Send”.</li>
+        <li>Frontend gửi câu hỏi tới Backend.</li>
+        <li>Backend nhờ BGE-M3 đổi câu hỏi thành vector số, để có thể tìm theo <i>ý nghĩa</i> thay vì so chữ.</li>
+        <li>Backend tìm trong Storage tối đa 4 đoạn liên quan nhất, chỉ trong tài liệu của cuộc trò chuyện này.</li>
+        <li>Nếu tìm thấy, Backend gửi câu hỏi, các đoạn đó và vài tin nhắn gần nhất cho Qwen.</li>
+        <li>Qwen viết câu trả lời chỉ dựa trên các đoạn được đưa vào, rồi trả về Backend.</li>
+        <li>Backend trả câu trả lời về Frontend.</li>
+        <li>Frontend hiển thị câu trả lời cho User.</li>
+      </ol>
+      <p style="margin-top: 10px"><b>Sau bước 8</b> (không vẽ trong sơ đồ): backend lưu câu hỏi, câu trả lời và nguồn trích dẫn vào SQLite trong một lần. Frontend hiện lại bản đã lưu và thêm nguồn trích dẫn (tên file, số trang) bên dưới.</p>
       <details>
         <summary>Chi tiết kỹ thuật (tuỳ chọn)</summary>
         <ul>
@@ -160,6 +167,7 @@
           <li>Khi có <code>DATABASE_URL</code>, PostgreSQL thay SQLite và pgvector thay ChromaDB.</li>
           <li>Tìm <b>4 chunk</b>, lọc theo <code>owner_id</code> + <code>document_id</code>. Câu hỏi ngắn (≤ 12 từ) được ghép thêm câu hỏi trước để hiểu câu hỏi nối tiếp.</li>
           <li>Prompt gồm các chunk, 6 tin nhắn gần nhất và câu hỏi; Qwen2.5-7B chạy với temperature 0, tối đa 1024 token.</li>
+          <li>Bước 6–8 chạy kiểu <b>streaming</b>: Qwen viết đến đâu, FastAPI gửi ngay đến đó về trình duyệt qua SSE (Server-Sent Events) trong cùng một response HTTP. Vì vậy câu trả lời hiện dần từng phần, không phải đợi viết xong; sơ đồ vẽ phần này bằng khung <b>loop</b>.</li>
           <li>Sự kiện SSE: <code>start</code> → nhiều <code>delta</code> → <code>done</code> (hoặc <code>error</code>). Frontend render Markdown khoảng 80 ms/lần.</li>
           <li>Lưu bằng <code>add_exchange()</code>: câu hỏi, câu trả lời, citations, trạng thái grounding (và tiêu đề cho chat mới) trong <b>một transaction</b>.</li>
         </ul>
@@ -237,9 +245,9 @@ const DIAGRAM = {
     { from: B, to: D, type: "req", label: "Search Relevant Chunks", code: "similarity_search_with_score(k=4)" },
     { from: D, to: B, type: "res", label: "Chunks + file, page", quiet: true },
     { from: B, to: Q, type: "req", label: "Generate Answer", code: "ChatOllama.stream(prompt)" },
-    { from: Q, to: B, type: "res", label: "Stream Answer Chunks", code: "chunk.content" },
-    { from: B, to: F, type: "res", label: "Stream Over SSE", code: "StreamingResponse · delta" },
-    { from: F, to: S, type: "res", label: "Show Streaming Answer", code: "readTutorAnswerStream()" }
+    { from: Q, to: B, type: "res", label: "Return Generated Answer", code: "chunk.content" },
+    { from: B, to: F, type: "res", label: "Return Answer", code: "StreamingResponse · delta" },
+    { from: F, to: S, type: "res", label: "Display Answer", code: "readTutorAnswerStream()" }
   ],
   frames: [
     { label: "opt", note: "[Chunks found]", left: B, right: Q, inset: 22, pad: 10, start: 6, end: 7 },

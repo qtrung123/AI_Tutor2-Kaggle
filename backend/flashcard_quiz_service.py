@@ -35,7 +35,7 @@ build_document_question_mix adds the same multi_blank and matching questions to 
 (one matching activity covers several cards). Normal document quiz generation
 (backend/quiz_service.py) is not involved and not changed; these quizzes are saved as ordinary quiz
 artifacts (planner_version FLASHCARD_QUIZ_PLANNER_VERSION) so the Quiz Library, Quiz Player,
-autosave/resume, results, review and history work unchanged, and are never mastery evidence.
+autosave/resume, results, review and history work unchanged, and never count as the document's quiz score.
 """
 import math
 import random
@@ -484,11 +484,11 @@ def _base_question(card: dict, question_id: int) -> dict:
     return {
         "id": question_id,
         "options": [],
-        "topic_id": str(card.get("topic_id") or "document"),
-        "topic_name": str(card.get("topic_name") or ""),
+        "topic_id": "document",
+        "topic_name": "Entire document",
         "concept_id": str(card.get("flashcard_id") or ""),
-        "concept_name": str(card.get("subtopic_name") or card.get("topic_name") or ""),
-        "source_subtopic_ids": [card["subtopic_id"]] if card.get("subtopic_id") else [],
+        "concept_name": "",
+        "source_subtopic_ids": [],
         "concept_origin": FLASHCARD_QUIZ_CONCEPT_ORIGIN,
         "concept_plan_id": FLASHCARD_QUIZ_PLANNER_VERSION,
         "assessment_capacity": 0,
@@ -541,7 +541,7 @@ def _multi_blank_question(card: dict, question_id: int, built: dict) -> dict:
 
 def card_choice(card: dict, cards: list[dict], rng: random.Random) -> dict | None:
     """A single_choice question from one card, or None: its front as the stem, its back among the
-    backs of three other cards (same topic first, then closest in length). Needs three distinct
+    backs of three other cards (closest in length first). Needs three distinct
     other backs short enough for an option."""
     answer = _clean(card.get("back"))
     if not _clean(card.get("front")) or not answer or len(answer) > QUIZ_MAX_OPTION_CHARS:
@@ -556,8 +556,7 @@ def card_choice(card: dict, cards: list[dict], rng: random.Random) -> dict | Non
         pool.append(other)
     if len(pool) < CHOICE_DISTRACTORS:
         return None
-    pool.sort(key=lambda other: (other.get("topic_id") != card.get("topic_id"),
-                                 abs(len(_clean(other.get("back"))) - len(answer)), _clean(other.get("back"))))
+    pool.sort(key=lambda other: (abs(len(_clean(other.get("back"))) - len(answer)), _clean(other.get("back"))))
     options = [answer] + [_clean(other.get("back")) for other in pool[:CHOICE_DISTRACTORS]]
     rng.shuffle(options)
     letter = "ABCD"[options.index(answer)]
@@ -595,28 +594,14 @@ def _auto_written_question(card: dict, question_id: int, cards: list[dict], sent
     return _fill_blank_question(card, question_id, cloze) if cloze else None
 
 
-def _round_robin_by_topic(cards: list[dict]) -> list[dict]:
-    """The cards reordered to take one card per topic in turn (topics in first-seen order), so every
-    question type draws on every topic before any topic repeats."""
-    by_topic: dict[str, list[dict]] = {}
-    for card in cards:
-        by_topic.setdefault(str(card.get("topic_id") or ""), []).append(card)
-    queues, ordered = list(by_topic.values()), []
-    while any(queues):
-        for queue in queues:
-            if queue:
-                ordered.append(queue.pop(0))
-    return ordered
-
-
-def auto_question_count(units: list[dict], cards: list[dict], topic_count: int) -> int:
+def auto_question_count(units: list[dict], cards: list[dict]) -> int:
     """AI Auto: the TOTAL number of question activities the material supports.
 
     One per distinct concept: every document excerpt (about one testable fact each), plus half the
     flashcards (they are drawn from the same text, so about half add a concept the excerpts would
-    not), plus one per topic beyond the first (spread). Kept within QUIZ_AUTO_MIN_QUESTIONS..
+    not). Kept within QUIZ_AUTO_MIN_QUESTIONS..
     QUIZ_AUTO_MAX_QUESTIONS, and never above excerpts + flashcards: nothing is inflated."""
-    concepts = len(units) + math.ceil(len(cards) / 2) + max(0, topic_count - 1)
+    concepts = len(units) + math.ceil(len(cards) / 2)
     capacity = max(1, len(units) + len(cards))
     return max(min(QUIZ_AUTO_MIN_QUESTIONS, capacity), min(QUIZ_AUTO_MAX_QUESTIONS, concepts, capacity))
 
@@ -645,7 +630,7 @@ def build_document_question_mix(
 
     Targets: about DOCUMENT_MIX_MATCHING_SHARE matching activities (a matching activity is ONE
     question), DOCUMENT_MIX_MULTI_BLANK_SHARE multi_blank, the rest multiple choice. Every card is
-    used at most once (one concept, one question) and the cards are taken one topic at a time:
+    used at most once (one concept, one question), in random order:
       1. matching from the flashcards;
       2. multi_blank (Word Bank) from the flashcards' own answer sentences (build_multi_blank; an
          unsuitable card is skipped) -- never the same sentence twice;
@@ -663,9 +648,8 @@ def build_document_question_mix(
     if cards is None:
         cards = _usable_cards(owner_id, document_id, None)
     cards = [card for card in cards
-             if (topic_id == "document" or str(card.get("topic_id") or "") == topic_id)
-             and (not language or text_language(f"{card.get('front') or ''} {card.get('back') or ''}") in (language, None))]
-    cards = _round_robin_by_topic(rng.sample(cards, len(cards)))
+             if not language or text_language(f"{card.get('front') or ''} {card.get('back') or ''}") in (language, None)]
+    cards = rng.sample(cards, len(cards))
     matching_target = int(question_count * DOCUMENT_MIX_MATCHING_SHARE + 0.5)
     multi_target = int(question_count * DOCUMENT_MIX_MULTI_BLANK_SHARE + 0.5)
     choice_total = question_count - matching_target - multi_target
@@ -673,7 +657,7 @@ def build_document_question_mix(
 
     def card_fields(card: dict) -> dict:
         return {**shared, "concept_id": f"flashcard:{card['flashcard_id']}",
-                "concept_name": str(card.get("subtopic_name") or card.get("topic_name") or ""),
+                "concept_name": "",
                 "concept_origin": FLASHCARD_QUIZ_CONCEPT_ORIGIN}
 
     # 1. Matching, on at most MATCHING_CARD_SHARE of the cards so the other types keep cards too.
@@ -769,8 +753,7 @@ def create_flashcard_written_quiz(
     if mode not in FLASHCARD_QUIZ_MODES or (mode == "matching" and not include_matching):
         raise ValueError("mode must be auto, mixed, short_answer, fill_blank, or matching." if include_matching
                          else "mode must be auto, mixed, short_answer, or fill_blank.")
-    # A plain read (not quiz_common's lookup, which also runs topic-schema invalidation): creating
-    # practice must have no side effect on the document's quizzes or mastery.
+    # A plain read: creating practice has no side effect on the document's quizzes.
     document = get_indexed_document(owner_id, document_id)
     if not document:
         raise ValueError("Document not found.")
@@ -878,7 +861,6 @@ def create_flashcard_written_quiz(
         "document_hash": document.get("hash", ""),
         "topic_id": "document",
         "topic_name": "Entire document",
-        "topic_schema_version": int(document.get("topic_schema_version", 0)),
         "assessment_scope": "document",
         "assessment_plan": {
             "planner_version": FLASHCARD_QUIZ_PLANNER_VERSION,

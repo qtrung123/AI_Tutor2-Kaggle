@@ -35,8 +35,8 @@ def _require_flashcards(owner_id: str, document_id: str) -> None:
 class QuizGenerateRequest(BaseModel):
     """Request body for POST /api/quiz/generate."""
     document_id: str
-    assessment_scope: str = Field(pattern="^(topic|document)$")
-    topic_id: Optional[str] = None
+    # A quiz always covers the whole document.
+    assessment_scope: str = Field(default="document", pattern="^document$")
     difficulty: str = Field(pattern="^(easy|medium|difficult)$")
     question_count: QuestionCount = QUESTION_COUNT_FIELD
     model_id: Optional[str] = None
@@ -52,8 +52,8 @@ class QuizRegenerateRequest(BaseModel):
     """Request body for POST /api/quiz/{document_id}/regenerate."""
     difficulty: str = Field(pattern="^(easy|medium|difficult)$")
     model_id: Optional[str] = None
-    assessment_scope: str = Field(pattern="^(topic|document)$")
-    topic_id: Optional[str] = None
+    # A quiz always covers the whole document.
+    assessment_scope: str = Field(default="document", pattern="^document$")
     question_count: QuestionCount = QUESTION_COUNT_FIELD
     # Omitted or blank keeps the quiz's existing name; regeneration must never
     # silently rename a quiz the user already gave a custom name.
@@ -101,7 +101,7 @@ class QuizGenerateResponse(BaseModel):
     difficulty: str
     topic_id: str
     topic_name: Optional[str] = None
-    assessment_scope: str = "topic"
+    assessment_scope: str = "document"
     assessment_plan: dict = Field(default_factory=dict)
     # The model that actually generated this quiz: {"model_id", "name", "quantization"}.
     generation_model: Optional[dict] = None
@@ -165,7 +165,6 @@ def quiz_generate(request: QuizGenerateRequest, current_user: dict = Depends(req
             document_id=request.document_id,
             difficulty=request.difficulty,
             assessment_scope=request.assessment_scope,
-            topic_id=request.topic_id,
             question_count=request.question_count,
             owner_id=current_user["id"],
             model_id=resolve_generation_model(quiz_model_id),
@@ -204,7 +203,6 @@ def quiz_regenerate(document_id: str, request: QuizRegenerateRequest, current_us
             document_id=document_id,
             difficulty=request.difficulty,
             assessment_scope=request.assessment_scope,
-            topic_id=request.topic_id,
             question_count=request.question_count,
             regenerate=True,
             owner_id=current_user["id"],

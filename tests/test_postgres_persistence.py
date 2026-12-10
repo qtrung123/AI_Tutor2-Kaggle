@@ -19,7 +19,6 @@ from uuid import uuid4
 from backend import (auth_store, conversation_store, db, flashcard_store, google_calendar_store,
                      indexed_document_store, quiz_store, study_planner_store, study_preferences, summary_jobs,
                      summary_store)
-from backend.mastery_service import recompute_topic_mastery
 
 
 POSTGRES_TEST_URL = os.getenv("AI_TUTOR_TEST_POSTGRES_URL", "").strip()
@@ -27,7 +26,7 @@ STORES = (auth_store, conversation_store, indexed_document_store, summary_store,
           flashcard_store, quiz_store, study_planner_store)
 PASSWORD = "correct-horse-123"
 DOC = "lecture-01.pdf"
-TOPIC = "topic_001"
+TOPIC = "document"   # the quiz slot key of a whole-document quiz
 
 
 def with_search_path(url: str, schema: str) -> str:
@@ -96,24 +95,23 @@ class PersistenceScenarios:
         token, _session = auth_store.create_session(owner)
         indexed_document_store.upsert_indexed_document(owner, DOC, {
             "display_name": "Lecture 1", "hash": "hash-1", "chunks": 12, "path": f"data/users/{owner}/{DOC}",
-            "topic_schema_version": 3, "topics": [{"topic_id": TOPIC, "name": "Networking"}],
         })
         conversation = conversation_store.create_conversation(owner, "Study chat", [DOC])
         conversation_store.add_message(owner, conversation["id"], "user", "What is 50% of a subnet?")
         conversation_store.add_message(owner, conversation["id"], "assistant", "Half of it.", "grounded",
                                        citations=[{"document_id": DOC, "page": 4, "chunk": 2, "content": "subnet"}])
         summary_identity = {"owner_id": owner, "document_id": DOC, "document_hash": "hash-1",
-                            "topic_schema_version": 3, "summary_version": "summary_v2",
+                            "summary_version": "summary_v2",
                             "model_id": "qwen-2.5-7b", "runtime_model": "qwen2.5:7b"}
         summary = summary_store.save_summary(summary_identity, [{"topic_id": TOPIC, "summary": "Subnets."}],
                                              {"overview": "Networking basics"}, {"seconds": 1.5})
         flashcard_identity = {"owner_id": owner, "document_id": DOC, "document_hash": "hash-1",
-                              "topic_schema_version": 3, "flashcard_version": "flashcards_v3",
-                              "model_id": "qwen-2.5-7b", "runtime_model": "qwen2.5:7b", "topic_ids": [TOPIC],
+                              "flashcard_version": "flashcards_v3",
+                              "model_id": "qwen-2.5-7b", "runtime_model": "qwen2.5:7b",
                               "flashcard_language": "auto"}
         flashcards = flashcard_store.save_flashcards(flashcard_identity, [
-            {"topic_id": TOPIC, "topic_name": "Networking", "front": "Subnet?", "back": "A network slice."},
-            {"topic_id": TOPIC, "topic_name": "Networking", "front": "CIDR?", "back": "Prefix notation."},
+            {"front": "Subnet?", "back": "A network slice."},
+            {"front": "CIDR?", "back": "Prefix notation."},
         ])
         favorite = flashcard_store.update_flashcard(owner, DOC, flashcards["cards"][0]["flashcard_id"], {"is_favorite": True})
         quiz_id = f"quiz-{uuid4().hex[:8]}"
@@ -122,7 +120,6 @@ class PersistenceScenarios:
             "quiz_id": quiz_id, "answers": {}, "question_results": [answer(1, True), answer(2, True), answer(3, False)],
             "score": 2, "answered": 3, "total": 3, "completed": True,
         }, TOPIC, owner)
-        mastery = recompute_topic_mastery(owner, DOC, TOPIC)
         plan = study_planner_store.create_plan(owner, "Finals")
         study_planner_store.add_material(owner, plan["plan_id"], DOC, deadline="2026-12-01", goal_type="deadline",
                                          target_date="2026-11-25")
@@ -149,7 +146,7 @@ class PersistenceScenarios:
             job, created = summary_jobs.start_summary_job(owner, DOC, "qwen-2.5-7b")
         self.assertTrue(created)
         return {"user": user, "token": token, "conversation_id": conversation["id"], "summary": summary,
-                "flashcards": flashcards, "favorite": favorite, "quiz_id": quiz_id, "mastery": mastery,
+                "flashcards": flashcards, "favorite": favorite, "quiz_id": quiz_id,
                 "plan_id": plan["plan_id"], "started_session": started, "job_id": job["job_id"],
                 "summary_identity": summary_identity, "flashcard_identity": flashcard_identity}
 
@@ -176,9 +173,6 @@ class PersistenceScenarios:
         self.assertEqual(summary_stats["attempts"], 1)
         self.assertIsInstance(summary_stats["average_score"], float)
         self.assertAlmostEqual(summary_stats["average_score"], 66.67, places=2)
-        mastery = quiz_store.get_topic_mastery(owner, DOC, TOPIC)
-        self.assertAlmostEqual(mastery["mastery_score"], saved["mastery"]["mastery_score"], places=6)
-        self.assertEqual(mastery["answered_questions"], 3)
         self.assertEqual([plan["plan_id"] for plan in study_planner_store.list_plans(owner)], [saved["plan_id"]])
         materials = study_planner_store.list_materials(owner, saved["plan_id"])
         self.assertEqual([(m["goal_type"], m["deadline"], m["target_date"]) for m in materials],
@@ -226,7 +220,6 @@ class PersistenceScenarios:
         self.assertEqual(flashcard_store.list_flashcards(bob, DOC), [])
         self.assertIsNone(quiz_store.get_quiz_by_id(alice["quiz_id"], bob))
         self.assertEqual(quiz_store.list_quiz_history(student_id=bob), [])
-        self.assertEqual(quiz_store.list_topic_mastery(bob), [])
         self.assertEqual(study_planner_store.list_plans(bob), [])
         self.assertIsNone(study_planner_store.get_session(bob, alice["started_session"]["session_id"]))
         self.assertIsNone(google_calendar_store.get_connection(bob))

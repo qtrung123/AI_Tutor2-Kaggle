@@ -1,5 +1,5 @@
 """Shared fixtures for the document-based Flashcards tests: a scripted fake LLM (plain-text Q/A replies), a
-small two-topic lecture as indexed chunks, and a temporary owner-scoped store."""
+small two-section lecture as indexed chunks, and a temporary owner-scoped store."""
 
 import tempfile
 import unittest
@@ -10,17 +10,13 @@ from backend import auth_store, flashcard_service, flashcard_store, indexed_docu
 
 DOCUMENT_ID = "ds-lecture-2.pdf"
 MODEL_ID, RUNTIME_MODEL = "qwen-2.5-7b", "qwen-runtime"
-TOPICS = [
-    {"topic_id": "arrays", "name": "Dynamic Arrays", "subtopics": [{"subtopic_id": "arrays_growth", "name": "Growth"}]},
-    {"topic_id": "heaps", "name": "Binary Heaps", "subtopics": []},
-]
-# (topic_id, subtopic_id, chunk_id, text): one page each.
+# (chunk_id, text): one page each.
 PAGES = [
-    ("arrays", "arrays_growth", "c1",
+    ("c1",
      "A dynamic array stores its elements in a contiguous buffer. When the buffer is full, append allocates a "
      "buffer twice as large and copies every element. A single append therefore costs O(n) in the worst case, "
      "but appending is O(1) amortized because doubling makes copies rare."),
-    ("heaps", "", "c2",
+    ("c2",
      "A binary heap is a complete binary tree stored in an array. In a min-heap every parent is smaller than or "
      "equal to its children. Insert places the element at the end and sifts it up, which costs O(log n). "
      "Extract-min swaps the root with the last element and sifts it down, which also costs O(log n)."),
@@ -49,8 +45,7 @@ def page_chunks(pages):
     def chunks(_document_id, owner_id):
         return [{"content": text, "metadata": {
             "owner_id": owner_id, "document_id": DOCUMENT_ID, "page": page, "start_index": 0, "chunk_id": chunk_id,
-            "topic_id": topic_id, "subtopic_id": subtopic_id,
-        }} for page, (topic_id, subtopic_id, chunk_id, text) in enumerate(pages, start=1)]
+        }} for page, (chunk_id, text) in enumerate(pages, start=1)]
     return chunks
 
 
@@ -86,8 +81,6 @@ class ScriptedLlm:
 
 
 class FlashcardStoreTestCase(unittest.TestCase):
-    topics = TOPICS
-
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.db = Path(self.temp.name) / "cards.db"
@@ -103,7 +96,7 @@ class FlashcardStoreTestCase(unittest.TestCase):
         self.other_owner = auth_store.create_user("Other", "other-doc-cards@example.com", "long-password-b")["id"]
         for owner in (self.owner, self.other_owner):
             indexed_document_store.upsert_indexed_document(owner, DOCUMENT_ID, {
-                "hash": "hash-1", "chunks": 2, "path": DOCUMENT_ID, "topic_schema_version": 2, "topics": self.topics,
+                "hash": "hash-1", "chunks": 2, "path": DOCUMENT_ID,
                 "title": "Data Structures - Lecture 2",
             })
         ScriptedLlm.reset()

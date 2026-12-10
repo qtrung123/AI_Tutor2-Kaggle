@@ -58,7 +58,7 @@ class QuizDeleteTests(unittest.TestCase):
             legacy_patch.stop()
         self.temp.cleanup()
 
-    def test_delete_removes_quiz_data_and_recomputes_only_its_own_topic_mastery(self):
+    def test_delete_removes_only_that_quizs_data(self):
         quiz_store.save_quiz("lecture.pdf", "easy", saved_quiz("quiz-a", "topic_1", "Topic 1"), LEGACY_USER_ID)
         quiz_store.save_quiz("lecture.pdf", "easy", saved_quiz("quiz-b", "topic_2", "Topic 2"), LEGACY_USER_ID)
 
@@ -70,12 +70,9 @@ class QuizDeleteTests(unittest.TestCase):
             "lecture.pdf", "easy", "topic_2", {"1": "A", "2": "B", "3": "C"},
             LEGACY_USER_ID, quiz_id="quiz-b",
         )
-        mastery_before_topic_2 = quiz_store.get_topic_mastery(LEGACY_USER_ID, "lecture.pdf", "topic_2")
-        self.assertTrue(mastery_before_topic_2["has_evidence"])
-
         result = delete_quiz("quiz-a", LEGACY_USER_ID)
 
-        self.assertEqual(result["recomputed_topic_ids"], ["topic_1"])
+        self.assertEqual(result["quiz_id"], "quiz-a")
         self.assertIsNone(quiz_store.get_quiz_by_id("quiz-a", LEGACY_USER_ID))
         with quiz_store._connect() as connection:
             attempts_left = connection.execute(
@@ -88,17 +85,16 @@ class QuizDeleteTests(unittest.TestCase):
         self.assertEqual(attempts_left, 0)
         self.assertEqual(answers_left, 0)
 
-        mastery_topic_1 = quiz_store.get_topic_mastery(LEGACY_USER_ID, "lecture.pdf", "topic_1")
-        self.assertFalse(mastery_topic_1["has_evidence"])
-
         self.assertIsNotNone(quiz_store.get_quiz_by_id("quiz-b", LEGACY_USER_ID))
-        mastery_topic_2 = quiz_store.get_topic_mastery(LEGACY_USER_ID, "lecture.pdf", "topic_2")
-        self.assertEqual(mastery_topic_2, mastery_before_topic_2)
+        with quiz_store._connect() as connection:
+            other_attempts = connection.execute(
+                "SELECT COUNT(*) FROM quiz_attempts WHERE quiz_id = ?", ("quiz-b",)).fetchone()[0]
+        self.assertEqual(other_attempts, 1)
 
-    def test_delete_without_completed_attempts_skips_mastery_recompute(self):
+    def test_delete_without_completed_attempts(self):
         quiz_store.save_quiz("lecture.pdf", "easy", saved_quiz("quiz-c", "topic_3", "Topic 3"), LEGACY_USER_ID)
         result = delete_quiz("quiz-c", LEGACY_USER_ID)
-        self.assertEqual(result["recomputed_topic_ids"], [])
+        self.assertEqual(result["quiz_id"], "quiz-c")
         self.assertIsNone(quiz_store.get_quiz_by_id("quiz-c", LEGACY_USER_ID))
 
     def test_delete_missing_quiz_raises(self):

@@ -96,7 +96,7 @@ window.fetch = async (input, init = {}) => {
     {id: "qwen-2.5-7b", label: "Qwen 2.5 7B", default: true, ready: true},
     {id: "gemma3-12b", label: "Gemma 3 12B", default: false, ready: true}]});
   if (p.startsWith("/api/models/") && p.endsWith("/prepare")) return json({status: "ready", ready: true});
-  if (p === "/api/documents") return json([{id: "lecture.pdf", title: "Lecture", chunks: 12, topics: [{topic_id: "t1", name: "Topic 1"}], topic_schema_version: 2}]);
+  if (p === "/api/documents") return json([{id: "lecture.pdf", title: "Lecture", chunks: 12}]);
   if (p === "/api/quizzes") return json([{document_id: "lecture.pdf", title: "Lecture", chunks: 12, has_quiz: true,
     variants: Object.values(window.__quizzes).map((quiz) => {
       const done = Object.values(window.__attempts).some((attempt) => attempt.quiz_id === quiz.quiz_id);
@@ -142,7 +142,7 @@ window.fetch = async (input, init = {}) => {
   if (p === "/api/conversations" && method === "POST") return json({id: "c1", title: "New conversation", document_id: "lecture.pdf", document_ids: ["lecture.pdf"], messages: []});
   if (p.startsWith("/api/conversations/")) return json({id: "c1", title: "t", document_id: "lecture.pdf", document_ids: ["lecture.pdf"], messages: []});
   if (p === "/api/conversations") return json([]);
-  if (p === "/api/dashboard") return json({mastery: [], materials: [], summary: {}});
+  if (p === "/api/dashboard") return json({materials: [], summary: {}});
   return json([]);
 };
 """
@@ -336,7 +336,7 @@ class QuizResultsUiTests(unittest.TestCase):
         self.assertEqual(q1["options"][0]["tag"], "Your answer · Correct")
         self.assertTrue(all(not option["classes"] for option in q1["options"][1:]))
         self.assertEqual(q1["explanation"], "Alpha is stated in section 1.")
-        self.assertEqual(q1["source"], "Topic: Topic 1 · Concept: Concept Alpha · Based on 2 passages from the document")
+        self.assertEqual(q1["source"], "Concept: Concept Alpha · Based on 2 passages from the document")   # no topic line
         self.assertTrue(q1["previousDisabled"])
         self.assertEqual(q1["nextLabel"], "Next")
 

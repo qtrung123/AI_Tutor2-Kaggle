@@ -20,7 +20,7 @@ from backend.api import quiz_generation as quiz_generation_api
 
 QWEN = "hf.co/bartowski/Qwen2.5-7B-Instruct-GGUF:Q4_K_M"
 GEMMA = "gemma3:12b-it-q4_K_M"
-DOCUMENT = {"id": "lecture.pdf", "title": "Lecture", "hash": "hash", "topic_schema_version": 2}
+DOCUMENT = {"id": "lecture.pdf", "title": "Lecture", "hash": "hash"}
 
 
 class QuizPersistenceTests(unittest.TestCase):

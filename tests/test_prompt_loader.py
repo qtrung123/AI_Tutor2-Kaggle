@@ -10,15 +10,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from backend import flashcard_service, quiz_legacy_v2, quiz_units, quiz_validation, rag_service, summary_service
+from backend import flashcard_service, quiz_units, quiz_validation, rag_service, summary_service
 from backend.prompt_loader import load_prompt, render_prompt
 from config import BASE_DIR, PROMPTS_DIR
 
-# The two prompts that were already files keep their trailing newline; every prompt extracted from
+# The prompt that was already a file keeps its trailing newline; every prompt extracted from
 # Python code ends exactly where its string literal ended.
-TRAILING_NEWLINE = {"chat/rag_answer.txt", "quiz/batch_generation.txt"}
-# Filled with str.replace (its JSON example uses single braces), not str.format.
-REPLACE_TEMPLATES = {"quiz/batch_generation.txt"}
+TRAILING_NEWLINE = {"chat/rag_answer.txt"}
 
 
 def prompt_files() -> list[str]:
@@ -34,12 +32,12 @@ class PromptLoaderTest(unittest.TestCase):
         names = prompt_files()
         self.assertIn("chat/rag_answer.txt", names)
         self.assertTrue(all("/" in name for name in names), names)
-        for feature in ("chat", "flashcards", "quiz", "summary", "topics"):
+        for feature in ("chat", "flashcards", "quiz", "summary"):
             self.assertTrue(any(name.startswith(f"{feature}/") for name in names), feature)
 
     def test_loads_exact_text(self):
-        expected = (Path(PROMPTS_DIR) / "summary" / "document_synthesis.txt").read_text(encoding="utf-8")
-        self.assertEqual(expected, load_prompt("summary/document_synthesis.txt"))
+        expected = (Path(PROMPTS_DIR) / "summary" / "document_overview.txt").read_text(encoding="utf-8")
+        self.assertEqual(expected, load_prompt("summary/document_overview.txt"))
         self.assertTrue(load_prompt("chat/rag_answer.txt").endswith("Answer:\n"))
 
     def test_rejects_paths_outside_prompts(self):
@@ -51,11 +49,14 @@ class PromptLoaderTest(unittest.TestCase):
             load_prompt("chat/missing_prompt.txt")
 
     def test_render_fills_fields_and_keeps_literal_braces(self):
-        rendered = render_prompt("summary/document_synthesis.txt", document_id="doc.pdf", topic_summaries="[{}]")
-        self.assertIn('Return JSON only: {"overview":"one concise paragraph"', rendered)
-        self.assertTrue(rendered.endswith("DOCUMENT: doc.pdf\nORDERED TOPIC SUMMARIES:\n[{}]"))
+        values = {field: "<v>" for field in fields("quiz/semantic_validation.txt")}
+        values["candidate"] = "[{}]"
+        rendered = render_prompt("quiz/semantic_validation.txt", **values)
+        self.assertIn("[{}]", rendered)
+        self.assertNotIn("{{", rendered)
+        self.assertIn("{\n", rendered)   # the template's literal {{ renders as a single brace
         with self.assertRaises(KeyError):
-            render_prompt("summary/document_synthesis.txt", document_id="doc.pdf")
+            render_prompt("quiz/semantic_validation.txt")
 
     def test_every_format_template_parses_and_ends_as_extracted(self):
         for name in prompt_files():
@@ -63,9 +64,8 @@ class PromptLoaderTest(unittest.TestCase):
                 text = load_prompt(name)
                 self.assertNotIn("\r", text)
                 self.assertEqual(name in TRAILING_NEWLINE, text.endswith("\n"))
-                if name not in REPLACE_TEMPLATES:
-                    values = {field: "<v>" for field in fields(name)}
-                    self.assertNotIn("{<v>}", render_prompt(name, **values))
+                values = {field: "<v>" for field in fields(name)}
+                self.assertNotIn("{<v>}", render_prompt(name, **values))
 
     def test_loads_from_any_working_directory(self):
         code = ("from backend.prompt_loader import load_prompt; "
@@ -131,25 +131,6 @@ class PromptRenderingTest(unittest.TestCase):
         follow_up = quiz_units.build_generation_prompt("L", "easy", units, 5, ["Q?"], ["quote"])
         self.assertIn('Questions already written:\n- Q?  [source: "quote"]\nEXCERPTS:', follow_up)
         self.assertIn('Return JSON only: {"questions":[{"evidence_quote":"..."', follow_up)
-
-    def test_slot_prompts_keep_spacing_between_fragments(self):
-        group = {"slot_id": "S1", "evidence_excerpt": "E"}
-        prompt = quiz_legacy_v2._build_v2_prompt("doc.pdf", {"topic_id": "t1"}, "medium", [group], 1, [], False)
-        self.assertIn("at least one incorrect option. Choose each question_type", prompt)
-        self.assertIn("before fallback. Question <=18 words", prompt)
-        self.assertIn("do not ask direct recall alone.\nEVIDENCE:\nS1|E|cognitive_intent=relationship_application",
-                      prompt)
-        repair = quiz_legacy_v2._build_document_single_choice_prompt(
-            "doc.pdf", {"name": "Locks"}, "easy", [group], 1, ["Old?"], True, {"S1": ["dup"]}, {"S1": 2})
-        self.assertIn("grammar.\nTARGETED MISSING-SLOT FILL:", repair)
-        self.assertIn("S1 previous rejection: dup\nACCEPTED STEMS / FORBIDDEN QUESTIONS (all accepted stems; "
-                      "do not repeat or closely paraphrase):\n- Old?\nEVIDENCE:", repair)
-
-    def test_legacy_batch_retry_escapes(self):
-        prompt = quiz_legacy_v2._build_retry_prompt("doc.pdf", 2, "easy", [], ValueError("bad"))
-        self.assertIn('- escape double quotes inside JSON strings as \\"\n', prompt)
-        self.assertIn("- encode line breaks inside strings as \\n and close", prompt)
-        self.assertIn('{\n  "questions": [\n    {\n      "question": "Specific concept question"', prompt)
 
     def test_semantic_validation_prompt(self):
         question = {"question": "Q?", "options": ["A", "B"], "correct_answer": "A", "explanation": "E"}

@@ -24,8 +24,8 @@ MOCK = OVERVIEW_MOCK + r"""
 const overviewFetch = window.fetch;
 window.fetch = async (input, init = {}) => {
   const p = new URL(typeof input === "string" ? input : input.url, "http://x").pathname;
-  if (p === "/api/dashboard") return json({mastery: [], summary: {}, metrics: {documents: 1},
-    materials: [{document_id: "lecture.pdf", document_name: "Lecture", topic_count: 1}]});
+  if (p === "/api/dashboard") return json({summary: {}, metrics: {documents: 1},
+    materials: [{document_id: "lecture.pdf", document_name: "Lecture"}]});
   return overviewFetch(input, init);
 };
 """

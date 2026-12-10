@@ -1,5 +1,5 @@
 """Real-browser tests for Phase 6A progress (headless Chrome, mocked API): the Overview tab's
-Where you are / Quiz results / Study plan panels, the Quiz coverage fix (concept_coverage_ratio),
+Where you are / Quiz results / Study plan panels (no topic-level detail),
 Home's per-document "Continue studying" cards (no cross-document headline metrics) and the
 Planner's plan-progress line. Desktop + 390px."""
 
@@ -14,17 +14,10 @@ const progressFetch = window.fetch;
 window.fetch = async (input, init = {}) => {
   const p = new URL(typeof input === "string" ? input : input.url, "http://x").pathname;
   if (p === "/api/dashboard") return json({summary: {}, latest_attempt: null,
-    metrics: {documents: 3, total_topics: 2, topics_assessed: 1, topics_mastered: 0, answered_questions: 12,
-              current_quiz_performance: {average_percentage: 72.5, assessed_documents: 2, documents: 3}},
-    mastery: [{document_id: "mkt.pdf", document_name: "Marketing", topic_id: "t1", topic_name: "Branding",
-               mastery_level: "Developing", mastery_score: 0.55, has_evidence: true, has_sufficient_evidence: true,
-               concept_coverage_ratio: 0.6, answered_questions: 12},
-              {document_id: "mkt.pdf", document_name: "Marketing", topic_id: "t2", topic_name: "Pricing",
-               mastery_level: "Insufficient evidence", mastery_score: 0.3, has_evidence: true, has_sufficient_evidence: false,
-               concept_coverage_ratio: 0.25, answered_questions: 3}],
-    materials: [{document_id: "stats.pdf", document_name: "Statistics", topic_count: 1, assessed_topic_count: 0},
-                {document_id: "mkt.pdf", document_name: "Marketing", topic_count: 2, assessed_topic_count: 2},
-                {document_id: "pbi.pdf", document_name: "PowerBI", topic_count: 1, assessed_topic_count: 1}]});
+    metrics: {documents: 3, answered_questions: 12},
+    materials: [{document_id: "stats.pdf", document_name: "Statistics"},
+                {document_id: "mkt.pdf", document_name: "Marketing"},
+                {document_id: "pbi.pdf", document_name: "PowerBI"}]});
   if (p === "/api/progress/documents/mkt.pdf") return json({document_id: "mkt.pdf", title: "Marketing",
     learning: {state: "learning", label: "Learning", explanation: "Latest quiz score 7/10 (70%); keep practicing."},
     quiz: {latest: {score: 7, total: 10, percentage: 70, completed_at: "2026-09-23T10:00:00+00:00"},
@@ -66,8 +59,7 @@ window.addEventListener("unhandledrejection", (e) => out.errors.push("rejection:
 const lines = (id) => [...document.getElementById(id).children].map((el) => el.textContent);
 const noOverflow = () => document.documentElement.scrollWidth <= window.innerWidth + 1;
 const planShown = () => !document.getElementById("session-progress-plan-panel").hidden;
-const details = () => ({hidden: document.getElementById("session-quiz-details").hidden, open: document.getElementById("session-quiz-details").open,
-  sections: [...document.querySelectorAll("#session-quiz-details h3")].map((h) => h.textContent)});
+const details = () => Boolean(document.getElementById("session-quiz-details") || document.getElementById("session-coverage-list"));
 (async () => {
   await sleep(1500);
   plannerNow = () => new Date(2026, 8, 24, 12, 0, 0);
@@ -85,7 +77,6 @@ const details = () => ({hidden: document.getElementById("session-quiz-details").
 
   await openStudySession("mkt.pdf", "overview"); await sleep(600);
   out.mkt = {state: lines("session-progress-state"), quiz: lines("session-progress-quiz"), plan: lines("session-progress-plan"),
-    coverage: [...document.querySelectorAll("#session-coverage-list .mastery-card span")].map((el) => el.textContent),
     headings: [...document.querySelectorAll('[data-session-pane="overview"] .progress-panel h2')].map((h) => h.textContent),
     planShown: planShown(), details: details(), paneText: document.querySelector('[data-session-pane="overview"]').textContent};
   out.overflow.progress = noOverflow();
@@ -152,7 +143,8 @@ class ProgressUiAssertions:
 
     def test_progress_panels_show_real_values(self):
         mkt = self.out["mkt"]
-        self.assertEqual(mkt["headings"], ["Where you are", "Latest quiz score", "This document in your plan", "Quiz details"])
+        self.assertEqual(mkt["headings"], ["Where you are", "Latest quiz score", "This document in your plan"])
+        self.assertFalse(mkt["details"])   # no topic mastery / coverage section any more
         self.assertTrue(mkt["planShown"])
         self.assertEqual(mkt["state"], ["Learning", "Latest quiz score 7/10 (70%); keep practicing."])
         self.assertEqual(mkt["quiz"][0], "70%")
@@ -167,20 +159,9 @@ class ProgressUiAssertions:
         for text in mkt["state"] + mkt["quiz"] + mkt["plan"]:
             self.assertNotRegex(text.lower(), r"mastery \d|priority|flashcards? (mastered|progress)")
 
-    def test_topic_detail_is_a_secondary_collapsed_quiz_details_section(self):
-        self.assertEqual(self.out["mkt"]["details"], {"hidden": False, "open": False,
-            "sections": ["Topic mastery", "Quiz coverage", "Needs attention", "Suggested next steps"]})
-        self.assertTrue(self.out["stats"]["details"]["hidden"])   # no quiz evidence -> no topic detail at all
-
     def test_never_claims_flashcard_mastery_or_cross_document_accuracy(self):
         text = self.out["mkt"]["paneText"].lower()
         self.assertNotRegex(text, r"flashcards? (mastered|mastery|progress)|overall accuracy|across \d+ documents")
-
-    def test_quiz_coverage_uses_the_real_ratio(self):
-        self.assertEqual(self.out["mkt"]["coverage"], [
-            "60% of this topic's key concepts covered by your quizzes",
-            "25% of this topic's key concepts covered by your quizzes · a few more questions give a reliable picture"])
-        self.assertNotIn("Coverage is pending", " ".join(self.out["mkt"]["coverage"]))
 
     def test_empty_states_without_quiz_or_plan(self):
         stats = self.out["stats"]

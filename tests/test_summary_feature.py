@@ -60,9 +60,7 @@ class SummaryFeatureTests(unittest.TestCase):
         self.bob = auth_store.create_user("Bob", "bob-summary@example.com", "long-password-b")["id"]
         for owner in (self.alice, self.bob):
             indexed_document_store.upsert_indexed_document(owner, "lecture.pdf", {
-                "hash": "hash-v1", "chunks": 2, "path": "lecture.pdf", "topic_schema_version": 3,
-                "topics": [{"topic_id": "topic_b", "name": "Second in source"},
-                           {"topic_id": "topic_a", "name": "First alphabetically"}],
+                "hash": "hash-v1", "chunks": 2, "path": "lecture.pdf",
             })
 
     def tearDown(self):
@@ -104,42 +102,19 @@ class SummaryFeatureTests(unittest.TestCase):
         llm.assert_not_called()
 
     def save_previous_format_summary(self, document_id="lecture.pdf"):
-        """A summary saved before topic batching / derived sections (format v3)."""
+        """A summary saved by an older summary format: never reused (only SUMMARY_VERSION is)."""
         return summary_store.save_summary({
-            "owner_id": self.alice, "document_id": document_id, "document_hash": "hash-v1", "topic_schema_version": 3,
-            "summary_version": summary_service.PREVIOUS_STRUCTURED_SUMMARY_VERSIONS[0],
+            "owner_id": self.alice, "document_id": document_id, "document_hash": "hash-v1",
+            "summary_version": "document_summary_v3_structured",
             "model_id": "model-a", "runtime_model": "runtime-model-a",
         }, [{"topic_id": "topic_b", "overview": "Saved earlier.", "subsections": []}],
            {"overview": "Saved earlier overview.", "key_takeaways": ["a", "b", "c", "d"]}, {})
 
-    def test_a_structured_documents_previous_format_summary_is_kept_without_regenerating(self):
-        saved = self.save_previous_format_summary()
-        with patch.object(summary_service, "ChatOllama") as llm, \
-             patch.object(summary_service, "resolve_generation_model", return_value="runtime-model-a"):
-            cached = summary_service.generate_document_summary(self.alice, "lecture.pdf", model_id="model-a")
-        llm.assert_not_called()
-        self.assertTrue(cached["cache_hit"])
-        self.assertEqual(cached["summary_id"], saved["summary_id"])
-        # The Planner / Study Pack also still sees it as the document's summary.
-        info = summary_store.get_latest_summary_info(self.alice, "lecture.pdf", "hash-v1", 3,
-                                                     summary_service.accepted_summary_versions(
-                                                         indexed_document_store.get_indexed_document(self.alice, "lecture.pdf")["topics"]))
-        self.assertEqual(info["summary_id"], saved["summary_id"])
-
-    def test_regenerating_saves_the_current_format_which_then_wins(self):
-        self.save_previous_format_summary()
-        result, _retrieval, _prompts = self.generate(model="model-a", regenerate=True)
-        self.assertEqual(result["summary_version"], summary_service.SUMMARY_VERSION)
-        with patch.object(summary_service, "resolve_generation_model", return_value="runtime-model-a"):
-            cached = summary_service.generate_document_summary(self.alice, "lecture.pdf", model_id="model-a", cache_only=True)
-        self.assertEqual((cached["summary_id"], cached["summary_version"]), (result["summary_id"], summary_service.SUMMARY_VERSION))
-
-    def test_an_unstructured_documents_previous_format_summary_is_not_reused(self):
+    def test_a_previous_format_summary_is_not_reused(self):
         indexed_document_store.upsert_indexed_document(self.alice, "notes.pdf", {
-            "hash": "hash-v1", "chunks": 2, "path": "notes.pdf", "topic_schema_version": 3,
-            "topics": [{"topic_id": "topic_document_overview", "name": "Document overview"}],   # no subtopics
+            "hash": "hash-v1", "chunks": 2, "path": "notes.pdf",
         })
-        self.save_previous_format_summary("notes.pdf")   # v3 had no subsections for such documents
+        self.save_previous_format_summary("notes.pdf")
         with patch.object(summary_service, "ChatOllama") as llm, \
              patch.object(summary_service, "resolve_generation_model", return_value="runtime-model-a"):
             missing = summary_service.generate_document_summary(self.alice, "notes.pdf", model_id="model-a", cache_only=True)
@@ -160,12 +135,6 @@ class SummaryFeatureTests(unittest.TestCase):
         self.assertEqual(result["final_summary"]["overview"], "Whole document overview.")
         self.assertEqual(len(result["final_summary"]["key_takeaways"]), 4)
         self.assertEqual((result["metrics"]["llm_calls"], result["metrics"]["usage"]["input_tokens"]), (1, 100))
-
-    def test_document_without_extracted_topics_is_summarized(self):
-        document = indexed_document_store.get_indexed_document(self.alice, "lecture.pdf")
-        indexed_document_store.upsert_indexed_document(self.alice, "lecture.pdf", {**document, "topics": []})
-        result, _retrievals, _prompts = self.generate(regenerate=True)
-        self.assertEqual(len(result["topic_summaries"]), 2)
 
     def test_document_without_indexed_text_is_reported_without_calling_the_model(self):
         with patch.object(summary_service, "ChatOllama") as llm, \
@@ -208,11 +177,11 @@ class SummaryFeatureTests(unittest.TestCase):
         bob, _retrievals, _prompts = self.generate(self.bob)
         self.assertNotEqual(alice["summary_id"], bob["summary_id"])
         identity = {"owner_id": self.alice, "document_id": "lecture.pdf", "document_hash": "hash-v1",
-                    "topic_schema_version": 3, "summary_version": summary_service.SUMMARY_VERSION,
+                    "summary_version": summary_service.SUMMARY_VERSION,
                     "model_id": "model-a", "runtime_model": "runtime-model-a"}
         self.assertEqual(summary_store.get_compatible_summary(identity)["owner_id"], self.alice)
         for changed in (
-            {"document_hash": "hash-v2"}, {"topic_schema_version": 4},
+            {"document_hash": "hash-v2"},
             {"summary_version": "new-prompt-version"}, {"runtime_model": "new-runtime-model"},
         ):
             self.assertIsNone(summary_store.get_compatible_summary({**identity, **changed}))
@@ -221,8 +190,9 @@ class SummaryFeatureTests(unittest.TestCase):
             columns = {row[1] for row in connection.execute("PRAGMA table_info(document_summaries)")}
         finally:
             connection.close()
-        self.assertTrue({"owner_id", "document_id", "document_hash", "topic_schema_version",
+        self.assertTrue({"owner_id", "document_id", "document_hash",
                          "summary_version", "model_id", "topic_summaries_json", "final_summary_json"} <= columns)
+        self.assertNotIn("topic_schema_version", columns)
 
 
 if __name__ == "__main__":

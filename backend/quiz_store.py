@@ -1,7 +1,6 @@
 """Persistence for generated quizzes, progress, history, and explanations (PostgreSQL or SQLite)."""
 
 import json
-import hashlib
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
@@ -151,7 +150,6 @@ def _initialize_schema(connection: db.Connection) -> None:
             document_id TEXT NOT NULL,
             document_hash TEXT,
             topic_id TEXT NOT NULL,
-            topic_schema_version INTEGER NOT NULL,
             difficulty TEXT NOT NULL,
             batch_index INTEGER NOT NULL,
             generation_attempt INTEGER NOT NULL,
@@ -175,43 +173,6 @@ def _initialize_schema(connection: db.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_quiz_validation_run
             ON quiz_validation_events(generation_run_id, batch_index, generation_attempt);
 
-        CREATE TABLE IF NOT EXISTS concept_plan_cache (
-            cache_key TEXT PRIMARY KEY,
-            owner_id TEXT NOT NULL,
-            document_id TEXT NOT NULL,
-            document_hash TEXT NOT NULL,
-            topic_schema_version INTEGER NOT NULL,
-            topic_id TEXT NOT NULL,
-            planner_version TEXT NOT NULL,
-            planner_input_fingerprint TEXT NOT NULL,
-            planner_prompt_version TEXT NOT NULL,
-            planner_model TEXT NOT NULL,
-            plan_json TEXT NOT NULL,
-            created_at TEXT NOT NULL,
-            last_used_at TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_concept_plan_cache_document
-            ON concept_plan_cache(owner_id, document_id, topic_id, created_at);
-
-        CREATE TABLE IF NOT EXISTS topic_mastery (
-            student_id TEXT NOT NULL,
-            document_id TEXT NOT NULL,
-            topic_id TEXT NOT NULL,
-            mastery_score REAL NOT NULL,
-            mastery_level TEXT NOT NULL,
-            earned_weight REAL NOT NULL,
-            possible_weight REAL NOT NULL,
-            correct_answers INTEGER NOT NULL,
-            answered_questions INTEGER NOT NULL,
-            completed_attempts INTEGER NOT NULL,
-            has_evidence INTEGER NOT NULL,
-            has_sufficient_evidence INTEGER NOT NULL,
-            minimum_questions_required INTEGER NOT NULL,
-            formula_version TEXT NOT NULL,
-            formula_config_json TEXT NOT NULL,
-            computed_at TEXT NOT NULL,
-            PRIMARY KEY (student_id, document_id, topic_id)
-        );
         """
     )
     migrations = {
@@ -219,7 +180,6 @@ def _initialize_schema(connection: db.Connection) -> None:
             "owner_id": f"TEXT NOT NULL DEFAULT '{LEGACY_USER_ID}'",
             "topic_id": f"TEXT NOT NULL DEFAULT '{LEGACY_TOPIC_ID}'",
             "topic_name": "TEXT NOT NULL DEFAULT 'Whole document'",
-            "topic_schema_version": "INTEGER NOT NULL DEFAULT 0",
             "assessment_scope": "TEXT NOT NULL DEFAULT 'topic'",
             "assessment_plan_json": "TEXT NOT NULL DEFAULT '{}'",
             "planner_version": "TEXT NOT NULL DEFAULT 'legacy'",
@@ -267,13 +227,6 @@ def _initialize_schema(connection: db.Connection) -> None:
             "source_subtopic_ids_json": "TEXT NOT NULL DEFAULT '[]'",
             "concept_origin": "TEXT NOT NULL DEFAULT ''",
             "concept_plan_id": "TEXT NOT NULL DEFAULT ''",
-        },
-        "topic_mastery": {
-            "assessment_capacity": "INTEGER NOT NULL DEFAULT 0",
-            "distinct_concepts_assessed": "INTEGER NOT NULL DEFAULT 0",
-            "concept_coverage_ratio": "REAL NOT NULL DEFAULT 0",
-            "required_concept_coverage": "REAL NOT NULL DEFAULT 0",
-            "required_concepts": "INTEGER NOT NULL DEFAULT 0",
         },
         "quiz_explanations": {
             "owner_id": f"TEXT NOT NULL DEFAULT '{LEGACY_USER_ID}'",
@@ -414,16 +367,16 @@ def _insert_quiz(connection: db.Connection, document_id: str, difficulty: str, q
     }
     # Every saved quiz is its own persistent artifact identified by quiz_id -- generating a new one
     # (a different model, count, or a plain re-run) must never deactivate/hide an older quiz that
-    # happens to share the same (owner, document, topic, difficulty) slot. Only an explicit delete
-    # (delete_quiz) or a topic-schema invalidation removes/deactivates a quiz.
+    # happens to share the same (owner, document, difficulty) slot. Only an explicit delete
+    # (delete_quiz) removes a quiz.
     connection.execute("DELETE FROM quizzes WHERE quiz_id = ?", (quiz_id,))
     connection.execute(
         """
         INSERT INTO quizzes (
             quiz_id, document_id, document_hash, title, difficulty,
-            question_count, created_at, is_active, topic_id, topic_name, topic_schema_version,
+            question_count, created_at, is_active, topic_id, topic_name,
             assessment_scope, assessment_plan_json, planner_version, owner_id, benchmark_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             quiz_id,
@@ -435,8 +388,7 @@ def _insert_quiz(connection: db.Connection, document_id: str, difficulty: str, q
             stored["created_at"],
             stored["topic_id"],
             stored.get("topic_name", ""),
-            int(stored.get("topic_schema_version", 0)),
-            stored.get("assessment_scope", "topic"),
+            stored.get("assessment_scope", "document"),
             json.dumps(stored.get("assessment_plan") or {}, ensure_ascii=False),
             str((stored.get("assessment_plan") or {}).get("planner_version") or "legacy"),
             owner_id,
@@ -549,7 +501,6 @@ def _row_to_quiz(connection: db.Connection, row) -> dict:
         "difficulty": row["difficulty"],
         "topic_id": row["topic_id"],
         "topic_name": row["topic_name"],
-        "topic_schema_version": row["topic_schema_version"],
         "question_count": row["question_count"],
         "assessment_scope": (
             "document" if row["topic_id"] == LEGACY_TOPIC_ID and row["planner_version"] == "legacy"
@@ -599,11 +550,8 @@ def get_quiz_by_id(quiz_id: str, owner_id: str = LEGACY_USER_ID) -> dict | None:
 def delete_quiz(quiz_id: str, owner_id: str = LEGACY_USER_ID) -> dict | None:
     """Delete one quiz plus its own attempts, answers, and generation logs.
 
-    Does not touch the source document, its topic hierarchy, or any other
-    quiz. Returns the document_id and the distinct topic_ids that had
-    completed answers under this quiz (so callers can recompute mastery for
-    exactly the topics this deletion could make stale), or None if the quiz
-    was not found.
+    Does not touch the source document or any other quiz. Returns the document_id, or None if the
+    quiz was not found.
     """
     initialize_quiz_store()
     with _connect() as connection:
@@ -614,18 +562,6 @@ def delete_quiz(quiz_id: str, owner_id: str = LEGACY_USER_ID) -> dict | None:
         if not quiz_row:
             return None
         document_id = quiz_row["document_id"]
-        affected_topic_ids = [
-            row["topic_id"]
-            for row in connection.execute(
-                """
-                SELECT DISTINCT a.topic_id AS topic_id
-                FROM quiz_attempt_answers a
-                JOIN quiz_attempts t ON t.attempt_id = a.attempt_id
-                WHERE t.quiz_id = ? AND t.student_id = ? AND t.completed = 1
-                """,
-                (quiz_id, owner_id),
-            ).fetchall()
-        ]
         connection.execute("DELETE FROM quizzes WHERE quiz_id = ? AND owner_id = ?", (quiz_id, owner_id))
         connection.execute(
             "DELETE FROM quiz_attempts WHERE quiz_id = ? AND student_id = ?", (quiz_id, owner_id)
@@ -633,7 +569,7 @@ def delete_quiz(quiz_id: str, owner_id: str = LEGACY_USER_ID) -> dict | None:
         connection.execute(
             "DELETE FROM quiz_validation_events WHERE quiz_id = ? AND owner_id = ?", (quiz_id, owner_id)
         )
-    return {"document_id": document_id, "affected_topic_ids": affected_topic_ids}
+    return {"document_id": document_id}
 
 
 def save_quiz(document_id: str, difficulty: str, quiz: dict, owner_id: str = LEGACY_USER_ID) -> dict:
@@ -660,7 +596,7 @@ def get_quiz_titles(quiz_ids: list[str], owner_id: str = LEGACY_USER_ID) -> dict
     """Batch-load quiz custom names/titles by id for history and list displays.
 
     Looks up by owner + quiz_id regardless of is_active, so a quiz that was
-    superseded (invalidated topic schema) or is only reachable through
+    superseded (no longer active) or is only reachable through
     completed attempt history still resolves its name correctly.
     """
     initialize_quiz_store()
@@ -1067,11 +1003,7 @@ def delete_document_quiz_data(document_id: str, owner_id: str = LEGACY_USER_ID) 
         connection.execute("DELETE FROM quizzes WHERE owner_id = ? AND document_id = ?", (owner_id, document_id))
         connection.execute("DELETE FROM quiz_attempts WHERE student_id = ? AND document_id = ?", (owner_id, document_id))
         connection.execute("DELETE FROM quiz_explanations WHERE owner_id = ? AND document_id = ?", (owner_id, document_id))
-        connection.execute("DELETE FROM topic_mastery WHERE student_id = ? AND document_id = ?", (owner_id, document_id))
         connection.execute("DELETE FROM quiz_validation_events WHERE owner_id = ? AND document_id = ?", (owner_id, document_id))
-        # Otherwise a re-upload of a document with the same document_id (filename) reuses this
-        # cached concept plan instead of building a fresh one from the newly indexed content.
-        connection.execute("DELETE FROM concept_plan_cache WHERE owner_id = ? AND document_id = ?", (owner_id, document_id))
 
 
 def delete_document_attempts(
@@ -1090,139 +1022,6 @@ def delete_document_attempts(
         )
 
 
-def invalidate_document_quizzes_for_topic_schema(
-    document_id: str, topic_schema_version: int, owner_id: str = LEGACY_USER_ID
-) -> int:
-    """Deactivate quizzes created for an older topic map without erasing history.
-
-    Quiz ids are immutable references held by an open browser and by completed
-    attempts.  Physically deleting a stale quiz cascades into ``quiz_questions``
-    and makes those references impossible to submit, review, or retake.  An
-    inactive row is excluded from variant/cache lookups while remaining
-    available through the exact-id historical path.
-    """
-    initialize_quiz_store()
-    with _connect() as connection:
-        quiz_ids = [
-            row["quiz_id"]
-            for row in connection.execute(
-                "SELECT quiz_id FROM quizzes WHERE owner_id = ? AND document_id = ? AND topic_schema_version != ?",
-                (owner_id, document_id, int(topic_schema_version)),
-            ).fetchall()
-        ]
-        connection.execute(
-            """
-            DELETE FROM quiz_attempts
-            WHERE student_id = ? AND document_id = ? AND completed = 0
-              AND (quiz_id IS NULL OR quiz_id IN (
-                  SELECT quiz_id FROM quizzes WHERE owner_id = ? AND document_id = ? AND topic_schema_version != ?
-              ))
-            """,
-            (owner_id, document_id, owner_id, document_id, int(topic_schema_version)),
-        )
-        connection.execute(
-            """
-            UPDATE quiz_attempts SET is_latest = 0
-            WHERE student_id = ? AND document_id = ? AND completed = 1 AND quiz_id IN (
-                SELECT quiz_id FROM quizzes WHERE owner_id = ? AND document_id = ? AND topic_schema_version != ?
-            )
-            """,
-            (owner_id, document_id, owner_id, document_id, int(topic_schema_version)),
-        )
-        connection.execute(
-            "UPDATE quizzes SET is_active = 0 WHERE owner_id = ? AND document_id = ? AND topic_schema_version != ?",
-            (owner_id, document_id, int(topic_schema_version)),
-        )
-        connection.execute("DELETE FROM topic_mastery WHERE student_id = ? AND document_id = ?", (owner_id, document_id))
-        return len(quiz_ids)
-
-
-def documents_needing_topic_schema_invalidation(owner_id: str, current_versions: dict[str, int]) -> set[str]:
-    """Which of the owner's documents still hold rows that
-    invalidate_document_quizzes_for_topic_schema would change, found in ONE read.
-
-    A document needs invalidation while any of these remain: an active quiz built for another
-    topic schema version, an unfinished attempt with no quiz or on such a quiz, or a latest
-    completed attempt on such a quiz. Once invalidation has run, none remain, so listing documents
-    no longer writes anything until a document's topic schema actually changes."""
-    if not current_versions:
-        return set()
-    initialize_quiz_store()
-    with _connect(autocommit=True) as connection:  # one read: no BEGIN/COMMIT round trips
-        rows = connection.execute(
-            """
-            SELECT document_id, topic_schema_version FROM quizzes
-            WHERE owner_id = ? AND is_active = 1
-            UNION
-            SELECT t.document_id, q.topic_schema_version FROM quiz_attempts t
-            LEFT JOIN quizzes q ON q.quiz_id = t.quiz_id AND q.owner_id = t.student_id AND q.document_id = t.document_id
-            WHERE t.student_id = ? AND t.completed = 0 AND (t.quiz_id IS NULL OR q.quiz_id IS NOT NULL)
-            UNION
-            SELECT t.document_id, q.topic_schema_version FROM quiz_attempts t
-            JOIN quizzes q ON q.quiz_id = t.quiz_id AND q.owner_id = t.student_id AND q.document_id = t.document_id
-            WHERE t.student_id = ? AND t.completed = 1 AND t.is_latest = 1
-            """,
-            (owner_id, owner_id, owner_id),
-        ).fetchall()
-    stale = set()
-    for row in rows:
-        document_id, version = row["document_id"], row["topic_schema_version"]
-        if document_id in current_versions and (version is None or int(version) != int(current_versions[document_id])):
-            stale.add(document_id)
-    return stale
-
-
-def concept_plan_cache_key(identity: dict) -> str:
-    canonical = json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return f"concept-plan:{hashlib.sha256(canonical.encode('utf-8')).hexdigest()}"
-
-
-def get_cached_concept_plan(identity: dict) -> dict | None:
-    initialize_quiz_store()
-    cache_key = concept_plan_cache_key(identity)
-    with _connect() as connection:
-        row = connection.execute(
-            "SELECT plan_json FROM concept_plan_cache WHERE cache_key = ?", (cache_key,),
-        ).fetchone()
-        if row:
-            connection.execute(
-                "UPDATE concept_plan_cache SET last_used_at = ? WHERE cache_key = ?",
-                (utc_now_iso(), cache_key),
-            )
-    if not row:
-        return None
-    try:
-        plan = json.loads(row["plan_json"])
-        return plan if isinstance(plan, dict) else None
-    except json.JSONDecodeError:
-        return None
-
-
-def save_cached_concept_plan(identity: dict, plan: dict) -> dict:
-    initialize_quiz_store()
-    cache_key = concept_plan_cache_key(identity)
-    now = utc_now_iso()
-    with _connect() as connection:
-        connection.execute(
-            """
-            INSERT INTO concept_plan_cache (
-                cache_key, owner_id, document_id, document_hash, topic_schema_version,
-                topic_id, planner_version, planner_input_fingerprint,
-                planner_prompt_version, planner_model, plan_json, created_at, last_used_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(cache_key) DO UPDATE SET
-                plan_json=excluded.plan_json, last_used_at=excluded.last_used_at
-            """,
-            (
-                cache_key, identity["owner_id"], identity["document_id"], identity["document_hash"],
-                int(identity["topic_schema_version"]), identity["topic_id"], identity["planner_version"],
-                identity["planner_input_fingerprint"], identity["planner_prompt_version"],
-                identity["planner_model"], json.dumps(plan, ensure_ascii=False), now, now,
-            ),
-        )
-    return plan
-
-
 def save_quiz_validation_event(event: dict) -> dict:
     """Append one automated validation judgment for later evaluation."""
     initialize_quiz_store()
@@ -1236,18 +1035,18 @@ def save_quiz_validation_event(event: dict) -> dict:
             """
             INSERT INTO quiz_validation_events (
                 validation_id, generation_run_id, quiz_id, document_id, document_hash,
-                topic_id, topic_schema_version, difficulty, batch_index,
+                topic_id, difficulty, batch_index,
                 generation_attempt, candidate_index, generator_model,
                 generation_prompt_version, validator_model, validator_prompt_version,
                 candidate_question_json, cited_chunk_ids_json, evidence_chunk_ids_json,
                 hard_passed, quality_passed, accepted, outcome, verdict_json,
                 rejection_reasons_json, latency_ms, created_at, owner_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 stored["validation_id"], stored["generation_run_id"], stored.get("quiz_id"),
                 stored["document_id"], stored.get("document_hash", ""), stored["topic_id"],
-                int(stored.get("topic_schema_version", 0)), stored["difficulty"],
+                stored["difficulty"],
                 int(stored.get("batch_index", 0)), int(stored.get("generation_attempt", 0)),
                 int(stored.get("candidate_index", 0)), stored["generator_model"],
                 stored["generation_prompt_version"], stored["validator_model"],
@@ -1279,78 +1078,6 @@ def list_quiz_validation_events(generation_run_id: str | None = None, owner_id: 
                 "SELECT * FROM quiz_validation_events WHERE owner_id = ? ORDER BY created_at", (owner_id,)
             ).fetchall()
         return [dict(row) for row in rows]
-
-
-def _answer_snapshot_sql(extra_columns: str, partition: str, where: str, order: str) -> str:
-    """Latest response per (quiz, question) among a student's submitted assessment answers.
-    The single-topic and the batched reads share this text so they rank identically."""
-    return f"""
-        WITH ranked AS (
-            SELECT a.attempt_id, t.quiz_id, a.question_id, a.is_correct,
-                   a.question_difficulty, a.validation_outcome, a.topic_id,
-                   a.topic_name, a.concept_id, a.assessment_capacity,
-                   a.evidence_requirement_version, a.concept_plan_id,
-                   COALESCE(t.submitted_at, t.completed_at) AS evidence_at,{extra_columns}
-                   ROW_NUMBER() OVER (
-                       PARTITION BY {partition}
-                       ORDER BY COALESCE(t.submitted_at, t.completed_at) DESC, t.attempt_id DESC
-                   ) AS response_rank
-            FROM quiz_attempt_answers a
-            JOIN quiz_attempts t ON t.attempt_id = a.attempt_id
-            WHERE {where}
-              AND t.completed = 1 AND t.submitted_at IS NOT NULL
-              -- Flashcard practice answers (partly self-marked) are not mastery evidence.
-              AND a.concept_origin != 'flashcard'
-        )
-        SELECT * FROM ranked WHERE response_rank = 1
-        ORDER BY {order}
-        """
-
-
-def _latest_concept_plan_snapshots(snapshots: list[dict]) -> list[dict]:
-    planned = [row for row in snapshots if str(row.get("concept_plan_id") or "").strip()]
-    if not planned:
-        return snapshots
-    latest_plan_id = max(planned, key=lambda row: (str(row.get("evidence_at") or ""), str(row.get("attempt_id") or "")))["concept_plan_id"]
-    return [row for row in snapshots if row.get("concept_plan_id") == latest_plan_id]
-
-
-def list_completed_answer_snapshots(
-    student_id: str, document_id: str, topic_id: str
-) -> list[dict]:
-    initialize_quiz_store()
-    with _connect(autocommit=True) as connection:  # one read: no BEGIN/COMMIT round trips
-        rows = connection.execute(
-            _answer_snapshot_sql("", "t.quiz_id, a.question_id",
-                                 "t.student_id = ? AND t.document_id = ? AND a.topic_id = ?", "quiz_id, question_id"),
-            (student_id, document_id, topic_id),
-        ).fetchall()
-    return _latest_concept_plan_snapshots([dict(row) for row in rows])
-
-
-def list_completed_answer_snapshots_by_topic(student_id: str, document_ids: list[str]) -> dict[tuple[str, str], list[dict]]:
-    """list_completed_answer_snapshots for every topic of the given documents in ONE read, keyed
-    by (document_id, topic_id). Ranking is partitioned per document and topic first, so each list
-    equals what the single-topic call returns; topics with no evidence are absent."""
-    document_ids = list(dict.fromkeys(document_ids))
-    if not document_ids:
-        return {}
-    initialize_quiz_store()
-    with _connect(autocommit=True) as connection:  # one read: no BEGIN/COMMIT round trips
-        rows = connection.execute(
-            _answer_snapshot_sql(
-                "\n                   t.document_id AS snapshot_document_id,",
-                "t.document_id, a.topic_id, t.quiz_id, a.question_id",
-                f"t.student_id = ? AND t.document_id IN ({','.join('?' * len(document_ids))})",
-                "snapshot_document_id, topic_id, quiz_id, question_id",
-            ),
-            (student_id, *document_ids),
-        ).fetchall()
-    grouped: dict[tuple[str, str], list[dict]] = {}
-    for row in rows:
-        snapshot = dict(row)
-        grouped.setdefault((snapshot.pop("snapshot_document_id"), snapshot["topic_id"]), []).append(snapshot)
-    return {key: _latest_concept_plan_snapshots(snapshots) for key, snapshots in grouped.items()}
 
 
 def set_attempt_answer_correctness(attempt_id: str, student_id: str, question_id: int, is_correct: bool) -> None:
@@ -1398,120 +1125,6 @@ def get_quiz_attempt_summary(quiz_id: str, student_id: str) -> dict:
             (quiz_id, student_id, quiz_id, student_id),
         ).fetchone()
         return dict(row)
-
-
-def save_topic_mastery(result: dict) -> dict:
-    initialize_quiz_store()
-    stored = {**result, "computed_at": result.get("computed_at") or utc_now_iso()}
-    with _connect() as connection:
-        connection.execute(
-            """
-            INSERT INTO topic_mastery (
-                student_id, document_id, topic_id, mastery_score, mastery_level,
-                earned_weight, possible_weight, correct_answers, answered_questions,
-                completed_attempts, has_evidence, has_sufficient_evidence,
-                minimum_questions_required, formula_version, formula_config_json, computed_at,
-                assessment_capacity, distinct_concepts_assessed, concept_coverage_ratio,
-                required_concept_coverage, required_concepts
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(student_id, document_id, topic_id) DO UPDATE SET
-                mastery_score=excluded.mastery_score, mastery_level=excluded.mastery_level,
-                earned_weight=excluded.earned_weight, possible_weight=excluded.possible_weight,
-                correct_answers=excluded.correct_answers, answered_questions=excluded.answered_questions,
-                completed_attempts=excluded.completed_attempts, has_evidence=excluded.has_evidence,
-                has_sufficient_evidence=excluded.has_sufficient_evidence,
-                minimum_questions_required=excluded.minimum_questions_required,
-                formula_version=excluded.formula_version,
-                formula_config_json=excluded.formula_config_json, computed_at=excluded.computed_at,
-                assessment_capacity=excluded.assessment_capacity,
-                distinct_concepts_assessed=excluded.distinct_concepts_assessed,
-                concept_coverage_ratio=excluded.concept_coverage_ratio,
-                required_concept_coverage=excluded.required_concept_coverage,
-                required_concepts=excluded.required_concepts
-            """,
-            (
-                stored["student_id"], stored["document_id"], stored["topic_id"],
-                stored["mastery_score"], stored["mastery_level"], stored["earned_weight"],
-                stored["possible_weight"], stored["correct_answers"], stored["answered_questions"],
-                stored["completed_attempts"], int(stored["has_evidence"]),
-                int(stored["has_sufficient_evidence"]), stored["minimum_questions_required"],
-                stored["formula_version"], json.dumps(stored["formula_config"], ensure_ascii=False),
-                stored["computed_at"],
-                stored.get("assessment_capacity", 0), stored.get("distinct_concepts_assessed", 0),
-                stored.get("concept_coverage_ratio", 0), stored.get("required_concept_coverage", 0),
-                stored.get("required_concepts", 0),
-            ),
-        )
-    return stored
-
-
-def get_topic_mastery(student_id: str, document_id: str, topic_id: str) -> dict | None:
-    initialize_quiz_store()
-    with _connect() as connection:
-        row = connection.execute(
-            "SELECT * FROM topic_mastery WHERE student_id = ? AND document_id = ? AND topic_id = ?",
-            (student_id, document_id, topic_id),
-        ).fetchone()
-        if not row:
-            return None
-        result = dict(row)
-        result["has_evidence"] = bool(result["has_evidence"])
-        result["has_sufficient_evidence"] = bool(result["has_sufficient_evidence"])
-        result["formula_config"] = json.loads(result.pop("formula_config_json"))
-        return result
-
-
-def list_topic_mastery(student_id: str, document_id: str | None = None) -> list[dict]:
-    """Return only one student's cached mastery, with names from immutable answer snapshots."""
-    initialize_quiz_store()
-    clauses = ["m.student_id = ?"]
-    parameters: list[str] = [student_id]
-    if document_id is not None:
-        clauses.append("m.document_id = ?")
-        parameters.append(document_id)
-    with _connect() as connection:
-        rows = connection.execute(
-            f"""
-            SELECT m.*,
-                   COALESCE((
-                       SELECT NULLIF(a.topic_name, '')
-                       FROM quiz_attempt_answers a
-                       JOIN quiz_attempts t ON t.attempt_id = a.attempt_id
-                       WHERE t.student_id = m.student_id
-                         AND t.document_id = m.document_id
-                         AND a.topic_id = m.topic_id
-                         AND a.concept_origin != 'flashcard'
-                       ORDER BY COALESCE(t.submitted_at, t.completed_at) DESC NULLS LAST, a.question_id
-                       LIMIT 1
-                   ), m.topic_id) AS topic_name
-            FROM topic_mastery m
-            WHERE {' AND '.join(clauses)}
-            """,
-            parameters,
-        ).fetchall()
-    results = []
-    for row in rows:
-        result = dict(row)
-        result["has_evidence"] = bool(result["has_evidence"])
-        result["has_sufficient_evidence"] = bool(result["has_sufficient_evidence"])
-        result["formula_config"] = json.loads(result.pop("formula_config_json"))
-        results.append(result)
-    return results
-
-
-def list_mastery_identities(student_id: str | None = None) -> list[dict]:
-    initialize_quiz_store()
-    with _connect() as connection:
-        if student_id:
-            rows = connection.execute(
-                "SELECT DISTINCT t.student_id, t.document_id, a.topic_id FROM quiz_attempts t JOIN quiz_attempt_answers a ON a.attempt_id=t.attempt_id WHERE t.completed = 1 AND a.concept_origin != 'flashcard' AND t.student_id = ?",
-                (student_id,),
-            ).fetchall()
-        else:
-            rows = connection.execute(
-                "SELECT DISTINCT t.student_id, t.document_id, a.topic_id FROM quiz_attempts t JOIN quiz_attempt_answers a ON a.attempt_id=t.attempt_id WHERE t.completed = 1 AND a.concept_origin != 'flashcard'"
-            ).fetchall()
-        return [dict(row) for row in rows]
 
 
 def list_quiz_history(

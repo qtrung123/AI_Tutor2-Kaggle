@@ -1,11 +1,9 @@
-"""Study Planner business logic: the deterministic scheduler and the Study Buffer calculation
-(Phase 1), plus document-aware study plan items (Phase 2). Persistence lives in
-study_planner_store.py; minute-of-day interval math lives in study_time.py.
+"""Study Planner business logic: the deterministic task scheduler and the Study Buffer calculation, plus
+the document-centric plan helpers. Persistence lives in study_planner_store.py; minute-of-day interval math
+lives in study_time.py.
 
 Deliberately LLM-free -- the scheduler only ever places blocks inside user-selected
-availability, never after the deadline, and never overlapping an already-busy block. Phase 2
-reuses the Phase 1 scheduler (compute_schedule) completely unchanged, once per study plan item,
-instead of modifying its algorithm.
+availability, never after the deadline, and never overlapping an already-busy block.
 """
 
 from datetime import date, datetime, timedelta
@@ -13,7 +11,6 @@ from datetime import date, datetime, timedelta
 from backend import study_planner_store
 from backend.document_study_state import get_document_study_state
 from backend.indexed_document_store import get_indexed_document
-from backend.document_retrieval import get_topic_chunks
 from backend.study_scheduler_contracts import MaterialContext, SchedulingContext
 from backend.study_time import at_minute, free_minutes_by_date
 
@@ -85,22 +82,11 @@ _combine = at_minute  # a block ending at 24:00 is stored as the next day's 00:0
 
 
 def _default_block_objective(task: dict) -> str:
-    """Deterministic, LLM-free learning objective for a block that isn't tied to a specific
-    document topic (either a plain task, or a document-linked task whose document has no
-    extractable topics yet)."""
+    """Deterministic, LLM-free learning objective for a task's block."""
     title = task["title"]
     if task.get("document_id"):
         return f'Review material for "{title}" and reinforce what you have covered so far.'
     return f'Make focused progress on "{title}".'
-
-
-def _plan_item_objective(item: dict) -> str:
-    """Deterministic learning objective for a block generated from a per-topic study plan item
-    (see ensure_study_plan_items) -- derived from the item's own title, never an LLM call."""
-    label = item["title"]
-    if label.startswith("Study "):
-        label = label[len("Study "):]
-    return f"Build understanding of {label}, then check your progress with a quiz or flashcards."
 
 
 def compute_schedule(task: dict, availability: list[dict], existing_blocks: list[dict],
@@ -132,7 +118,7 @@ def compute_schedule(task: dict, availability: list[dict], existing_blocks: list
     blocks = [
         {
             "title": f"{task['title']} - Session {index}",
-            "document_id": task.get("document_id"), "topic_id": None,
+            "document_id": task.get("document_id"),
             "start_at": _combine(allocation["date"], allocation["start_minute"]),
             "end_at": _combine(allocation["date"], allocation["end_minute"]),
             "planned_minutes": allocation["planned_minutes"],
@@ -152,7 +138,7 @@ def compute_schedule(task: dict, availability: list[dict], existing_blocks: list
 # ---------------------------------------------------------------------------
 
 def create_task(owner_id: str, title: str, deadline: str, estimated_minutes: int,
-                 document_id: str | None = None, topic_id: str | None = None) -> dict:
+                 document_id: str | None = None) -> dict:
     title = str(title or "").strip()
     if not title:
         raise ValueError("Task title is required.")
@@ -163,145 +149,9 @@ def create_task(owner_id: str, title: str, deadline: str, estimated_minutes: int
     estimated_minutes = int(estimated_minutes)
     if not 0 < estimated_minutes <= MAX_ESTIMATED_MINUTES:
         raise ValueError("estimated_minutes must be a positive number of minutes.")
-    document_id = document_id or None
-    topic_id = topic_id or None
-    if topic_id and not document_id:
-        raise ValueError("topic_id requires a linked document_id.")
-    if topic_id:
-        document = get_indexed_document(owner_id, document_id)
-        if not document or not any(str(topic.get("topic_id")) == topic_id for topic in document.get("topics") or []):
-            raise ValueError("topic_id does not belong to the linked document.")
     return study_planner_store.create_task(
-        owner_id, title, deadline, estimated_minutes, document_id=document_id, topic_id=topic_id,
+        owner_id, title, deadline, estimated_minutes, document_id=document_id or None,
     )
-
-
-def _topic_workload_score(topic: dict, chunks: list[dict]) -> float:
-    """Deterministic, LLM-free workload signal for one document topic: how many concepts
-    (subtopics), how many indexed chunks, and a lightly-normalized content size (chars / 500, so
-    it contributes on roughly the same scale as the counts rather than swamping them)."""
-    concept_count = len(topic.get("subtopics") or [])
-    chunk_count = len(chunks)
-    content_chars = sum(len(str(chunk.get("content") or "")) for chunk in chunks)
-    return concept_count + chunk_count + (content_chars / 500)
-
-
-def allocate_topic_minutes(scores: list[float], total_minutes: int) -> list[int]:
-    """Deterministic largest-remainder apportionment: split `total_minutes` across topics in
-    proportion to their workload score, while guaranteeing the allocations sum to EXACTLY
-    total_minutes (never more, never less) -- ties broken by list order for determinism.
-    """
-    count = len(scores)
-    if count == 0 or total_minutes <= 0:
-        return [0] * count
-    total_score = sum(scores)
-    if total_score <= 0:
-        base, remainder = divmod(total_minutes, count)
-        return [base + (1 if index < remainder else 0) for index in range(count)]
-    raw = [total_minutes * score / total_score for score in scores]
-    floors = [int(value) for value in raw]
-    remainder = total_minutes - sum(floors)
-    order = sorted(range(count), key=lambda index: (-(raw[index] - floors[index]), index))
-    for index in order[:remainder]:
-        floors[index] += 1
-    return floors
-
-
-def ensure_study_plan_items(owner_id: str, task: dict) -> list[dict]:
-    """For a document-linked task: one study_plan_item per document topic, with the task's
-    estimated_minutes split across topics by deterministic workload score (never an LLM). Items
-    are created ONCE per task and reused on later regenerations so partial progress
-    (remaining_minutes) is never reset by re-clicking Generate Study Plan. Returns [] when the
-    task has no document, or the document has no extractable topics (caller falls back to the
-    plain per-task scheduling path in that case).
-    """
-    document_id = task.get("document_id")
-    if not document_id:
-        return []
-    existing = study_planner_store.list_plan_items(owner_id, task["task_id"])
-    if existing:
-        return existing
-    document = get_indexed_document(owner_id, document_id)
-    if not document:
-        return []
-    topics = [topic for topic in document.get("topics") or [] if topic.get("topic_id")]
-    task_topic_id = task.get("topic_id")
-    if task_topic_id:
-        # Task was created scoped to a single topic (see create_task) -- restrict the generated
-        # plan to that topic instead of splitting estimated_minutes across the whole document.
-        # If the topic can no longer be found (e.g. the document was re-indexed), fall back to
-        # the full-document split below rather than silently producing zero study plan items.
-        scoped_topics = [topic for topic in topics if str(topic["topic_id"]) == task_topic_id]
-        if scoped_topics:
-            topics = scoped_topics
-    if not topics:
-        return []
-    scores = []
-    for topic in topics:
-        chunks = get_topic_chunks(document_id, str(topic["topic_id"]), owner_id)
-        scores.append(_topic_workload_score(topic, chunks))
-    allocations = allocate_topic_minutes(scores, int(task["estimated_minutes"]))
-    items = [
-        {
-            "document_id": document_id, "topic_id": str(topic["topic_id"]),
-            "title": f"Study {topic.get('name') or topic['topic_id']}",
-            "estimated_minutes": minutes, "remaining_minutes": minutes, "priority": index,
-        }
-        for index, (topic, minutes) in enumerate(zip(topics, allocations))
-    ]
-    return study_planner_store.create_plan_items(owner_id, task["task_id"], items)
-
-
-def compute_schedule_for_document_task(
-    task: dict, items: list[dict], availability: list[dict], existing_blocks: list[dict],
-    now: datetime | None = None,
-) -> dict:
-    """Schedules a document-linked task's study plan items through the UNCHANGED
-    compute_schedule -- once per item -- threading each item's newly-placed blocks forward as
-    busy so later items never overlap earlier ones. available_minutes/study_buffer are computed
-    once over the whole deadline window (the same Phase 1 semantics), not summed per item.
-    """
-    now = now or datetime.now()
-    today = now.date()
-    deadline = date.fromisoformat(task["deadline"])
-    required_minutes = sum(int(item["remaining_minutes"]) for item in items)
-    if deadline < today:
-        return {
-            "status": "schedule_risk", "available_minutes": 0, "required_minutes": required_minutes,
-            "study_buffer": -required_minutes, "shortage_minutes": required_minutes, "blocks": [],
-        }
-    available_minutes = total_free_minutes(
-        free_minutes_by_date(today, deadline, availability, existing_blocks, now=now)
-    )
-
-    running_busy = list(existing_blocks)
-    all_blocks: list[dict] = []
-    for item in items:
-        if int(item["remaining_minutes"]) <= 0:
-            continue
-        pseudo_task = {
-            "title": item["title"], "document_id": item["document_id"],
-            "deadline": task["deadline"], "remaining_minutes": item["remaining_minutes"],
-        }
-        item_result = compute_schedule(pseudo_task, availability, running_busy, now=now)
-        item_objective = _plan_item_objective(item)
-        for block in item_result["blocks"]:
-            block["topic_id"] = item["topic_id"]
-            block["objective"] = item_objective
-            block["study_goal"] = task["title"]
-        all_blocks.extend(item_result["blocks"])
-        running_busy = running_busy + [
-            {**block, "status": "confirmed", "locked": True} for block in item_result["blocks"]
-        ]
-
-    scheduled_minutes = sum(block["planned_minutes"] for block in all_blocks)
-    shortage_minutes = max(0, required_minutes - scheduled_minutes)
-    return {
-        "status": "schedule_risk" if shortage_minutes > 0 else "on_track",
-        "available_minutes": available_minutes, "required_minutes": required_minutes,
-        "study_buffer": available_minutes - required_minutes,
-        "shortage_minutes": shortage_minutes, "blocks": all_blocks,
-    }
 
 
 def generate_schedule(owner_id: str, task_id: str, now: datetime | None = None,
@@ -311,11 +161,7 @@ def generate_schedule(owner_id: str, task_id: str, now: datetime | None = None,
         raise ValueError("Study task not found.")
     availability = study_planner_store.list_availability(owner_id)
     existing_blocks = study_planner_store.list_blocks(owner_id)  # shared calendar, all tasks
-    items = ensure_study_plan_items(owner_id, task) if task.get("document_id") else []
-    result = (
-        compute_schedule_for_document_task(task, items, availability, existing_blocks, now=now)
-        if items else compute_schedule(task, availability, existing_blocks, now=now)
-    )
+    result = compute_schedule(task, availability, existing_blocks, now=now)
     # Replace this task's still-unlocked suggested blocks with the fresh plan. Confirmed,
     # completed, missed, and locked blocks are never silently touched.
     study_planner_store.delete_unlocked_suggested_blocks_for_task(owner_id, task_id)
@@ -438,10 +284,8 @@ def build_scheduling_context(owner_id: str, plan_id: str, now: datetime | None =
 # ---------------------------------------------------------------------------
 
 def complete_block(owner_id: str, block_id: str, actual_minutes: int | None = None) -> dict:
-    """Mark a study block completed and roll its minutes into the related topic's progress
-    (when the block is tied to a document/topic -- a plain task-level block has neither and is
-    marked completed with no topic_progress side effect). Idempotent guard: a block already
-    completed cannot be completed again, so its minutes are never double-counted."""
+    """Mark a study block completed and roll its minutes off its task's remaining minutes. Idempotent
+    guard: a block already completed cannot be completed again, so its minutes are never double-counted."""
     block = study_planner_store.get_block(owner_id, block_id)
     if not block:
         raise ValueError("Study block not found.")
@@ -455,21 +299,6 @@ def complete_block(owner_id: str, block_id: str, actual_minutes: int | None = No
         owner_id, block_id,
         {"completion_status": "completed", "completed_at": completed_at, "actual_minutes": minutes},
     )
-    if block["document_id"] and block["topic_id"]:
-        planned_minutes = study_planner_store.sum_estimated_minutes_for_topic(
-            owner_id, block["document_id"], block["topic_id"],
-        )
-        study_planner_store.upsert_topic_progress(
-            owner_id, block["document_id"], block["topic_id"],
-            planned_minutes=planned_minutes, completed_minutes_delta=minutes,
-            last_studied_at=completed_at,
-        )
-        # Keep the per-topic study_plan_item's remaining_minutes in sync with completion, too --
-        # ensure_study_plan_items reuses this figure verbatim on every later generate/regenerate,
-        # so without this a regenerate would keep re-scheduling minutes already completed.
-        study_planner_store.decrement_plan_item_remaining_minutes(
-            owner_id, block["task_id"], block["document_id"], block["topic_id"], minutes,
-        )
     _decrement_task_remaining_minutes(owner_id, block["task_id"], minutes)
     _maybe_complete_task(owner_id, block["task_id"])
     return updated
@@ -499,7 +328,7 @@ def _maybe_complete_task(owner_id: str, task_id: str) -> None:
 
 
 def skip_block(owner_id: str, block_id: str) -> dict:
-    """Mark a study block skipped -- never contributes to topic_progress."""
+    """Mark a study block skipped -- its minutes never count as studied."""
     block = study_planner_store.get_block(owner_id, block_id)
     if not block:
         raise ValueError("Study block not found.")
@@ -514,8 +343,8 @@ def skip_block(owner_id: str, block_id: str) -> dict:
 def update_block_actual_minutes(owner_id: str, block_id: str, actual_minutes: int) -> dict:
     """Record/adjust actual_minutes on a block without changing its completion state -- e.g.
     logging time spent so far, or correcting the figure before completion. Once a block is
-    completed its actual_minutes is locked (that figure already rolled into topic_progress, and
-    editing it here would silently drift the two out of sync -- no adaptive rescheduling yet)."""
+    completed its actual_minutes is locked (that figure already rolled into the task's remaining
+    minutes, and editing it here would silently drift the two out of sync)."""
     actual_minutes = int(actual_minutes)
     if actual_minutes < 0:
         raise ValueError("actual_minutes must not be negative.")
@@ -530,8 +359,7 @@ def update_block_actual_minutes(owner_id: str, block_id: str, actual_minutes: in
 def get_task_progress(owner_id: str, task_id: str) -> dict:
     """Read-only rollup for one task's task card: minutes completed vs. minutes actually
     scheduled (the sum of its own blocks' planned_minutes, not the task's original estimate --
-    that estimate may not be fully schedulable), plus, for a document-linked task, how many of
-    its topics are themselves fully studied (per topic_progress). Never touches scheduling."""
+    that estimate may not be fully schedulable). Never touches scheduling."""
     task = study_planner_store.get_task(owner_id, task_id)
     if not task:
         raise ValueError("Study task not found.")
@@ -545,20 +373,8 @@ def get_task_progress(owner_id: str, task_id: str) -> dict:
     progress_percent = (
         min(100.0, round(completed_minutes / planned_minutes * 100, 2)) if planned_minutes > 0 else 0.0
     )
-    topic_count = None
-    completed_topic_count = None
-    if task.get("document_id"):
-        topic_ids = {item["topic_id"] for item in study_planner_store.list_plan_items(owner_id, task_id)}
-        topic_count = len(topic_ids)
-        completed_topic_count = sum(
-            1 for topic_id in topic_ids
-            if (progress := study_planner_store.get_topic_progress(owner_id, task["document_id"], topic_id))
-            and progress["planned_minutes"] > 0
-            and progress["completed_minutes"] >= progress["planned_minutes"]
-        )
     return {
         "task_id": task_id, "status": task["status"],
         "planned_minutes": planned_minutes, "completed_minutes": completed_minutes,
         "progress_percent": progress_percent,
-        "topic_count": topic_count, "completed_topic_count": completed_topic_count,
     }

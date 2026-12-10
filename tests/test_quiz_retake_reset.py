@@ -149,7 +149,6 @@ class RetakeServerResetTests(unittest.TestCase):
         self.patches = [
             patch.object(quiz_store, "DATABASE_PATH", Path(self.temp.name) / "quiz.db"),
             patch.object(quiz_attempt_service, "_document_lookup", return_value={DOCUMENT_ID: {"id": DOCUMENT_ID}}),
-            patch.object(quiz_attempt_service, "recompute_topic_mastery", return_value={}),
         ]
         for item in self.patches:
             item.start()

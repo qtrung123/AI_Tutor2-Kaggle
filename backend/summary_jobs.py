@@ -76,8 +76,7 @@ def summary_job_fingerprint(owner_id: str, document_id: str, model_id: str | Non
     document = get_indexed_document(owner_id, document_id)
     if not document:
         raise ValueError("Document not found.")
-    return "|".join((document_id, model_id or DEFAULT_GENERATION_MODEL, str(document.get("hash") or ""),
-                     str(int(document.get("topic_schema_version", 0))), SUMMARY_VERSION))
+    return "|".join((document_id, model_id or DEFAULT_GENERATION_MODEL, str(document.get("hash") or ""), SUMMARY_VERSION))
 
 
 def _update(job_id: str, **fields) -> None:

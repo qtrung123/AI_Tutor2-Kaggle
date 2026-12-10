@@ -20,7 +20,6 @@ from backend.api.quiz_attempts import QuizProgressRequest
 from backend.main import app
 from backend.rag_service import _chroma_filter
 from backend.quiz_attempt_service import submit_quiz_attempt
-from backend.mastery_service import recompute_topic_mastery
 from frontend_source import frontend_script_text
 
 
@@ -135,23 +134,21 @@ class AuthenticationIsolationTests(unittest.TestCase):
             self.assertEqual([item["id"] for item in client.get("/api/conversations").json()], [first["id"]])
             self.assertEqual(client.delete(f"/api/conversations/{second['id']}").status_code, 404)
 
-    def test_documents_quizzes_attempts_and_mastery_are_isolated(self):
+    def test_documents_quizzes_and_attempts_are_isolated(self):
         first, second = self.user("owner1"), self.user("owner2")
         for user in (first, second):
             indexed_document_store.upsert_indexed_document(user["id"], "shared.pdf", {
                 "hash": "samehash", "chunks": 1, "path": f"/{user['id']}/shared.pdf",
-                "topic_schema_version": 1, "topics": [{"topic_id": "topic_001", "name": "Topic"}],
             })
         quiz_store.save_quiz("shared.pdf", "easy", sample_quiz(first["id"], "quiz-first"), first["id"])
         quiz_store.save_quiz("shared.pdf", "easy", sample_quiz(second["id"], "quiz-second"), second["id"])
         self.assertEqual(quiz_store.get_quiz("shared.pdf", "easy", "topic_001", first["id"])["quiz_id"], "quiz-first")
         self.assertEqual(quiz_store.get_quiz("shared.pdf", "easy", "topic_001", second["id"])["quiz_id"], "quiz-second")
-        # Grading/completion (and the mastery it feeds) only ever happens through an explicit
-        # submit -- autosaving answers via update_quiz_progress never completes an attempt.
-        submit_quiz_attempt("shared.pdf", "easy", "topic_001", {"1": "A"}, first["id"], quiz_id="quiz-first")
-        submit_quiz_attempt("shared.pdf", "easy", "topic_001", {"1": "B"}, second["id"], quiz_id="quiz-second")
-        self.assertEqual(recompute_topic_mastery(first["id"], "shared.pdf", "topic_001")["mastery_score"], 100.0)
-        self.assertEqual(recompute_topic_mastery(second["id"], "shared.pdf", "topic_001")["mastery_score"], 0.0)
+        # Grading/completion only ever happens through an explicit submit -- autosaving answers via
+        # update_quiz_progress never completes an attempt.
+        first_attempt = submit_quiz_attempt("shared.pdf", "easy", "topic_001", {"1": "A"}, first["id"], quiz_id="quiz-first")
+        second_attempt = submit_quiz_attempt("shared.pdf", "easy", "topic_001", {"1": "B"}, second["id"], quiz_id="quiz-second")
+        self.assertEqual((first_attempt["percentage"], second_attempt["percentage"]), (100.0, 0.0))
         self.assertEqual(len(quiz_store.list_quiz_history(student_id=first["id"])), 1)
         self.assertEqual(len(quiz_store.list_quiz_history(student_id=second["id"])), 1)
         self.assertEqual(len(indexed_document_store.list_indexed_documents(first["id"])), 1)
@@ -165,11 +162,11 @@ class AuthenticationIsolationTests(unittest.TestCase):
             embedding_function=DeterministicEmbeddings(),
         )
         store.add_documents([
-            Document(page_content="Alice private material", metadata={"owner_id": "alice", "document_id": "same.pdf", "topic_id": "topic_001"}),
-            Document(page_content="Bob private material", metadata={"owner_id": "bob", "document_id": "same.pdf", "topic_id": "topic_001"}),
+            Document(page_content="Alice private material", metadata={"owner_id": "alice", "document_id": "same.pdf"}),
+            Document(page_content="Bob private material", metadata={"owner_id": "bob", "document_id": "same.pdf"}),
         ], ids=["alice_hash_0", "bob_hash_0"])
-        alice = store.get(where=_chroma_filter("alice", ["same.pdf"], "topic_001"))
-        bob = store.get(where=_chroma_filter("bob", ["same.pdf"], "topic_001"))
+        alice = store.get(where=_chroma_filter("alice", ["same.pdf"]))
+        bob = store.get(where=_chroma_filter("bob", ["same.pdf"]))
         store.delete_collection()
         del store
         gc.collect()
@@ -178,7 +175,7 @@ class AuthenticationIsolationTests(unittest.TestCase):
 
     def test_legacy_registry_and_vectors_migrate_without_changing_chunk_ids(self):
         self.index_json.write_text(json.dumps({
-            "legacy.pdf": {"hash": "oldhash", "chunks": 1, "path": "legacy.pdf", "topic_schema_version": 2, "topics": []}
+            "legacy.pdf": {"hash": "oldhash", "chunks": 1, "path": "legacy.pdf"}
         }), encoding="utf-8")
         legacy_documents = indexed_document_store.list_indexed_documents(LEGACY_USER_ID)
         self.assertEqual(legacy_documents[0]["document_id"], "legacy.pdf")

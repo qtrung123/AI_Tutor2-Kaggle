@@ -10,10 +10,8 @@ The same approach as the document-based Summary (backend/summary_service.py), wi
 - a part whose reply is unusable is retried once with other sampling options (no regeneration loops).
 
 Every card is validated before saving (one question, a concise answer, numbers and wording found in the
-text, no duplicates or near-duplicates, one language). Cards are then labeled, without any LLM call, with
-the piece of topic evidence that shares most words with them: its schema topic/subtopic (for the Study Cards
-topic filter, topic-scoped quizzes and manual cards) and its chunk_id (provenance). Topics are never used to
-choose or generate the cards.
+text, no duplicates or near-duplicates, one language). Each card then records, without any LLM call, the
+indexed chunk that shares the most distinctive words with it (its source_chunk_ids provenance).
 """
 
 import math
@@ -22,7 +20,6 @@ import time
 
 from backend.llm_backend import ChatOllama
 
-from backend.assessment_planner import resolve_topic_evidence
 from backend.document_retrieval import get_document_chunks
 from backend.flashcard_store import get_compatible_flashcards, save_flashcards
 from backend.indexed_document_store import get_indexed_document
@@ -35,15 +32,8 @@ from backend.summary_service import SUMMARY_NUM_CTX, SUMMARY_PART_CHARS
 from backend.text_safety import _FORBIDDEN_FINAL_PHRASES, _RAW_EMAIL, _RAW_MESSAGE_HEADER, _clean_inline_text
 from config import DEFAULT_GENERATION_MODEL, GENERATION_KEEP_ALIVE
 
-# v4: one document-based set (plain-text Q/A reply, Summary's text pipeline). Topic-based v3 sets are
-# still served (PREVIOUS_FLASHCARD_VERSIONS) until the learner regenerates, so saved cards, favorites and
-# edits stay visible.
+# v4: one document-based set (plain-text Q/A reply, Summary's text pipeline).
 FLASHCARD_VERSION = "document_flashcards_v4"
-PREVIOUS_FLASHCARD_VERSIONS = ("grounded_flashcards_v3",)
-ACCEPTED_FLASHCARD_VERSIONS = (FLASHCARD_VERSION, *PREVIOUS_FLASHCARD_VERSIONS)
-# The cache identity's topic_ids of a document-based set (the column predates document-based cards).
-DOCUMENT_SCOPE = ["document"]
-DOCUMENT_TOPIC_ID = "document"
 
 # Card count: about one card per CHARS_PER_CARD of text, MIN_CARDS..MAX_CARDS for a normal lecture; a very
 # short text gets fewer (it cannot support ten good cards). A target, never a condition of success.
@@ -74,7 +64,7 @@ MIN_GROUNDING_WORDS = 3
 STEM_CHARS = 5
 # A repeated answer: a substantial answer (at least this many content tokens) with the same words.
 MIN_DUPLICATE_BACK_TOKENS = 6
-# A card is labeled with a chunk only when they share at least this many meaningful words.
+# A card records a source chunk only when they share at least this many meaningful words.
 MIN_ATTRIBUTION_WORDS = 2
 
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
@@ -367,68 +357,42 @@ def card_problem(front: str, back: str, part_text: str, document_words: set[str]
     return ""
 
 
-# ---- Topic labels (no LLM) -------------------------------------------------------------------------
+# ---- Source chunks (no LLM) ------------------------------------------------------------------------
 
-def label_index(chunks: list[dict], topics: list[dict], fallback_name: str) -> list[tuple[set[str], dict]]:
-    """(words, card fields) pieces in document order. Each schema topic contributes its boundary-clipped
-    evidence (the evidence Quiz reads), so a short topic that owns no chunk of its own still labels the
-    cards about it; a legacy topic without a boundary contributes its primary chunks. A document without
-    usable topics is labeled by its chunks, as the whole document."""
-    index = []
-    for topic in topics:
-        topic_id = str(topic["topic_id"])
-        pieces = resolve_topic_evidence(topic, chunks) if isinstance(topic.get("boundary"), dict) else [
-            chunk for chunk in chunks if str((chunk.get("metadata") or {}).get("topic_id") or "") == topic_id]
-        subtopics = {str(item["subtopic_id"]): item for item in topic.get("subtopics") or [] if item.get("subtopic_id")}
-        for piece in pieces:
-            metadata = piece.get("metadata") or {}
-            # A clipped piece names the subtopic it lies in ("" = topic-level text), not the chunk's primary one.
-            subtopic = subtopics.get(str(metadata["evidence_subtopic_id"] if "evidence_subtopic_id" in metadata
-                                         else metadata.get("subtopic_id") or ""))
-            index.append((_words(piece.get("content")), {
-                "topic_id": topic_id, "topic_name": str(topic.get("name") or topic_id),
-                "subtopic_id": str(subtopic["subtopic_id"]) if subtopic else None,
-                "subtopic_name": str(subtopic.get("name") or subtopic["subtopic_id"]) if subtopic else None,
-                "source_chunk_ids": [str(metadata["chunk_id"])] if metadata.get("chunk_id") else [],
-            }))
-    if not index:
-        index = [(_words(chunk.get("content")), {
-            "topic_id": DOCUMENT_TOPIC_ID, "topic_name": fallback_name, "subtopic_id": None, "subtopic_name": None,
-            "source_chunk_ids": [str(chunk["metadata"]["chunk_id"])] if (chunk.get("metadata") or {}).get("chunk_id") else [],
-        }) for chunk in chunks if str(chunk.get("content") or "").strip()]
-    return index
+def chunk_index(chunks: list[dict]) -> list[tuple[set[str], list[str]]]:
+    """(words, source_chunk_ids) for every non-empty indexed chunk, in document order."""
+    return [(_words(chunk.get("content")),
+             [str(chunk["metadata"]["chunk_id"])] if (chunk.get("metadata") or {}).get("chunk_id") else [])
+            for chunk in chunks if str(chunk.get("content") or "").strip()]
 
 
-def word_weights(index: list[tuple[set[str], dict]]) -> dict[str, float]:
-    """How distinctive each word is across the pieces (inverse document frequency): a word every piece
-    contains weighs 0, so a card is labeled by the terms that set its section apart, not by the long
-    pieces that contain the most common words."""
+def word_weights(index: list[tuple[set[str], list[str]]]) -> dict[str, float]:
+    """How distinctive each word is across the chunks (inverse document frequency): a word every chunk
+    contains weighs 0, so a card is matched by the terms that set its passage apart, not by the long
+    chunks that contain the most common words."""
     counts: dict[str, int] = {}
-    for words, _fields in index:
+    for words, _sources in index:
         for word in words:
             counts[word] = counts.get(word, 0) + 1
     return {word: math.log((1 + len(index)) / (1 + count)) for word, count in counts.items()}
 
 
-def attribute_card(card: dict, index: list[tuple[set[str], dict]], fallback_name: str,
-                   weights: dict[str, float] | None = None) -> dict:
-    """The topic/subtopic and chunk_id of the piece the card matches best: the highest weight of shared
-    words, then the most shared words, then the earliest piece. A card sharing fewer than
-    MIN_ATTRIBUTION_WORDS words with every piece belongs to the whole document."""
+def card_sources(card: dict, index: list[tuple[set[str], list[str]]],
+                 weights: dict[str, float] | None = None) -> list[str]:
+    """The chunk_id of the chunk the card matches best: the highest weight of shared words, then the most
+    shared words, then the earliest chunk. A card sharing fewer than MIN_ATTRIBUTION_WORDS words with every
+    chunk records no source."""
     weights = word_weights(index) if weights is None else weights
     card_words = _words(f"{card['front']} {card['back']}")
     best, best_score = None, (0.0, MIN_ATTRIBUTION_WORDS - 1)
-    for words, fields in index:
+    for words, sources in index:
         shared = card_words & words
         if len(shared) < MIN_ATTRIBUTION_WORDS:
             continue
         score = (sum(weights.get(word, 0.0) for word in shared), len(shared))
         if best is None or score > best_score:
-            best, best_score = fields, score
-    if best:
-        return {**best, "source_chunk_ids": list(best["source_chunk_ids"])}
-    return {"topic_id": DOCUMENT_TOPIC_ID, "topic_name": fallback_name, "subtopic_id": None, "subtopic_name": None,
-            "source_chunk_ids": []}
+            best, best_score = sources, score
+    return list(best or [])
 
 
 # ---- Generation -------------------------------------------------------------------------------------
@@ -510,47 +474,32 @@ class _Generation:
 
 
 def _cache_identity(owner_id: str, document_id: str, document: dict, public_model: str, runtime_model: str,
-                    language: str, version: str, topic_ids: list[str]) -> dict:
+                    language: str) -> dict:
     return {
         "owner_id": owner_id, "document_id": document_id, "document_hash": document.get("hash") or "",
-        "topic_schema_version": int(document.get("topic_schema_version") or 0),
-        "flashcard_version": version, "model_id": public_model, "runtime_model": runtime_model,
-        "topic_ids": topic_ids, "flashcard_language": language,
+        "flashcard_version": FLASHCARD_VERSION, "model_id": public_model, "runtime_model": runtime_model,
+        "flashcard_language": language,
     }
 
 
-def generate_flashcards(owner_id: str, document_id: str, topic_ids: list[str] | None = None,
-                        model_id: str | None = None, language: str | None = None, cache_only: bool = False,
-                        regenerate: bool = False) -> dict:
+def generate_flashcards(owner_id: str, document_id: str, model_id: str | None = None, language: str | None = None,
+                        cache_only: bool = False, regenerate: bool = False) -> dict:
     """The document's flashcard set: a saved compatible set when there is one (no LLM call), otherwise a new
-    document-based set. `topic_ids` only selects which saved topic-based (v3) set counts as compatible;
-    new cards always cover the whole document."""
+    set covering the whole document."""
     total_started = time.perf_counter()
     document = get_indexed_document(owner_id, document_id)
     if not document:
         raise ValueError("Document not found.")
-    topics = [topic for topic in document.get("topics") or [] if topic.get("topic_id")]
-    topic_by_id = {str(topic["topic_id"]): topic for topic in topics}
-    requested_topic_ids = list(dict.fromkeys(str(value) for value in topic_ids or []))
-    if any(topic_id not in topic_by_id for topic_id in requested_topic_ids):
-        raise ValueError("One or more selected topics are not part of this document.")
     public_model = model_id or DEFAULT_GENERATION_MODEL
     runtime_model = resolve_generation_model(public_model)
     requested_language = str(language or DEFAULT_FLASHCARD_LANGUAGE).strip().lower()
     if requested_language not in FLASHCARD_LANGUAGES:
         raise ValueError("language must be one of auto, english, or vietnamese.")
-    identity = _cache_identity(owner_id, document_id, document, public_model, runtime_model, requested_language,
-                               FLASHCARD_VERSION, DOCUMENT_SCOPE)
+    identity = _cache_identity(owner_id, document_id, document, public_model, runtime_model, requested_language)
     if not regenerate:
-        # A topic-based v3 set was saved for the selected topics in document order (all topics by default).
-        legacy_topic_ids = [str(topic["topic_id"]) for topic in topics
-                            if not requested_topic_ids or str(topic["topic_id"]) in requested_topic_ids]
-        for lookup in (identity, *(_cache_identity(owner_id, document_id, document, public_model, runtime_model,
-                                                    requested_language, version, legacy_topic_ids)
-                                   for version in PREVIOUS_FLASHCARD_VERSIONS)):
-            cached = get_compatible_flashcards(lookup)
-            if cached:
-                return {**cached, **lookup, "cache_hit": True, "llm_calls": 0}
+        cached = get_compatible_flashcards(identity)
+        if cached:
+            return {**cached, **identity, "cache_hit": True, "llm_calls": 0}
         if cache_only:
             # The screen only asks "do these cards exist?": answer without generating anything.
             return {"status": "not_generated", "document_id": document_id, "model_id": public_model,
@@ -593,30 +542,11 @@ def generate_flashcards(owner_id: str, document_id: str, topic_ids: list[str] | 
               + " ".join(f"{key}={value}" for key, value in metrics.items()))
         raise FlashcardGenerationError(message, reason="no_valid_cards")
 
-    # The title the UI shows for a document is its file name (the document_id).
-    fallback_name = str(document.get("title") or "").strip() or document_id
-    index = label_index(chunks, topics, fallback_name)
+    index = chunk_index(chunks)
     weights = word_weights(index)
-    labeled = [{**card, **attribute_card(card, index, fallback_name, weights)} for card in cards]
-    saved = save_flashcards(identity, labeled)
+    sourced = [{**card, "source_chunk_ids": card_sources(card, index, weights)} for card in cards]
+    saved = save_flashcards(identity, sourced)
     metrics["total_ms"] = round((time.perf_counter() - total_started) * 1000)
     print(f"[flashcards] owner={owner_id} document={document_id} model={public_model} "
           + " ".join(f"{key}={value}" for key, value in metrics.items()))
     return {**saved, **identity, "cache_hit": False, "llm_calls": generation.calls, "metrics": metrics}
-
-
-def authoritative_card_fields(owner_id: str, document_id: str, topic_id: str,
-                              subtopic_id: str | None = None) -> dict:
-    document = get_indexed_document(owner_id, document_id)
-    if not document:
-        raise ValueError("Document not found.")
-    topic = next((item for item in document.get("topics") or [] if str(item.get("topic_id")) == topic_id), None)
-    if not topic:
-        raise ValueError("Topic not found.")
-    subtopic = None
-    if subtopic_id:
-        subtopic = next((item for item in topic.get("subtopics") or [] if str(item.get("subtopic_id")) == subtopic_id), None)
-        if not subtopic:
-            raise ValueError("Subtopic not found.")
-    return {"topic_id": topic_id, "topic_name": str(topic.get("name") or topic_id),
-            "subtopic_id": subtopic_id, "subtopic_name": str(subtopic.get("name") or subtopic_id) if subtopic else None}

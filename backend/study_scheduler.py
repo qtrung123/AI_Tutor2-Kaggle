@@ -82,7 +82,6 @@ class SchedulerConfig:
     final_review_window_days: int = 2     # final review within this many days before the deadline
     # A strong score (>= 80%) gets a second, lighter spaced review this many intervals after the first.
     second_review_interval_factor: int = 2
-    weak_topics_in_message: int = 3       # weak topic names quoted in a session message
     # A quiz/quiz_retry inside the final-review window already is final retrieval: a separate final
     # review is only added on a LATER day, and is dropped (satisfied) when no later slot exists.
     retrieval_activities: tuple = ("quiz", "quiz_retry")
@@ -90,7 +89,7 @@ class SchedulerConfig:
     default_horizon_days: int = 14        # horizon for plans without deadlines
     max_horizon_days: int = 42
     # Length of a NEW session per activity, in minutes -- the single source for these numbers
-    # (Study Preferences will override this dict). "review" is a weak-topic / spaced review;
+    # (Study Preferences will override this dict). "review" is a review of missed material / spaced review;
     # "final_review" the review right before a deadline; "light_review" the lighter spaced
     # repetition after a strong score. Never below MIN_SESSION_MINUTES (20).
     # Existing sessions keep their own saved length: they are never resized from here.
@@ -147,7 +146,7 @@ class _Step:
     latest: date
     gap_days: int = 0         # minimum days after the previous placed step of the same document
     artifact_id: str | None = None
-    metadata: dict = field(default_factory=dict)   # facts behind the step (score, weak topics, preparation)
+    metadata: dict = field(default_factory=dict)   # facts behind the step (score, preparation)
     # A combined step: its two activities in order, as (activity_type, minutes, artifact_id); () = single.
     parts: tuple = ()
 
@@ -262,11 +261,10 @@ def _build_steps(material: MaterialContext, today: date, horizon_end: date, utc_
     - quiz attempted, < 40%      -> relearn the foundations first: re-read the summary (generated
                                     when missing), then flashcard review + flashcard recall practice
                                     (or create flashcards when there is no set), then a quiz retry;
-    - quiz attempted, 40-59%     -> weak-topic review, flashcard recall practice (with flashcards),
-                                    then a quiz retry on a later day;
-    - quiz attempted, 60-79%     -> review of the incorrect topics, practice, then reassessment;
-    - quiz attempted, >= 80%     -> lighter spaced repetition (a weak-topic review instead when
-                                    topic mastery still shows a clearly weak topic);
+    - quiz attempted, 40-59%     -> review of the missed questions, flashcard recall practice (with
+                                    flashcards), then a quiz retry on a later day;
+    - quiz attempted, 60-79%     -> review of the incorrect answers, practice, then reassessment;
+    - quiz attempted, >= 80%     -> lighter spaced repetition;
     - quiz created, not attempted -> read the summary / practice the flashcards not studied yet,
                                     then the initial quiz;
     - no quiz yet                -> learn the material first (summary, then flashcards), then create
@@ -278,7 +276,7 @@ def _build_steps(material: MaterialContext, today: date, horizon_end: date, utc_
     assumes a resource that does not exist: a missing summary / flashcard set / quiz is an explicit
     preparation step ("generate", "create") whose session opens that tool's create state -- the
     planner itself never generates anything, and a new quiz (built from the flashcards, which come
-    first) is only ever created in the Quiz tab. Weak-topic reviews open whatever the document has
+    first) is only ever created in the Quiz tab. Reviews open whatever the document has
     (see study_plan_api_service._session_tool). Recall practice uses the flashcards themselves: the
     planner no longer schedules new written (short answer) quizzes."""
     state = material.state
@@ -312,9 +310,6 @@ def _build_steps(material: MaterialContext, today: date, horizon_end: date, utc_
     # Recall practice is only possible from a persisted, usable flashcard set.
     has_cards = bool(state.flashcards.available and state.flashcards.card_count)
     done = set(state.completed_activities)
-    weak = tuple(state.weak_topics)
-    weak_names = [topic.name for topic in weak[:config.weak_topics_in_message]]
-    topics_text = ", ".join(weak_names)
 
     def recall_practice(earliest=today, gap=0, metadata=None) -> _Step:
         return step("flashcards", REASON_RETRIEVAL_PRACTICE,
@@ -372,25 +367,22 @@ def _build_steps(material: MaterialContext, today: date, horizon_end: date, utc_
     elif code in ("low_quiz_score", "moderate_quiz_score", "strong_quiz_score"):
         result = quiz.latest_completed
         due = review_due(result.percentage)
-        facts = {"percentage": result.percentage, "quiz_id": result.quiz_id,
-                 "weak_topics": [{"topic_id": t.topic_id, "name": t.name, "severity": t.severity} for t in weak]}
+        facts = {"percentage": result.percentage, "quiz_id": result.quiz_id}
         scored = f'Latest quiz on "{title}" scored {result.percentage:g}%'
         if code == "low_quiz_score" and result.percentage < config.foundational_relearn_below:
-            # Very weak: relearn the foundations from the summary, then flashcards (the weak-topic
-            # review of an existing set plus recall practice, or a new set to practice), then a retry.
+            # Very weak: relearn the foundations from the summary, then flashcards (a review of an
+            # existing set plus recall practice, or a new set to practice), then a retry.
             stage = {**facts, "learning_stage": "very_low_score"}
-            on = f" on {topics_text}" if weak_names else ""
             if state.summary.available:
                 steps.append(step("summary", REASON_LOW_QUIZ_SCORE,
-                                  f"{scored}: relearn the foundations -- re-read the summary{on}.", "review",
+                                  f"{scored}: relearn the foundations -- re-read the summary.", "review",
                                   earliest=due, metadata=stage))
             else:
                 steps.append(step("summary", REASON_LOW_QUIZ_SCORE,
-                                  f"{scored}: relearn the foundations -- generate the summary and read it{on}.",
+                                  f"{scored}: relearn the foundations -- generate the summary and read it.",
                                   "review", earliest=due, metadata={**stage, "preparation": "generate_summary"}))
             if has_cards:
-                focus = f"practice your weak topics ({topics_text})" if weak_names else "practice the key points"
-                steps.append(step("review", REASON_LOW_QUIZ_SCORE, f"{scored}: {focus} with your flashcards.",
+                steps.append(step("review", REASON_LOW_QUIZ_SCORE, f"{scored}: practice the key points with your flashcards.",
                                   "review", metadata=stage))
                 steps.append(recall_practice(metadata=stage))
             else:
@@ -400,22 +392,20 @@ def _build_steps(material: MaterialContext, today: date, horizon_end: date, utc_
             steps.append(step("quiz_retry", REASON_LOW_QUIZ_SCORE, f"{scored}: retake a quiz.", "review",
                               gap=config.low_score_retry_gap_days, artifact=result.quiz_id, metadata=stage))
         elif code == "low_quiz_score":
-            # Below 60%: weak-topic review first, recall practice, then a retry on a later day.
-            focus = f"review your weak topics ({topics_text})" if weak_names else "review the questions you missed"
+            # Below 60%: review the missed questions first, recall practice, then a retry on a later day.
             stage = {**facts, "learning_stage": "low_score"}
-            steps.append(step("review", REASON_LOW_QUIZ_SCORE, f"{scored}: {focus}.", "review", earliest=due,
+            steps.append(step("review", REASON_LOW_QUIZ_SCORE, f"{scored}: review the questions you missed.", "review", earliest=due,
                               metadata=stage))
             if has_cards:
                 steps.append(recall_practice(metadata=stage))
             steps.append(step("quiz_retry", REASON_LOW_QUIZ_SCORE, f"{scored}: retake a quiz.", "review",
                               gap=config.low_score_retry_gap_days, artifact=result.quiz_id, metadata=stage))
         elif code == "moderate_quiz_score":
-            # 60-79%: review the incorrect topics, practice, then reassess. The final review
+            # 60-79%: review the incorrect answers, practice, then reassess. The final review
             # subsumes a review that would land inside its window anyway.
             stage = {**facts, "learning_stage": "moderate_score"}
             if final_start is None or due < final_start:
-                focus = f"review the topics you got wrong ({topics_text})" if weak_names else "review the questions you got wrong"
-                steps.append(step("review", REASON_REVIEW_DUE, f"{scored}: {focus}.", "review", earliest=due,
+                steps.append(step("review", REASON_REVIEW_DUE, f"{scored}: review the questions you got wrong.", "review", earliest=due,
                                   metadata=stage))
             practice_gap = 1 if has_cards and config.moderate_retry_gap_days > 1 else 0
             if has_cards:
@@ -424,14 +414,10 @@ def _build_steps(material: MaterialContext, today: date, horizon_end: date, utc_
                               earliest=due, gap=config.moderate_retry_gap_days - practice_gap, artifact=result.quiz_id,
                               metadata=stage))
         else:
-            # >= 80%: lighter spaced repetition -- unless topic mastery still shows a clearly weak topic.
-            high = [t.name for t in weak if t.severity == "high"][:config.weak_topics_in_message]
+            # >= 80%: lighter spaced repetition.
             stage = {**facts, "learning_stage": "strong_score"}
             if final_start is not None and due >= final_start:
                 pass   # the final review covers it
-            elif high:
-                steps.append(step("review", REASON_REVIEW_DUE, f'{scored}, but {", ".join(high)} is still weak: review it.',
-                                  "review", earliest=due, metadata=stage))
             else:
                 steps.append(step("review", REASON_REVIEW_DUE, f'Spaced review of "{title}" ({scored.split(" scored ")[1]} last time).',
                                   "review", earliest=due, metadata=stage, variant="light_review"))

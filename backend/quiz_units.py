@@ -409,7 +409,7 @@ def detect_quiz_language(texts: list[str], structure_labels: list[str] | tuple =
     """The ONE canonical language of a quiz: the document's PRIMARY/SOURCE language (deterministic,
     before any model call). Returns {"detected_language", "detection_basis", vote counters}.
 
-    1. structural -- the document title, topic and subtopic names: with >= 2 confident labels and a
+    1. structural -- the given structural labels (the live path passes the document title): with >= 2 confident labels and a
        clear (>= 2/3) winner, that language. Headings are written in the source language even when
        every paragraph is followed by its translation.
     2. bilingual_order -- body sentences in original order, a sentence directly followed by one in

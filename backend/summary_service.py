@@ -2,7 +2,7 @@
 
 A document that fits one part is summarized by a single call (overview, sections, key takeaways). A longer
 one is cut into consecutive parts, one call each, plus one short call that writes the overview and takeaways
-from the finished notes. Extracted topics and their boundaries are not used.
+from the finished notes.
 
 The model replies in plain Markdown, not JSON (see backend/summary_document.py for parsing). A failed or
 cut-off reply is retried for that piece of text only, then in two halves; nothing is saved unless every part
@@ -14,8 +14,7 @@ import time
 
 from backend.llm_backend import ChatOllama
 
-from backend.assessment_planner import _clip_to_boundary
-from backend.document_retrieval import get_document_chunks, get_topic_chunks
+from backend.document_retrieval import get_document_chunks
 from backend.indexed_document_store import get_indexed_document
 from backend.model_registry import resolve_generation_model
 from backend.prompt_loader import load_prompt, render_prompt
@@ -27,11 +26,8 @@ from backend.summary_noise import drop_repeated_page_edge_lines
 from backend.summary_store import get_compatible_summary, save_summary
 from config import DEFAULT_GENERATION_MODEL, GENERATION_KEEP_ALIVE
 
-# v8: document-based Markdown notes. Topic-based v4-v7 summaries are not listed below, so a document's
-# summary is regenerated once.
+# v8: document-based Markdown notes.
 SUMMARY_VERSION = "document_summary_v8_source_order_markdown"
-# Earlier format a structured document's saved summary is still served in (see accepted_summary_versions).
-PREVIOUS_STRUCTURED_SUMMARY_VERSIONS = ("full_document_summary_v3_structured_study_notes_low_value_filter",)
 
 # One call reads at most SUMMARY_PART_CHARS of text. Even at one token per character (far above English
 # or Vietnamese text) the text, the instructions and the reserved reply fit the context window, so Ollama
@@ -53,69 +49,6 @@ _NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)*")
 MIN_SECTION_WORD_SUPPORT = 0.3
 
 
-def _subtopic_pieces(fragment: dict, subtopics: list[dict]) -> list[tuple[int, int, str]]:
-    """Split one page-local fragment, in source order, at its subtopic boundaries: (start, end, subtopic_id),
-    with "" for topic-level text between or around subtopics."""
-    start = int(fragment["metadata"]["start_index"])
-    end = start + len(fragment["content"])
-    spans = []
-    for subtopic in subtopics:
-        clipped, _overlap = _clip_to_boundary(fragment, subtopic["boundary"])
-        if clipped:
-            spans.append((int(clipped["metadata"]["evidence_char_start"]), int(clipped["metadata"]["evidence_char_end"]),
-                          str(subtopic.get("subtopic_id") or "")))
-    pieces, cursor = [], start
-    for span_start, span_end, subtopic_id in sorted(spans):
-        if span_start > cursor:
-            pieces.append((cursor, span_start, ""))
-        span_start = max(span_start, cursor)
-        if span_end > span_start:
-            pieces.append((span_start, span_end, subtopic_id))
-            cursor = span_end
-    if cursor < end:
-        pieces.append((cursor, end, ""))
-    return pieces
-
-
-def _summary_topic_evidence(document_id: str, topic: dict, owner_id: str) -> list[dict]:
-    """Contiguous topic evidence, read by Flashcards (the Summary itself no longer uses topics): every
-    character of the topic's boundary, once, in source order.
-
-    Quiz/Flashcards' membership seeds (get_schema_topic_evidence) repeat the CHUNK_OVERLAP text of
-    consecutive chunks, drop a chunk's topic-level text when the chunk also touches a subtopic, and label
-    fragments with the chunk's primary subtopic. Notes need contiguous text instead, so each chunk is
-    clipped to the topic boundary, the part an earlier chunk already covered is cut off, and the rest is
-    split at subtopic boundaries and labeled with the subtopic it belongs to (TOPIC_LEVEL otherwise)."""
-    if not isinstance(topic.get("boundary"), dict):
-        return get_topic_chunks(document_id, str(topic["topic_id"]), owner_id)
-    subtopics = [item for item in topic.get("subtopics") or [] if isinstance(item.get("boundary"), dict)]
-    covered: dict[int, int] = {}   # page -> end offset already emitted (chunks arrive in source order)
-    evidence = []
-    for chunk in get_document_chunks(document_id, owner_id):
-        clipped, _overlap = _clip_to_boundary(chunk, topic["boundary"])
-        if not clipped:
-            continue
-        metadata = clipped["metadata"]
-        page = int(metadata.get("page", 0) or 0)
-        chunk_start = int((chunk.get("metadata") or {}).get("start_index", 0) or 0)
-        start = max(int(metadata["evidence_char_start"]), covered.get(page, 0))
-        end = int(metadata["evidence_char_end"])
-        if end <= start:
-            continue
-        covered[page] = end
-        content = str(chunk.get("content") or "")
-        fragment = {"content": content[start - chunk_start:end - chunk_start], "metadata": {**metadata, "start_index": start}}
-        for piece_start, piece_end, subtopic_id in _subtopic_pieces(fragment, subtopics):
-            text = content[piece_start - chunk_start:piece_end - chunk_start]
-            if text.strip():
-                evidence.append({"content": text, "metadata": {
-                    **metadata, "subtopic_id": subtopic_id, "evidence_subtopic_id": subtopic_id,
-                    "evidence_char_start": piece_start, "evidence_char_end": piece_end,
-                    "evidence_is_clipped": True,
-                }})
-    return evidence
-
-
 def _usage(response) -> dict:
     usage = dict(getattr(response, "usage_metadata", {}) or {})
     metadata = dict(getattr(response, "response_metadata", {}) or {})
@@ -124,14 +57,6 @@ def _usage(response) -> dict:
         if source in metadata and target not in usage:
             usage[target] = metadata[source]
     return usage
-
-
-def accepted_summary_versions(topics: list[dict]) -> tuple[str, ...]:
-    """The summary formats that count as this document's current summary (newest format first). The v3
-    format had no subsections for a document with one topic and no subtopics, so it does not count there."""
-    if len(topics) == 1 and not topics[0].get("subtopics"):
-        return (SUMMARY_VERSION,)
-    return (SUMMARY_VERSION, *PREVIOUS_STRUCTURED_SUMMARY_VERSIONS)
 
 
 def _used_headings_note(headings: list[str]) -> str:
@@ -306,11 +231,10 @@ def generate_document_summary(owner_id: str, document_id: str, model_id: str | N
     identity = {
         "owner_id": owner_id, "document_id": document_id,
         "document_hash": str(document.get("hash") or ""),
-        "topic_schema_version": int(document.get("topic_schema_version", 0)),
         "summary_version": SUMMARY_VERSION, "model_id": selected_model, "runtime_model": runtime_model,
     }
     if not regenerate:
-        cached = get_compatible_summary(identity, accepted_summary_versions(list(document.get("topics") or [])))
+        cached = get_compatible_summary(identity)
         if cached:
             cached["cache_hit"] = True
             return cached

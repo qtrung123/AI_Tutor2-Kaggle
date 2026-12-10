@@ -74,11 +74,6 @@ class HashingEmbeddings:
         return self._vector(text)
 
 
-def _no_llm_refiner(_model):
-    def refine(_payload):
-        raise RuntimeError("LLM refinement is not used in tests")
-    return refine
-
 
 class FakeChat:
     def __init__(self, **_kwargs):
@@ -93,9 +88,9 @@ class FakeChat:
 class VectorFilterTests(unittest.TestCase):
     def test_app_filters_translate_to_owner_scoped_sql(self):
         clauses, params = vector_store._where(
-            {"$and": [{"owner_id": "u1"}, {"document_id": {"$in": ["a.pdf", "b.pdf"]}}, {"topic_id": "t1"}]})
-        self.assertEqual(clauses, ["owner_id = ?", "document_id IN (?,?)", "metadata_json->>'topic_id' = ?"])
-        self.assertEqual(params, ["u1", "a.pdf", "b.pdf", "t1"])
+            {"$and": [{"owner_id": "u1"}, {"document_id": {"$in": ["a.pdf", "b.pdf"]}}, {"content_type": "figure"}]})
+        self.assertEqual(clauses, ["owner_id = ?", "document_id IN (?,?)", "metadata_json->>'content_type' = ?"])
+        self.assertEqual(params, ["u1", "a.pdf", "b.pdf", "figure"])
         self.assertEqual(vector_store._where({"owner_id": "u1"}), (["owner_id = ?"], ["u1"]))
 
     def test_unsupported_filters_are_rejected(self):
@@ -217,7 +212,6 @@ class DurableDocumentTests(unittest.TestCase):
         self.stack.enter_context(patch.object(ingest, "VECTORSTORE_DIR", Path(self.temp.name) / "vectorstore"))
         self.stack.enter_context(patch.object(document_storage, "_http_transport", self.storage.transport))
         self.stack.enter_context(patch.object(vector_store, "_embeddings", lambda: self.embeddings))
-        self.stack.enter_context(patch.object(ingest, "ollama_heading_refiner", _no_llm_refiner))
         self.stack.enter_context(patch.object(rag_service, "ChatOllama", FakeChat))
         self.stack.enter_context(patch.object(rag_service, "resolve_generation_model", lambda model_id=None: "test-model"))
         self.stack.enter_context(patch.object(db, "_schema_ready", set()))

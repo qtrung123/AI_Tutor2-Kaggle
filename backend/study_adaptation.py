@@ -9,7 +9,7 @@ Rules
   change. Completed / in-progress / skipped / missed / rescheduled rows and anything already
   under way are history: they are never touched and they keep occupying their time.
 - The steps a document still needs come from the scheduler itself (study_scheduler._build_steps,
-  i.e. the same state-based rules: low score -> weak-topic review + quiz_retry, moderate -> review
+  i.e. the same state-based rules: low score -> review + quiz_retry, moderate -> review
   + later retry, strong -> lighter review pushed out, final review before the deadline). Existing sessions
   are matched to those steps first; only what no longer fits is moved, only what is missing is
   added, and only what is truly obsolete is cancelled.
@@ -261,7 +261,7 @@ def _matches(step: _Step, session: dict) -> bool:
         # A combined session is the step of the same two activities, and only that step.
         return step.key == combined.activity_key(session["activity_type"], session.get("steps"))
     if step.activity_type == "review" and step.kind == "review" and session["activity_type"] == "flashcards":
-        # Flashcard practice already planned is a valid weak-topic / spaced review: keep it.
+        # Flashcard practice already planned is a valid review / spaced review: keep it.
         return session.get("reason") != REASON_FINAL_REVIEW
     if step.activity_type == "flashcards" and session["activity_type"] == "written_quiz":
         # A Written Quiz planned before recall practice moved to the flashcards still covers it.

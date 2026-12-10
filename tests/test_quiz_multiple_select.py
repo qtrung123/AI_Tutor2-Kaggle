@@ -20,7 +20,7 @@ from backend.quiz_attempt_service import option_answers_correct
 from backend.quiz_service import _generate_quiz_from_units
 from backend.quiz_units import QUIZ_TOTAL_DEADLINE_S, candidate_target
 
-DOCUMENT = {"id": "lecture.pdf", "title": "Lecture", "hash": "hash", "topic_schema_version": 2}
+DOCUMENT = {"id": "lecture.pdf", "title": "Lecture", "hash": "hash"}
 
 
 class ScoringTests(unittest.TestCase):
@@ -159,7 +159,7 @@ class SingleChoiceOnlyEngineTests(unittest.TestCase):
             patch.object(quiz_service, "save_quiz", side_effect=lambda _d, _x, quiz, _o: quiz),
         ):
             return _generate_quiz_from_units(
-                document=DOCUMENT, scope="document", scope_topic_id="document", scope_topic_name="Entire document",
+                document=DOCUMENT,
                 chunks=make_chunks(12, 2), difficulty="easy", owner_id="owner", model_id="qwen-test",
                 regenerate=False, question_count=question_count,
             )
@@ -212,7 +212,7 @@ class NoReservedBudgetTests(unittest.TestCase):
             patch.object(quiz_service, "save_quiz", side_effect=lambda _d, _x, quiz, _o: quiz),
         ):
             quiz = _generate_quiz_from_units(
-                document=DOCUMENT, scope="document", scope_topic_id="document", scope_topic_name="Entire document",
+                document=DOCUMENT,
                 chunks=make_chunks(12, 2), difficulty="easy", owner_id="owner", model_id="qwen-test",
                 regenerate=False, question_count=12,
             )
@@ -225,11 +225,10 @@ class NoReservedBudgetTests(unittest.TestCase):
 
 class LiveEntryPointTests(unittest.TestCase):
     def test_normal_quiz_is_single_choice_only_with_create_quiz_unchanged(self):
-        document = {**DOCUMENT, "topics": []}
+        document = dict(DOCUMENT)
         FakeModel.reset([{"questions": candidates(range(min(16, candidate_target(12))))}])
         with (
             patch.object(quiz_service, "_document_lookup", return_value={DOCUMENT["id"]: document}),
-            patch.object(quiz_service, "invalidate_document_quizzes_for_topic_schema"),
             patch.object(quiz_service, "get_quiz", return_value=None),
             patch.object(quiz_service, "get_document_chunks", return_value=make_chunks(12, 2)),
             patch.object(quiz_service, "ChatOllama", FakeModel),

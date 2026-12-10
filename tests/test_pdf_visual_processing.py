@@ -198,7 +198,7 @@ class EnrichmentTests(Base):
         self.document_id = f"{self.dir.name}.pdf"
         self.file_hash = f"hash-{self.dir.name}"
         indexed_document_store.upsert_indexed_document(OWNER, self.document_id, {
-            "hash": self.file_hash, "chunks": 1, "path": str(self.path), "topic_schema_version": 1,
+            "hash": self.file_hash, "chunks": 1, "path": str(self.path),
             "visual_status": "pending",
         })
         self.addCleanup(indexed_document_store.delete_indexed_document, OWNER, self.document_id)
@@ -398,11 +398,10 @@ class FailureIsolationTests(Base):
         self.assertEqual(calls, ["bad.pdf", "next.pdf"])
 
     def index(self, path, schedule_side_effect=None):
-        """The real index_files() with stand-ins for the embedding model and heading refiner only."""
+        """The real index_files() with a stand-in for the embedding model only."""
         store = FakeVectorStore()
         store.delete = lambda ids=None: None
         with patch.object(ingest, "get_vectorstore", return_value=store), \
-                patch.object(ingest, "ollama_heading_refiner", return_value=lambda _payload: []), \
                 patch.object(ingest, "migrate_legacy_vector_ownership"), \
                 patch.object(visual_enrichment, "schedule", side_effect=schedule_side_effect) as schedule, \
                 patch.object(pdf_ocr, "recover_scanned_pages", wraps=lambda p, d, o, h: d):
@@ -452,7 +451,7 @@ class IntegrationBoundaryTests(unittest.TestCase):
         self.assertEqual(_build_citations([figure])[0]["title"], "net.pdf")
         self.assertIn("Page: 4", format_docs([figure]))
 
-    def test_stale_topic_refresh_ignores_figure_vectors(self):
+    def test_figure_vector_ids_are_recognised(self):
         self.assertTrue(ingest.is_visual_vector_id("owner_abc_visual_1000000"))
         self.assertFalse(ingest.is_visual_vector_id("owner_abc_12"))
 

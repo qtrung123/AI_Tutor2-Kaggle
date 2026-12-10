@@ -4,7 +4,7 @@ import shutil
 import unittest
 
 from backend.summary_document import merge_sections, parse_notes, rename_repeated_headings, repeated_headings, stored_sections
-from test_summary_generic_topic_ui import render, texts
+from test_summary_render_ui import render, texts
 
 REPLY = """Here are the notes:
 

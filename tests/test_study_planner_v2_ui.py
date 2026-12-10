@@ -47,9 +47,9 @@ window.fetch = async (input, init = {}) => {
   const body = init.body ? JSON.parse(init.body) : null;
   if (p.startsWith("/api/planner")) P.calls.push(method + " " + p);
   if (p === "/api/documents") return json([
-    {id: "mkt.pdf", title: "Marketing", chunks: 12, topics: [{topic_id: "t1", name: "Branding"}], topic_schema_version: 2},
-    {id: "stats.pdf", title: "Statistics", chunks: 12, topics: [{topic_id: "t2", name: "Regression"}], topic_schema_version: 2},
-    {id: "pbi.pdf", title: "PowerBI", chunks: 12, topics: [], topic_schema_version: 2}]);
+    {id: "mkt.pdf", title: "Marketing", chunks: 12},
+    {id: "stats.pdf", title: "Statistics", chunks: 12},
+    {id: "pbi.pdf", title: "PowerBI", chunks: 12}]);
   if (p === "/api/planner/availability" && method === "GET") return json(P.availability);
   if (p === "/api/planner/availability" && method === "POST") { P.availability.push({...body, availability_id: "a" + P.availability.length}); return json(P.availability); }
   if (p === "/api/planner/availability/remove") {

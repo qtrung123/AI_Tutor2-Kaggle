@@ -29,8 +29,6 @@ def _initialize_schema(connection: db.Connection) -> None:
             file_hash TEXT NOT NULL,
             chunk_count INTEGER NOT NULL,
             storage_path TEXT NOT NULL,
-            topic_schema_version INTEGER NOT NULL,
-            topics_json TEXT NOT NULL DEFAULT '[]',
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
             PRIMARY KEY (owner_id, document_id),
@@ -74,15 +72,13 @@ def _initialize_schema(connection: db.Connection) -> None:
                 """
                 INSERT INTO indexed_documents (
                     owner_id, document_id, display_name, file_hash, chunk_count,
-                    storage_path, topic_schema_version, topics_json, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    storage_path, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT DO NOTHING
                 """,
                 (
                     LEGACY_USER_ID, document_id, document_id, str(info.get("hash", "")),
-                    int(info.get("chunks", 0)), str(info.get("path", document_id)),
-                    int(info.get("topic_schema_version", 0)),
-                    json.dumps(info.get("topics") or [], ensure_ascii=False), now, now,
+                    int(info.get("chunks", 0)), str(info.get("path", document_id)), now, now,
                 ),
             )
         connection.execute(
@@ -106,22 +102,9 @@ def _row_to_document(row) -> dict:
         "owner_id": row["owner_id"], "document_id": row["document_id"],
         "display_name": row["display_name"], "hash": row["file_hash"],
         "chunks": row["chunk_count"], "path": row["storage_path"],
-        "topic_schema_version": row["topic_schema_version"],
-        "topics": json.loads(row["topics_json"] or "[]"),
         "object_path": row["object_path"], "object_bucket": row["object_bucket"],
         "subject_id": row["subject_id"], "visual_status": row["visual_status"],
     }
-
-
-def list_stale_topic_documents(current_topic_schema_version: int) -> list[dict]:
-    """Every owner's documents whose stored topics predate the current topic extractor schema."""
-    initialize_indexed_document_store()
-    with _connect() as connection:
-        rows = connection.execute(
-            "SELECT * FROM indexed_documents WHERE topic_schema_version < ? ORDER BY owner_id, document_id",
-            (int(current_topic_schema_version),),
-        ).fetchall()
-    return [_row_to_document(row) for row in rows]
 
 
 def get_indexed_document(owner_id: str, document_id: str) -> dict | None:
@@ -141,22 +124,19 @@ def upsert_indexed_document(owner_id: str, document_id: str, info: dict) -> dict
             """
             INSERT INTO indexed_documents (
                 owner_id, document_id, display_name, file_hash, chunk_count, storage_path,
-                topic_schema_version, topics_json, created_at, updated_at, object_path, object_bucket, visual_status
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                created_at, updated_at, object_path, object_bucket, visual_status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(owner_id, document_id) DO UPDATE SET
                 display_name=excluded.display_name, file_hash=excluded.file_hash,
                 chunk_count=excluded.chunk_count, storage_path=excluded.storage_path,
-                topic_schema_version=excluded.topic_schema_version,
-                topics_json=excluded.topics_json, updated_at=excluded.updated_at,
+                updated_at=excluded.updated_at,
                 object_path=COALESCE(excluded.object_path, indexed_documents.object_path),
                 object_bucket=COALESCE(excluded.object_bucket, indexed_documents.object_bucket),
                 visual_status=COALESCE(excluded.visual_status, indexed_documents.visual_status)
             """,
             (
                 owner_id, document_id, info.get("display_name") or document_id,
-                str(info.get("hash", "")), int(info.get("chunks", 0)), str(info.get("path", "")),
-                int(info.get("topic_schema_version", 0)),
-                json.dumps(info.get("topics") or [], ensure_ascii=False), now, now,
+                str(info.get("hash", "")), int(info.get("chunks", 0)), str(info.get("path", "")), now, now,
                 info.get("object_path") or None, info.get("object_bucket") or None, info.get("visual_status"),
             ),
         )

@@ -23,7 +23,7 @@ QWEN = "hf.co/bartowski/Qwen2.5-7B-Instruct-GGUF:Q4_K_M"
 DEEPSEEK = "hf.co/bartowski/DeepSeek-R1-Distill-Qwen-14B-GGUF:Q4_K_M"
 QWEN_INFO = {"model_id": "qwen-2.5-7b", "name": "Qwen2.5-7B-Instruct", "quantization": "Q4_K_M"}
 DEEPSEEK_INFO = {"model_id": "deepseek-r1-14b", "name": "DeepSeek-R1-Distill-Qwen-14B", "quantization": "Q4_K_M"}
-DOCUMENT = {"id": "lecture.pdf", "title": "Lecture", "hash": "hash", "topic_schema_version": 2}
+DOCUMENT = {"id": "lecture.pdf", "title": "Lecture", "hash": "hash"}
 
 
 class DescribeGenerationModelTests(unittest.TestCase):
@@ -59,7 +59,7 @@ class QuizRecordsItsModelTests(unittest.TestCase):
             patch.object(quiz_service, "save_quiz", side_effect=lambda _d, _x, quiz, _o: quiz),
         ):
             return _generate_quiz_from_units(
-                document=DOCUMENT, scope="document", scope_topic_id="document", scope_topic_name="Entire document",
+                document=DOCUMENT,
                 chunks=make_chunks(12, 2), difficulty="easy", owner_id="owner", model_id=model_reference,
                 regenerate=False, question_count=12,
             )

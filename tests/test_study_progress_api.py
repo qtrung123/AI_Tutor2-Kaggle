@@ -5,8 +5,8 @@ import unittest
 
 from fastapi.testclient import TestClient
 
-from planner_fixtures import SCHEMA, PlannerDatabaseMixin
-from backend import quiz_store, study_planner_store
+from planner_fixtures import PlannerDatabaseMixin
+from backend import study_planner_store
 from backend.main import app
 
 PASSWORD = "long-password-x"
@@ -35,8 +35,6 @@ class StudyProgressApiTests(PlannerDatabaseMixin, unittest.TestCase):
 
     def quiz(self, document_id, quiz_id, score, completed_at):
         self.add_quiz(self.alice, document_id, quiz_id)
-        with quiz_store._connect() as connection:   # a real quiz belongs to the document's current topic map
-            connection.execute("UPDATE quizzes SET topic_schema_version=? WHERE quiz_id=?", (SCHEMA, quiz_id))
         self.add_attempt(self.alice, document_id, quiz_id, score=score, answered=10, completed=True,
                          completed_at=completed_at)
 

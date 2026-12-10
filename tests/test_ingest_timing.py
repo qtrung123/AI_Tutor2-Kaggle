@@ -1,8 +1,8 @@
 """PDF-PERF-2: opt-in stage timing for upload/indexing (backend/perf_timing.StageTimer).
 
 Off by default (no lines, shared no-op stage context). With AI_TUTOR_PERF_TIMING=1 the real upload
-route and the real index_files() -- with stand-ins for storage, the embedding model, PostgreSQL and
-the Qwen heading refiner -- print one [ingest] line per file and one [upload] line per request,
+route and the real index_files() -- with stand-ins for storage, the embedding model and PostgreSQL --
+print one [ingest] line per file and one [upload] line per request,
 holding only stage times and counts: never file names, document/user ids or content.
 """
 
@@ -19,7 +19,7 @@ from unittest.mock import patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from backend import document_storage, ingest, perf_timing, topic_extractor, vector_store
+from backend import document_storage, ingest, perf_timing, vector_store
 from backend.api import documents as documents_api
 from backend.api.deps import require_current_user
 
@@ -32,7 +32,7 @@ TEXT = "\n".join([
     "Virtual Address Translation",
     "The page table translates virtual pages to physical frames. " * 40,
 ])
-EMBED_SECONDS, STORAGE_SECONDS, REFINE_SECONDS = 0.05, 0.03, 0.02
+EMBED_SECONDS, STORAGE_SECONDS = 0.05, 0.03
 LINE = re.compile(r"^\[(ingest|upload)\] .*$", re.M)
 
 
@@ -85,13 +85,6 @@ def fake_pgvector_store():
     return store
 
 
-def fake_refiner_factory(_model):
-    def refine(payload):
-        time.sleep(REFINE_SECONDS)
-        return []   # rejected by validation -> deterministic topics, like a truncated Qwen reply
-    return refine
-
-
 class IngestTimingTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -100,7 +93,6 @@ class IngestTimingTests(unittest.TestCase):
         self.store = fake_pgvector_store()
         self.upload_error = None
         self.indexed_registry = {}
-        topic_extractor._HIERARCHY_CACHE.clear()
 
         def storage_upload(owner_id, path, file_hash):
             time.sleep(STORAGE_SECONDS)
@@ -117,7 +109,6 @@ class IngestTimingTests(unittest.TestCase):
             patch.object(ingest, "load_indexed_files", side_effect=lambda owner_id: dict(self.indexed_registry)),
             patch.object(ingest, "has_source_vectors", return_value=True),
             patch.object(ingest, "upsert_indexed_document"),
-            patch.object(ingest, "ollama_heading_refiner", side_effect=fake_refiner_factory),
             patch.object(document_storage, "durable_storage_enabled", return_value=True),
             patch.object(document_storage, "upload", side_effect=storage_upload),
             patch.object(document_storage, "bucket_name", return_value="bucket"),
@@ -162,11 +153,11 @@ class IngestTimingTests(unittest.TestCase):
         self.assertEqual(int(ingest_line["chunks"]), body["new_chunks"])
         self.assertEqual(int(ingest_line["embedded_chunks"]), body["new_chunks"])
         self.assertEqual(self.store.connection.inserted, body["new_chunks"])
-        for stage in ("hash", "registry_lookup", "storage", "parse", "split", "topics", "refine", "vectors",
+        for stage in ("hash", "registry_lookup", "storage", "parse", "split", "vectors",
                       "embed", "insert", "stale_cleanup", "metadata"):
             self.assertIn(f"{stage}_ms", ingest_line, stage)
-        self.assertEqual((ingest_line["refine_calls"], ingest_line["refine_candidates"]), ("1", "2"))
-        self.assertNotIn("refine_ok", ingest_line)   # the stand-in reply is rejected, as a capped one would be
+        for removed in ("topics_ms", "refine_ms", "refine_calls"):   # no topic extraction during ingest
+            self.assertNotIn(removed, ingest_line)
 
         self.assertEqual(upload_line["outcome"], "ok")
         self.assertEqual((upload_line["files"], upload_line["bytes"]), ("1", str(len(TEXT.encode("utf-8")))))
@@ -182,10 +173,8 @@ class IngestTimingTests(unittest.TestCase):
                                     for m in LINE.finditer(output))
         self.assertGreaterEqual(ingest_line["embed_ms"], EMBED_SECONDS * 1000 * 0.9)
         self.assertGreaterEqual(ingest_line["storage_ms"], STORAGE_SECONDS * 1000 * 0.9)
-        self.assertGreaterEqual(ingest_line["refine_ms"], REFINE_SECONDS * 1000 * 0.9)
-        self.assertGreaterEqual(ingest_line["topics_ms"], ingest_line["refine_ms"])                 # topics includes refine
         self.assertGreaterEqual(ingest_line["vectors_ms"], ingest_line["embed_ms"] + ingest_line["insert_ms"])
-        stages = sum(value for key, value in ingest_line.items() if key not in {"total_ms", "refine_ms", "embed_ms", "insert_ms"})
+        stages = sum(value for key, value in ingest_line.items() if key not in {"total_ms", "embed_ms", "insert_ms"})
         self.assertGreaterEqual(ingest_line["total_ms"], stages)
         self.assertGreaterEqual(upload_line["index_ms"], ingest_line["total_ms"])
         self.assertGreaterEqual(upload_line["total_ms"], upload_line["index_ms"])
@@ -212,8 +201,7 @@ class IngestTimingTests(unittest.TestCase):
 
     def test_duplicate_upload_is_logged_as_skipped_without_embedding(self):
         file_hash = ingest.hashlib.sha256(TEXT.encode("utf-8")).hexdigest()
-        self.indexed_registry = {FILE_NAME: {"hash": file_hash, "chunks": 3, "object_path": "stored",
-                                             "topic_schema_version": topic_extractor.TOPIC_SCHEMA_VERSION}}
+        self.indexed_registry = {FILE_NAME: {"hash": file_hash, "chunks": 3, "object_path": "stored"}}
         response, output = self.upload(enabled=True)
         self.assertEqual(response.status_code, 200, response.text)
         ingest_line, upload_line = (fields(match.group(0)) for match in LINE.finditer(output))
@@ -244,30 +232,6 @@ class StageTimerTests(unittest.TestCase):
         with perf_timing.recording(None) as timer:
             self.assertIsNone(timer)
             self.assertIsInstance(perf_timing.stage("x"), type(perf_timing._NO_STAGE))
-
-    def test_refiner_reports_a_separate_llm_line_with_reload_and_done_reason(self):
-        class Reply:
-            content = '{"classifications": []}'
-            response_metadata = {"load_duration": 3_200_000_000, "eval_count": 500, "eval_duration": 20_000_000_000,
-                                 "done_reason": "length"}
-
-        class FakeChat:
-            def __init__(self, **kwargs):
-                self.kwargs = kwargs
-
-            def invoke(self, prompt):
-                return Reply()
-
-        output = io.StringIO()
-        with timing_env(True), redirect_stdout(output), patch("backend.llm_backend.ChatOllama", FakeChat):
-            refine = topic_extractor.ollama_heading_refiner("qwen")
-            self.assertEqual(refine({"candidates": [{"id": "h0", "heading": "Secret Heading Text"}]}), [])
-        line = output.getvalue().strip()
-        self.assertTrue(line.startswith("[llm] call=topic_refine "), line)
-        self.assertIn("load_ms=3200.0", line)
-        self.assertIn("done_reason=length", line)
-        self.assertNotIn("Secret Heading", line)
-
 
 if __name__ == "__main__":
     unittest.main()

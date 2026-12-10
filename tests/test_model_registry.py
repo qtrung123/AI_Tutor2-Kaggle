@@ -164,20 +164,14 @@ class ModelRegistryTests(unittest.TestCase):
 
     def test_quiz_calls_disable_reasoning_and_share_the_chat_residency(self):
         quiz = (ROOT / "backend" / "quiz_service.py").read_text(encoding="utf-8")
-        legacy = (ROOT / "backend" / "quiz_legacy_v2.py").read_text(encoding="utf-8")
         startup = (ROOT / "deployment" / "start_kaggle.sh").read_text(encoding="utf-8")
         notebook = (ROOT / "kaggle_run.ipynb").read_text(encoding="utf-8")
 
-        # Live pipeline (single-choice calls only; fill_blank needs no call) plus the legacy V2 engines.
+        # Live pipeline only (single-choice calls; fill_blank needs no call). The legacy V2 engines are gone.
+        self.assertFalse((ROOT / "backend" / "quiz_legacy_v2.py").exists())
         self.assertEqual(quiz.count("reasoning=False"), 1)
-        self.assertEqual(legacy.count("reasoning=False"), 6)
-        self.assertEqual(quiz.count("reasoning=False") + legacy.count("reasoning=False"), 7)
         self.assertIn("QUIZ_GENERATION_KEEP_ALIVE = GENERATION_KEEP_ALIVE", quiz)
         self.assertEqual(quiz.count("keep_alive=QUIZ_GENERATION_KEEP_ALIVE"), 1)
-        self.assertEqual(legacy.count("keep_alive=QUIZ_GENERATION_KEEP_ALIVE"), 6)
-        self.assertEqual(
-            quiz.count("keep_alive=QUIZ_GENERATION_KEEP_ALIVE") + legacy.count("keep_alive=QUIZ_GENERATION_KEEP_ALIVE"), 7
-        )
         self.assertIn('OLLAMA_GEMMA3_12B_MODEL="${OLLAMA_GEMMA3_12B_MODEL:-gemma3:12b-it-q4_K_M}"', startup)
         self.assertNotIn('"keep_alive": 0', startup)   # Qwen stays resident after the warmup
         self.assertIn('OLLAMA_QUIZ_DEFAULT_GENERATION_MODEL = \\"qwen-2.5-7b\\"', notebook)

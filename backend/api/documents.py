@@ -80,7 +80,6 @@ class DocumentSummary(BaseModel):
     id: str
     title: str
     chunks: int
-    topics: list[dict] = Field(default_factory=list)
 
 
 @router.get("/api/sources", response_model=list[SourceSummary])
@@ -210,7 +209,7 @@ async def upload_sources(
 
     Optional: `subject_id` (an existing subject of the user) or `new_subject_name` (reused when
     the user already has a subject with that name) puts the uploaded files in that subject.
-    Parsing, topic extraction and indexing are the same with or without one.
+    Parsing and indexing are the same with or without one.
     """
     if not files:
         raise HTTPException(status_code=400, detail="Upload at least one PDF or TXT file.")

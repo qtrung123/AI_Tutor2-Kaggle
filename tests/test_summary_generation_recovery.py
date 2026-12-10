@@ -60,10 +60,8 @@ class SummaryGenerationTests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.owner = auth_store.create_user("Rec", "recovery@example.com", "long-password-r")["id"]
-        # Many extracted topics: they must not influence the number of calls.
         indexed_document_store.upsert_indexed_document(self.owner, "doc.pdf", {
-            "hash": "h", "chunks": 1, "path": "doc.pdf", "topic_schema_version": 8,
-            "topics": [{"topic_id": f"topic_{n}", "name": f"Topic {n}"} for n in range(25)]})
+            "hash": "h", "chunks": 1, "path": "doc.pdf"})
 
     def run_summary(self, size, script=None, text=None):
         ScriptedLlm.script, ScriptedLlm.prompts, ScriptedLlm.clients, ScriptedLlm.temperatures = script or {}, [], [], []

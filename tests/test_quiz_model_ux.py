@@ -463,7 +463,7 @@ class WiringTests(unittest.TestCase):
         for removed in ("quizTopicSelect", "quizTopicField", "updateTopicOptions", "updateAssessmentScope", "Choose an extracted topic",
                         "quizHistoryScopeFilter", 'makeFilter("Scope"'):
             self.assertNotIn(removed, SOURCE)
-        self.assertIn("topic_id: null,", self.body("selectedQuizGenerationRequest"))
+        self.assertNotIn("topic_id", self.body("selectedQuizGenerationRequest"))   # a quiz always covers the whole document
         self.assertIn('return "document";', self.body("selectedTopicId"))
 
     def test_changing_the_model_never_generates_anything(self):
@@ -507,9 +507,10 @@ class WiringTests(unittest.TestCase):
         self.assertNotIn('data-session-pane="progress"', html)
         self.assertNotIn('data-session-tab="progress"', html)
         overview = html[html.index('data-session-pane="overview"'):html.index('data-session-pane="material"')]
-        for element_id in ("session-progress-state", "session-progress-quiz", "session-progress-plan",
-                           "session-mastery-list", "session-coverage-list"):
+        for element_id in ("session-progress-state", "session-progress-quiz", "session-progress-plan"):
             self.assertIn(f'id="{element_id}"', overview)
+        for element_id in ("session-mastery-list", "session-coverage-list", "session-quiz-details"):   # no topic mastery
+            self.assertNotIn(f'id="{element_id}"', html)
         self.assertIn("function renderSessionProgress(documentId)", SOURCE)
         # Older links to the Progress tab open Overview (and load it) instead of an empty pane.
         result = run_node(["setSessionTab"], """

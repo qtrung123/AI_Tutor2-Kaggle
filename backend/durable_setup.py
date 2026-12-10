@@ -2,7 +2,9 @@
 
     python -m backend.durable_setup
 
-On PostgreSQL it: verifies the connection, creates every store's tables (idempotent, never drops),
+On both backends it first refuses a database created before the Topic Extractor/Topic Mastery removal
+(see check_no_legacy_topic_schema). On PostgreSQL it then: verifies the connection, creates every
+store's tables (idempotent, never drops),
 ensures pgvector and the document_chunks table, checks the private Supabase Storage bucket, and
 locks the app's tables away from Supabase's Data API roles. Prints one status line per part and
 exits non-zero with a clear message when durable storage is misconfigured. Never prints
@@ -22,12 +24,69 @@ APP_TABLES = (
     "document_summaries", "summary_jobs",
     "flashcard_sets", "flashcards",
     "app_metadata", "quizzes", "quiz_questions", "quiz_options", "quiz_attempts", "quiz_attempt_answers",
-    "quiz_explanations", "quiz_validation_events", "concept_plan_cache", "topic_mastery",
-    "study_tasks", "availability_slots", "study_blocks", "schedule_runs", "study_plan_items", "topic_progress",
+    "quiz_explanations", "quiz_validation_events",
+    "study_tasks", "availability_slots", "study_blocks", "schedule_runs",
     "study_plans", "study_plan_materials", "study_sessions", "study_preferences",
     "google_calendar_connections", "google_calendar_event_links", "google_oauth_states",
 )
 _API_ROLES = ("anon", "authenticated")
+
+# Columns/tables that only a database created before the Topic Extractor / Topic Mastery removal has.
+# Their NOT NULL topic columns make every new upload, summary or flashcard insert fail, and the
+# stores' idempotent table creation never alters an existing table, so such a database must be reset.
+LEGACY_TOPIC_COLUMNS = (
+    ("indexed_documents", "topic_schema_version"),
+    ("document_summaries", "topic_schema_version"),
+    ("flashcard_sets", "topic_schema_version"),
+    ("flashcards", "topic_id"),
+)
+LEGACY_TOPIC_TABLES = ("topic_mastery", "concept_plan_cache", "topic_progress", "study_plan_items")
+LEGACY_SCHEMA_MESSAGE = (
+    "[setup] This database was created before the Topic Extractor / Topic Mastery removal ({found}). "
+    "Old application data is not compatible: start from a fresh database (SQLite: move data/conversations.db and "
+    "vectorstore/ aside; PostgreSQL: use a new, empty database) and re-upload your PDFs. Nothing was changed."
+)
+
+
+class LegacyTopicSchemaError(db.DatabaseError):
+    """The configured database still has the removed topic schema."""
+
+
+def _tables(connection: db.Connection) -> set[str]:
+    if db.selected_backend() == db.POSTGRES:
+        sql = ("SELECT table_name FROM information_schema.tables "
+               "WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'")
+    else:
+        sql = "SELECT name FROM sqlite_master WHERE type = 'table'"
+    return {row[0] for row in connection.execute(sql).fetchall()}
+
+
+def _columns(connection: db.Connection, table: str) -> set[str]:
+    if db.selected_backend() == db.POSTGRES:
+        rows = connection.execute(
+            "SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ?",
+            (table,),
+        ).fetchall()
+        return {row[0] for row in rows}
+    return {row[1] for row in connection.execute(f"PRAGMA table_info({table})").fetchall()}
+
+
+def legacy_topic_schema(connection: db.Connection) -> list[str]:
+    """Every removed topic table or column still present, as "table" / "table.column"."""
+    tables = _tables(connection)
+    found = [table for table in LEGACY_TOPIC_TABLES if table in tables]
+    found += [f"{table}.{column}" for table, column in LEGACY_TOPIC_COLUMNS
+              if table in tables and column in _columns(connection, table)]
+    return found
+
+
+def check_no_legacy_topic_schema() -> None:
+    """Fail with a clear message instead of letting inserts fail later on the old NOT NULL columns.
+    Read-only: never changes or deletes anything."""
+    with db.connect(DATABASE_PATH) as connection:
+        found = legacy_topic_schema(connection)
+    if found:
+        raise LegacyTopicSchemaError(LEGACY_SCHEMA_MESSAGE.format(found=", ".join(found)))
 
 
 def initialize_all_stores() -> None:
@@ -73,9 +132,11 @@ def lock_down_api_roles(connection: db.Connection) -> tuple[int, list[str]]:
 
 def run() -> None:
     if db.selected_backend() != db.POSTGRES:
+        check_no_legacy_topic_schema()
         print("[setup] backend=sqlite (local development: data stays on this machine)", flush=True)
         return
     db.verify_connection()
+    check_no_legacy_topic_schema()
     initialize_all_stores()
     print(f"[vectors] backend=pgvector schema={vector_store._vector_schema()} "
           f"model={vector_store.EMBEDDING_MODEL} dimensions={vector_store.EMBEDDING_DIMENSIONS}", flush=True)

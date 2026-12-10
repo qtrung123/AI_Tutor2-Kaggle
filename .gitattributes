@@ -1,9 +1,4 @@
-# Files executed or parsed on Linux (Kaggle, the RunPod image, GitHub Actions) keep LF line endings even in a
+# Files executed or parsed on Linux (Kaggle, Colab) keep LF line endings even in a
 # Windows checkout with core.autocrlf=true; bash and nginx reject CRLF. Other files keep the default handling.
 *.sh text eol=lf
-Dockerfile text eol=lf
-**/Dockerfile text eol=lf
-*.template text eol=lf
 deployment/*.conf text eol=lf
-deployment/runpod/ci/bin/* text eol=lf
-.github/workflows/*.yml text eol=lf

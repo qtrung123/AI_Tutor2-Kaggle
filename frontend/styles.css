@@ -629,87 +629,10 @@ input {
   font-size: var(--ds-text-3xl);
 }
 
-.mastery-list,.overview-materials-list {
+.overview-materials-list {
   display: grid;
   gap: 14px;
 }
-
-.knowledge-gaps-list {
-  display: grid;
-  gap: 0.75rem;
-}
-
-.knowledge-gap-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  padding: 0.9rem 1rem;
-  border: 1px solid var(--border-color, var(--ds-border));
-  border-left: 4px solid var(--ds-warning);
-  border-radius: 0.75rem;
-}
-
-.knowledge-gap-row > div { display: grid; gap: 0.2rem; }
-.knowledge-gap-row span,
-.knowledge-gap-row small { color: var(--muted-color, var(--ds-text-2)); }
-
-.recommendations-list { display: grid; gap: 0.75rem; }
-
-.mastery-row {
-  padding: 18px;
-  border: 1px solid var(--line);
-  border-left: 5px solid var(--ds-text-3);
-  border-radius: var(--ds-radius-lg);
-  background: var(--ds-bg);
-}
-
-.mastery-row-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 18px;
-}
-
-.mastery-row-heading strong,.mastery-row-heading span {
-  display: block;
-}
-
-.mastery-row-heading > div:first-child span,.mastery-row small {
-  color: var(--muted);
-}
-
-.mastery-result {
-  flex: 0 0 auto;
-  text-align: right;
-}
-
-.mastery-result b {
-  display: block;
-  font-size: var(--ds-text-xl);
-}
-
-.mastery-level {
-  font-size: var(--ds-text-xs);
-  font-weight: var(--ds-weight-semibold);
-}
-
-.mastery-score-track {
-  margin: 12px 0 9px;
-}
-
-.level-mastered { border-left-color: #2d8a5f; }
-.level-mastered .progress-track span { background: #2d8a5f; }
-.level-proficient { border-left-color: #73a83a; }
-.level-proficient .progress-track span { background: #73a83a; }
-.level-developing { border-left-color: #d3a52c; }
-.level-developing .progress-track span { background: #d3a52c; }
-.level-weak { border-left-color: var(--danger); }
-.level-weak .progress-track span { background: var(--danger); }
-.level-insufficient-evidence { border-left-color: #8b7ab8; }
-.level-insufficient-evidence .progress-track span { background: #8b7ab8; }
-.level-not-assessed { border-left-color: #a8b1ad; }
-.level-not-assessed .progress-track span { background: #a8b1ad; }
 
 .continue-item {
   width: 100%;
@@ -1848,7 +1771,6 @@ body[data-page="session"] .session-pane.active[data-session-pane="material"] #or
 .flashcards-actions select{min-width:150px;max-width:100%;border-radius:var(--ds-radius)}
 
 .flashcards-stage-meta{display:flex;flex-direction:column;align-items:center;gap:4px;margin:24px 0 18px}
-.flashcard-topic-title{text-align:center;font-weight:var(--ds-weight-semibold);color:var(--session-accent,var(--navy-2));overflow-wrap:anywhere}
 .flashcards-model-note{font-size:var(--ds-text-xs);color:var(--muted);font-weight:var(--ds-weight-semibold)}
 
 /* Regenerating over an already-visible deck: a small subtle status/banner ABOVE the card -- the
@@ -1897,7 +1819,7 @@ body[data-page="session"] .session-pane.active[data-session-pane="material"] #or
 
 .flashcards-filter-empty{padding:28px;border:1px dashed var(--ds-border-strong);border-radius:var(--ds-radius-lg);background:var(--ds-bg);color:var(--muted);text-align:center}
 
-.flashcard-manager{position:fixed;inset:0;background:rgba(20,25,40,.55);display:none;align-items:center;justify-content:center;padding:22px;z-index:90}.flashcard-manager.open{display:flex}.flashcard-manager-card{background:var(--card);border-radius:var(--ds-radius-lg);width:min(900px,100%);max-height:90vh;overflow:auto;padding:26px;box-sizing:border-box}.add-flashcard-form{display:grid;grid-template-columns:180px 1fr 1fr auto;gap:10px;margin:20px 0}.add-flashcard-form textarea,.managed-flashcard textarea{min-height:76px;resize:vertical;max-width:100%;overflow-wrap:anywhere}.flashcard-manager-list{display:grid;gap:12px;min-width:0}.managed-flashcard{display:grid;grid-template-columns:130px 1fr 1.4fr auto;align-items:start;gap:10px;padding:14px;border:1px solid var(--line);border-radius:var(--ds-radius-lg);min-width:0}.managed-flashcard>*{min-width:0}.topic-badge{display:inline-block;background:var(--bg);color:var(--navy-2);border-radius:999px;padding:6px 10px;font-size:var(--ds-text-xs);font-weight:var(--ds-weight-semibold)}.danger-button{color:var(--ds-danger)}
+.flashcard-manager{position:fixed;inset:0;background:rgba(20,25,40,.55);display:none;align-items:center;justify-content:center;padding:22px;z-index:90}.flashcard-manager.open{display:flex}.flashcard-manager-card{background:var(--card);border-radius:var(--ds-radius-lg);width:min(900px,100%);max-height:90vh;overflow:auto;padding:26px;box-sizing:border-box}.add-flashcard-form{display:grid;grid-template-columns:180px 1fr 1fr auto;gap:10px;margin:20px 0}.add-flashcard-form textarea,.managed-flashcard textarea{min-height:76px;resize:vertical;max-width:100%;overflow-wrap:anywhere}.flashcard-manager-list{display:grid;gap:12px;min-width:0}.managed-flashcard{display:grid;grid-template-columns:130px 1fr 1.4fr auto;align-items:start;gap:10px;padding:14px;border:1px solid var(--line);border-radius:var(--ds-radius-lg);min-width:0}.managed-flashcard>*{min-width:0}.danger-button{color:var(--ds-danger)}
 @media (max-width: 720px){.flashcards-panel{padding:18px}.flashcards-toolbar{align-items:stretch;flex-direction:column}.flashcards-actions{align-items:flex-end}.flashcard{min-height:260px;padding:30px 22px}.add-flashcard-form,.managed-flashcard{grid-template-columns:1fr}.managed-flashcard-actions{justify-content:flex-end}.flashcard-manager-card{padding:18px}}
 
 /* Minimal tutor: answers first, sources and composer at the bottom. */
@@ -2187,7 +2109,7 @@ body[data-page="session"] [data-session-pane="quiz"].quiz-landing .quiz-history-
 }
 @media (max-width: 720px) { .quiz-history-filters { justify-content:flex-start; flex-wrap:wrap; }.quiz-history-card, body[data-page="session"] [data-session-pane="quiz"].quiz-landing .quiz-history-card { grid-template-columns:1fr; }.quiz-history-actions { justify-content:flex-start; }.quiz-attempt-history { grid-column:1; } }
 
-/* Single-question review and on-demand mastery drawer. */
+/* Single-question review drawer. */
 .quiz-review-summary {
   display: flex;
   align-items: center;
@@ -2643,7 +2565,6 @@ body[data-page="session"] [data-session-pane="quiz"].quiz-player-open #quiz-play
 .overview-model-state--ready { background: var(--ds-success-soft); color: var(--ds-success); }
 .overview-model-state--preparing { background: var(--session-wash, var(--ds-accent-soft)); color: var(--session-accent, var(--ds-accent)); }
 .overview-model-state--error { background: var(--ds-danger-soft); color: var(--ds-danger); }
-.overview-topics::before { content: "·"; margin-right: 8px; }
 .overview-progress-grid { margin-top: 16px; }
 .overview-section h3 { margin: 0 0 10px; font-size: var(--ds-text-sm); font-weight: var(--ds-weight-semibold); color: var(--ds-text); letter-spacing: .01em; }
 .overview-continue-card {
@@ -2854,17 +2775,6 @@ body[data-page="session"] .session-header h2, body[data-page="session"] .breadcr
 .progress-panel--wide{grid-column:1 / -1}
 .progress-panel .empty-state{margin:0;padding:12px 14px;font-size:var(--ds-text-sm)}
 
-.progress-quiz-details[hidden]{display:none}
-.progress-quiz-details summary{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px;cursor:pointer;list-style:none}
-.progress-quiz-details summary::-webkit-details-marker{display:none}
-.progress-quiz-details summary::before{content:"▸";color:var(--muted);transition:transform .15s ease}
-.progress-quiz-details[open] summary::before{transform:rotate(90deg)}
-.progress-quiz-details summary h2{margin:0}
-.progress-quiz-details summary span{color:var(--muted);font-size:var(--ds-text-sm)}
-.progress-quiz-details summary:focus-visible{outline:2px solid var(--session-accent);outline-offset:4px;border-radius:var(--ds-radius-sm)}
-.progress-details-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 20px;margin-top:14px}
-.progress-details-grid h3{margin:0 0 8px;font-size:var(--ds-text-md)}
-@media(max-width:720px){.progress-details-grid{grid-template-columns:1fr}}
 @media(max-width:720px){.progress-panel--wide{grid-column:auto}}
 
 /* ---- Study Planner: desktop calendar workspace (>=1024px) ---------------------------------- */
@@ -4155,11 +4065,11 @@ body.tutor-expanded .session-shell .tutor-expand-button > span { --ds-icon: var(
 .overview-tool-chevron { font-size: 0; width: 16px; height: 16px; background-color: currentColor;
   -webkit-mask: var(--ds-icon-chevron-right) center / contain no-repeat; mask: var(--ds-icon-chevron-right) center / contain no-repeat; }
 .tutor-conversations-toggle::before, body[data-page="session"] .persistent-tutor .sources-toggle-button::after,
-.quiz-review-disclosure > summary::before, .review-explanation > summary::before, .progress-quiz-details summary::before {
+.quiz-review-disclosure > summary::before, .review-explanation > summary::before {
   content: ""; display: inline-block; flex: none; width: 12px; height: 12px; background-color: currentColor;
   -webkit-mask: var(--ds-icon-chevron-down) center / contain no-repeat; mask: var(--ds-icon-chevron-down) center / contain no-repeat;
 }
-.quiz-review-disclosure > summary::before, .review-explanation > summary::before, .progress-quiz-details summary::before {
+.quiz-review-disclosure > summary::before, .review-explanation > summary::before {
   -webkit-mask-image: var(--ds-icon-chevron-right); mask-image: var(--ds-icon-chevron-right);
 }
 body[data-page="session"] .persistent-tutor .chat-form .primary-button::after {

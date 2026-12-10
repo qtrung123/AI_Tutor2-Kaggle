@@ -21,7 +21,7 @@ from backend import (
 from backend.main import app
 from backend.quiz_attempt_service import _multi_blank_accepted
 from backend.quiz_units import FILL_BLANK_MARKER, squash
-from test_flashcard_written_quiz import CARDS, CHUNKS, DOC, TOPICS, save_cards
+from test_flashcard_written_quiz import CARDS, CHUNKS, DOC, save_cards
 
 SENTENCE = "A semaphore guards shared counters so that two threads never update them together."
 
@@ -33,7 +33,7 @@ def fill(question: dict, answers: list[str]) -> str:
     return text
 
 
-CARD_TEXTS = [f"{front} {back}" for front, back, _topic, _sources in CARDS]
+CARD_TEXTS = [f"{front} {back}" for front, back, _sources in CARDS]
 
 
 class BuildMultiBlankTests(unittest.TestCase):
@@ -87,7 +87,7 @@ class BuildMultiBlankTests(unittest.TestCase):
             self.assertIsNone(self.build(card), back)
 
     def test_distractors_are_flashcard_terms_never_metadata_or_everyday_words(self):
-        cards = [{"front": front, "back": back} for front, back, _topic, _sources in CARDS] + [
+        cards = [{"front": front, "back": back} for front, back, _sources in CARDS] + [
             {"front": "Who teaches the course?", "back": "Contact professor.nguyen@university.edu for the lecture recordings."},
             {"front": "Which words matter?", "back": "Several different values change every time."}]
         vocabulary = flashcard_quiz_service.card_vocabulary(cards)
@@ -157,7 +157,7 @@ class QuizDbTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 201, response.text)
         self.owner = response.json()["id"]
         indexed_document_store.upsert_indexed_document(self.owner, DOC, {
-            "hash": "hash-1", "chunks": 2, "path": DOC, "topic_schema_version": 2, "topics": TOPICS})
+            "hash": "hash-1", "chunks": 2, "path": DOC})
         save_cards(self.owner, DOC)
 
     def tearDown(self):
@@ -179,7 +179,7 @@ class MultiBlankQuizTests(QuizDbTestCase):
         questions = self.multi_blanks(quiz)
         self.assertTrue(questions)
         self.assertEqual(len(quiz["questions"]), 10)   # one question per card, as before
-        backs = {back for _front, back, _topic, _sources in CARDS}
+        backs = {back for _front, back, _sources in CARDS}
         for question in questions:
             self.assertTrue(2 <= len(question["blanks"]) <= 4)
             self.assertEqual(question["correct_answers"], [blank["answer"] for blank in question["blanks"]])
@@ -310,8 +310,8 @@ class AutoPracticeQuizTests(QuizDbTestCase):
         self.assertEqual(submit.json()["percentage"], 100.0)
 
     def test_choice_needs_three_distinct_other_answers(self):
-        card = {"front": "Q?", "back": "alpha", "topic_id": "t"}
-        others = [{"front": f"Q{n}?", "back": back, "topic_id": "t"} for n, back in enumerate(["beta", "Alpha", "gamma"])]
+        card = {"front": "Q?", "back": "alpha"}
+        others = [{"front": f"Q{n}?", "back": back} for n, back in enumerate(["beta", "Alpha", "gamma"])]
         self.assertIsNone(flashcard_quiz_service.card_choice(card, [card, *others], random.Random(1)))   # "Alpha" is the same answer
         built = flashcard_quiz_service.card_choice(card, [card, *others, {"front": "Q9?", "back": "delta"}], random.Random(1))
         self.assertEqual(sorted(built["options"]), ["alpha", "beta", "delta", "gamma"])
@@ -359,7 +359,7 @@ class DocumentQuestionMixTests(QuizDbTestCase):
 
     def test_unsuitable_cards_never_become_multi_blank(self):
         cards = [{"flashcard_id": f"bad{index}", "set_id": "s", "front": "What does the slide say?", "back": back,
-                  "topic_id": "sync", "source_chunk_ids": []}
+                  "source_chunk_ids": []}
                  for index, back in enumerate(["Contact john.doe@uni.edu for the lecture slides and notes today.",
                                                "INTRODUCTION TO OPERATING SYSTEMS AND PROCESS SCHEDULING",
                                                "Written by John Smith and Mary Jones for this course."])]
@@ -393,24 +393,22 @@ class AutoQuestionCountTests(unittest.TestCase):
         count = flashcard_quiz_service.auto_question_count
         units = lambda n: [{"unit_id": f"U{i}"} for i in range(n)]   # noqa: E731
         cards = lambda n: [{"flashcard_id": f"f{i}"} for i in range(n)]   # noqa: E731
-        self.assertEqual(count(units(12), cards(15), 3), 12 + 8 + 2)   # excerpts + half the cards + extra topics
-        self.assertEqual(count(units(40), cards(30), 6), 30)           # capped
-        self.assertEqual(count(units(4), cards(4), 1), 8)              # never more than the material holds
-        self.assertEqual(count(units(5), cards(10), 1), 10)            # small documents still get the minimum
-        self.assertGreater(count(units(12), cards(10), 2), 12)         # broader than the old 12 default
+        self.assertEqual(count(units(12), cards(15)), 12 + 8)   # excerpts + half the cards
+        self.assertEqual(count(units(40), cards(30)), 30)           # capped
+        self.assertEqual(count(units(4), cards(4)), 8)              # never more than the material holds
+        self.assertEqual(count(units(5), cards(10)), 10)            # small documents still get the minimum
+        self.assertGreater(count(units(12), cards(10)), 12)         # broader than the old 12 default
 
 
 def run_unified(payloads, chunks, cards, question_count):
     """The live generation pipeline with a fake model, these flashcards and no persistence."""
     from quiz_fixtures import FakeModel
-    from test_quiz_single_choice_language import DOCUMENT, TOPIC
+    from test_quiz_single_choice_language import DOCUMENT
     from backend import quiz_service, quiz_units
 
     FakeModel.reset(payloads)
-    document = {**DOCUMENT, "topics": [TOPIC, {**TOPIC, "topic_id": "t2", "name": "Other"}]}
     with (
-        patch.object(quiz_service, "_document_lookup", return_value={DOCUMENT["id"]: document}),
-        patch.object(quiz_service, "invalidate_document_quizzes_for_topic_schema"),
+        patch.object(quiz_service, "_document_lookup", return_value={DOCUMENT["id"]: DOCUMENT}),
         patch.object(quiz_service, "get_quiz", return_value=None),
         patch.object(quiz_service, "get_document_chunks", return_value=chunks),
         patch.object(quiz_service, "ChatOllama", FakeModel),
@@ -424,8 +422,8 @@ def run_unified(payloads, chunks, cards, question_count):
 
 def os_cards():
     from test_flashcard_written_quiz import CARDS
-    return [{"flashcard_id": f"f{index}", "set_id": "s", "front": front, "back": back, "topic_id": topic,
-             "topic_name": topic.title(), "source_chunk_ids": sources} for index, (front, back, topic, sources) in enumerate(CARDS)]
+    return [{"flashcard_id": f"f{index}", "set_id": "s", "front": front, "back": back,
+             "source_chunk_ids": sources} for index, (front, back, sources) in enumerate(CARDS)]
 
 
 class GeneratedQuizMixTests(unittest.TestCase):
@@ -476,7 +474,7 @@ class GeneratedQuizMixTests(unittest.TestCase):
         plan = quiz["assessment_plan"]
         self.assertEqual(plan["count_mode"], "auto")
         from backend.quiz_units import build_study_units
-        expected = flashcard_quiz_service.auto_question_count(build_study_units(chunks), os_cards(), 2)
+        expected = flashcard_quiz_service.auto_question_count(build_study_units(chunks), os_cards())
         self.assertEqual(plan["requested_count"], expected)
         if plan["status"] == "partial":
             self.assertIn(f"of the {expected} requested questions", plan["shortfall_message"])
@@ -488,7 +486,7 @@ class GeneratedQuizMixTests(unittest.TestCase):
 class QuizFlashcardPrerequisiteTests(QuizDbTestCase):
     def test_generate_needs_flashcards_and_statuses_report_them(self):
         indexed_document_store.upsert_indexed_document(self.owner, "empty.pdf", {
-            "hash": "h2", "chunks": 1, "path": "empty.pdf", "topic_schema_version": 2, "topics": TOPICS})
+            "hash": "h2", "chunks": 1, "path": "empty.pdf"})
         body = {"document_id": "empty.pdf", "assessment_scope": "document", "difficulty": "easy", "quiz_name": "Q"}
         with patch("backend.api.quiz_generation.generate_quiz", side_effect=AssertionError("must not generate")):
             response = self.client.post("/api/quiz/generate", json=body)

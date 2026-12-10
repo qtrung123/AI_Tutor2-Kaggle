@@ -65,10 +65,6 @@ let conversations = [];
 
 let dashboardData = null;
 
-let knowledgeGaps = [];
-
-let recommendations = [];
-
 let currentUser = null;
 
 let authMode = "login";
@@ -109,7 +105,6 @@ let flashcardIndex = 0;
 
 let flashcardFlipped = false;
 
-let flashcardTopicFilter = "all";
 
 let loadedFlashcardKey = "";
 

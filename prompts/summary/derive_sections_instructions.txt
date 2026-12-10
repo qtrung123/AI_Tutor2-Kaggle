@@ -1,7 +1,0 @@
-A topic block marked SUBSECTIONS: {marker} has no sub-headings detected in the document.
-For that block only, first decide whether its evidence holds two or more distinct, substantial ideas a student would
-study separately, such as a definition, a procedure, a worked example, a proof, an analysis, a code listing, or a table.
-If it does, organize the evidence into 2 to {max_sections} subsections in source order, one per such idea, and give each
-a short "heading" (2 to 6 words) built from the evidence's own terminology instead of a subtopic_id. Each subsection
-covers different material from the overview and from the other subsections; never repeat them. If it does not, keep
-the complete note in the overview and return an empty subsections list, as when the evidence is too short to divide.

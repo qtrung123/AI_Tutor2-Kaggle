@@ -161,7 +161,7 @@ def check_quiz(args) -> int:
     print(f"quiz generation: {outcome} after {elapsed:.1f}s ({detail})")
     if outcome == "cloudflare-timeout-524":
         print("Cloudflare closed the request after ~100 s without a response. The backend may still finish "
-              "and save the quiz; it will then appear in the Quiz library. See RUNPOD_DEPLOYMENT.md (long requests).")
+              "and save the quiz; it will then appear in the Quiz library.")
     print("results appended to", append_rows(Path(args.benchmark_dir), [_row("quiz", "public", base, status, elapsed, outcome, detail)]))
     return 0 if outcome == "ok" else 1
 

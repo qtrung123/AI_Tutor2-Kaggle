@@ -224,15 +224,10 @@ setSourcesDrawerOpen(false);
 const overviewMaterialsList = document.getElementById("overview-materials-list");
 const sessionDocumentName = document.getElementById("session-document-name");
 const sessionDocumentStatus = document.getElementById("session-document-status");
-const sessionMasteryList = document.getElementById("session-mastery-list");
-const sessionCoverageList = document.getElementById("session-coverage-list");
 const sessionProgressState = document.getElementById("session-progress-state");
 const sessionProgressQuiz = document.getElementById("session-progress-quiz");
 const sessionProgressPlan = document.getElementById("session-progress-plan");
 const sessionProgressPlanPanel = document.getElementById("session-progress-plan-panel");
-const sessionQuizDetails = document.getElementById("session-quiz-details");
-const sessionKnowledgeGapsList = document.getElementById("session-knowledge-gaps-list");
-const sessionRecommendationsList = document.getElementById("session-recommendations-list");
 const assessmentControl = document.querySelector('[data-session-pane="quiz"] .assessment-control');
 let quizCreateDialog = null;
 // True only between a Generate Quiz click and its outcome: blocks a duplicate submission and
@@ -253,7 +248,7 @@ const summaryContent = document.getElementById("summary-content");
 const regenerateSummaryButton = document.getElementById("regenerate-summary-button");
 const flashcardsPane = document.querySelector('[data-session-pane="flashcards"]');
 flashcardsPane?.classList.remove("placeholder-pane");
-if (flashcardsPane) flashcardsPane.innerHTML = `<article class="panel flashcards-panel"><div class="flashcards-toolbar"><div><p class="eyebrow">Flashcards</p><h2>Study Cards</h2></div><div class="flashcards-actions"><label>Filter Topics<select id="flashcard-topic-filter"><option value="all">All topics</option></select></label><button class="secondary-button" id="shuffle-flashcards" type="button">Shuffle</button><details class="flashcards-more" id="flashcards-more"><summary class="secondary-button flashcards-more-toggle">More</summary><div class="flashcards-more-menu"><label>Flashcard language<select id="flashcard-language-select"><option value="auto">Auto</option><option value="english">English</option><option value="vietnamese">Vietnamese</option></select></label><button class="secondary-button" id="regenerate-flashcards-button" type="button" hidden>Regenerate</button><button class="secondary-button" id="manage-flashcards" type="button">Manage Cards</button></div></details></div></div><div id="flashcards-generate" class="generate-prompt flashcards-empty-state" hidden><div class="flashcards-empty-icon" aria-hidden="true"></div><h3>No flashcards yet</h3><p>Generate grounded study cards for this document with the selected model and language.</p><p class="generate-model-note">Model: <span class="generate-model-name"></span> (change it in the Model selector above)</p><p class="flashcards-language-note">Language: <span id="flashcards-empty-language"></span></p><button class="primary-button" id="generate-flashcards-button" type="button">Generate Flashcards</button></div><div id="flashcards-loading" class="empty-state flashcards-loading-state" hidden><div class="flashcards-skeleton-card" aria-hidden="true"><span class="flashcards-skeleton-line long"></span><span class="flashcards-skeleton-line short"></span></div><p class="flashcards-loading-label" id="flashcards-loading-label">Preparing model…</p></div><div id="flashcards-error" class="empty-state flashcards-error-state" hidden><div class="flashcards-error-icon" aria-hidden="true">!</div><h3>Couldn't load flashcards</h3><p id="flashcards-error-message"></p><button class="primary-button" id="retry-flashcards-button" type="button">Retry</button><details class="flashcards-error-details"><summary>Technical details</summary><p id="flashcards-error-technical"></p></details></div><div id="flashcards-filter-empty" class="flashcards-filter-empty" hidden>No cards are available for this topic.</div><div id="flashcards-stage" hidden><div class="flashcards-regenerate-status" id="flashcards-regenerate-status" hidden>Regenerating…</div><div class="flashcards-regenerate-error" id="flashcards-regenerate-error" hidden><span id="flashcards-regenerate-error-message"></span><button class="text-button" id="retry-regenerate-flashcards-button" type="button">Retry</button></div><div class="flashcards-stage-meta"><span class="flashcard-topic-title" id="flashcard-topic-title"></span><span class="flashcards-model-note" id="flashcards-model-note"></span></div><button class="flashcard" id="flashcard" type="button" aria-label="Flip flashcard" aria-keyshortcuts="Space"><span class="flashcard-side-label" id="flashcard-side-label">Front</span><span class="flashcard-copy" id="flashcard-copy"></span><span class="flashcard-flip-hint">Tap to flip<span class="flashcard-keys-hint"> · Space to flip, ← → to move</span></span></button><div class="flashcard-progress-track"><span class="flashcard-progress-bar" id="flashcard-progress-bar"></span></div><div class="flashcard-navigation"><button class="secondary-button" id="previous-flashcard" type="button" aria-keyshortcuts="ArrowLeft">Previous</button><span id="flashcard-position">0 / 0</span><button class="secondary-button" id="next-flashcard" type="button" aria-keyshortcuts="ArrowRight">Next</button><button class="favorite-button" id="favorite-flashcard" type="button" aria-label="Favorite card">☆</button></div></div></article>`;
+if (flashcardsPane) flashcardsPane.innerHTML = `<article class="panel flashcards-panel"><div class="flashcards-toolbar"><div><p class="eyebrow">Flashcards</p><h2>Study Cards</h2></div><div class="flashcards-actions"><button class="secondary-button" id="shuffle-flashcards" type="button">Shuffle</button><details class="flashcards-more" id="flashcards-more"><summary class="secondary-button flashcards-more-toggle">More</summary><div class="flashcards-more-menu"><label>Flashcard language<select id="flashcard-language-select"><option value="auto">Auto</option><option value="english">English</option><option value="vietnamese">Vietnamese</option></select></label><button class="secondary-button" id="regenerate-flashcards-button" type="button" hidden>Regenerate</button><button class="secondary-button" id="manage-flashcards" type="button">Manage Cards</button></div></details></div></div><div id="flashcards-generate" class="generate-prompt flashcards-empty-state" hidden><div class="flashcards-empty-icon" aria-hidden="true"></div><h3>No flashcards yet</h3><p>Generate grounded study cards for this document with the selected model and language.</p><p class="generate-model-note">Model: <span class="generate-model-name"></span> (change it in the Model selector above)</p><p class="flashcards-language-note">Language: <span id="flashcards-empty-language"></span></p><button class="primary-button" id="generate-flashcards-button" type="button">Generate Flashcards</button></div><div id="flashcards-loading" class="empty-state flashcards-loading-state" hidden><div class="flashcards-skeleton-card" aria-hidden="true"><span class="flashcards-skeleton-line long"></span><span class="flashcards-skeleton-line short"></span></div><p class="flashcards-loading-label" id="flashcards-loading-label">Preparing model…</p></div><div id="flashcards-error" class="empty-state flashcards-error-state" hidden><div class="flashcards-error-icon" aria-hidden="true">!</div><h3>Couldn't load flashcards</h3><p id="flashcards-error-message"></p><button class="primary-button" id="retry-flashcards-button" type="button">Retry</button><details class="flashcards-error-details"><summary>Technical details</summary><p id="flashcards-error-technical"></p></details></div><div id="flashcards-filter-empty" class="flashcards-filter-empty" hidden>No cards are available.</div><div id="flashcards-stage" hidden><div class="flashcards-regenerate-status" id="flashcards-regenerate-status" hidden>Regenerating…</div><div class="flashcards-regenerate-error" id="flashcards-regenerate-error" hidden><span id="flashcards-regenerate-error-message"></span><button class="text-button" id="retry-regenerate-flashcards-button" type="button">Retry</button></div><div class="flashcards-stage-meta"><span class="flashcards-model-note" id="flashcards-model-note"></span></div><button class="flashcard" id="flashcard" type="button" aria-label="Flip flashcard" aria-keyshortcuts="Space"><span class="flashcard-side-label" id="flashcard-side-label">Front</span><span class="flashcard-copy" id="flashcard-copy"></span><span class="flashcard-flip-hint">Tap to flip<span class="flashcard-keys-hint"> · Space to flip, ← → to move</span></span></button><div class="flashcard-progress-track"><span class="flashcard-progress-bar" id="flashcard-progress-bar"></span></div><div class="flashcard-navigation"><button class="secondary-button" id="previous-flashcard" type="button" aria-keyshortcuts="ArrowLeft">Previous</button><span id="flashcard-position">0 / 0</span><button class="secondary-button" id="next-flashcard" type="button" aria-keyshortcuts="ArrowRight">Next</button><button class="favorite-button" id="favorite-flashcard" type="button" aria-label="Favorite card">☆</button></div></div></article>`;
 const flashcardsLoading = document.getElementById("flashcards-loading");
 const flashcardsLoadingLabel = document.getElementById("flashcards-loading-label");
 const flashcardsGenerate = document.getElementById("flashcards-generate");
@@ -270,13 +265,11 @@ const flashcardsRegenerateStatus = document.getElementById("flashcards-regenerat
 const flashcardsRegenerateError = document.getElementById("flashcards-regenerate-error");
 const flashcardsRegenerateErrorMessage = document.getElementById("flashcards-regenerate-error-message");
 const retryRegenerateFlashcardsButton = document.getElementById("retry-regenerate-flashcards-button");
-const flashcardTopicSelect = document.getElementById("flashcard-topic-filter");
 const flashcardLanguageSelect = document.getElementById("flashcard-language-select");
 if (flashcardLanguageSelect) flashcardLanguageSelect.value = flashcardLanguage;
 const flashcardElement = document.getElementById("flashcard");
 const flashcardCopy = document.getElementById("flashcard-copy");
 const flashcardSideLabel = document.getElementById("flashcard-side-label");
-const flashcardTopicTitle = document.getElementById("flashcard-topic-title");
 const flashcardPosition = document.getElementById("flashcard-position");
 const flashcardProgressBar = document.getElementById("flashcard-progress-bar");
 const favoriteFlashcardButton = document.getElementById("favorite-flashcard");
@@ -451,7 +444,7 @@ function setAuthMode(mode) {
   authTitle.textContent = signup ? "Create your account" : "Sign in";
   authCopy.textContent = signup
     ? "Create a private learning workspace for your own materials and progress."
-    : "Access your materials, conversations, quizzes, and mastery.";
+    : "Access your materials, conversations, quizzes, and progress.";
   authNameField.hidden = !signup;
   authDisplayName.required = signup;
   authPassword.autocomplete = signup ? "new-password" : "current-password";
@@ -517,8 +510,6 @@ async function signOut() {
   currentQuiz = null;
   currentAttempt = null;
   dashboardData = null;
-  knowledgeGaps = [];
-  recommendations = [];
   const uploadBanner = document.getElementById("home-upload-banner");
   if (uploadBanner) uploadBanner.hidden = true;
   showAuthentication();
@@ -764,7 +755,6 @@ function selectedQuizGenerationRequest() {
   return {
     document_id: quizDocumentSelect?.value || "",
     assessment_scope: assessmentScope,
-    topic_id: null,
     difficulty: selectedDifficulty(),
     question_count: selectedQuestionCount(),
     quiz_name: selectedQuizName(),
@@ -773,7 +763,7 @@ function selectedQuizGenerationRequest() {
 }
 
 function quizGenerationRequestKey(request) {
-  return [request.document_id, request.assessment_scope, request.topic_id || "document",
+  return [request.document_id, request.assessment_scope,
     request.difficulty, request.question_count, request.model_id].join("::");
 }
 
@@ -851,59 +841,6 @@ async function ensureSelectedModelReady() {
     }
   }
   return model.id;
-}
-
-function masteryLevelClass(level) {
-  return String(level || "Not assessed").toLowerCase().replace(/[^a-z]+/g, "-").replace(/^-|-$/g, "");
-}
-
-function createMasteryCard(mastery, options = {}) {
-  const row = document.createElement("article");
-  row.className = `mastery-row level-${masteryLevelClass(mastery.mastery_level)}`;
-  const heading = document.createElement("div");
-  heading.className = "mastery-row-heading";
-  const titleBlock = document.createElement("div");
-  const title = document.createElement("strong");
-  title.textContent = mastery.topic_name || mastery.topic_id;
-  const documentName = document.createElement("span");
-  documentName.textContent = options.showDocument && mastery.document_name ? mastery.document_name : "";
-  titleBlock.append(title, documentName);
-  const result = document.createElement("div");
-  result.className = "mastery-result";
-  const score = mastery.has_evidence ? `${Math.round(Number(mastery.mastery_score || 0))}%` : "—";
-  const scoreElement = document.createElement("b");
-  scoreElement.textContent = score;
-  const level = document.createElement("span");
-  level.className = "mastery-level";
-  level.textContent = mastery.mastery_level || "Not assessed";
-  result.append(scoreElement, level);
-  heading.append(titleBlock, result);
-
-  const track = document.createElement("div");
-  track.className = "progress-track mastery-score-track";
-  const fill = document.createElement("span");
-  fill.style.width = mastery.has_evidence ? `${Math.max(0, Math.min(100, Number(mastery.mastery_score || 0)))}%` : "0%";
-  track.appendChild(fill);
-  const capacity = Number(mastery.assessment_capacity || 0);
-  const assessed = Number(mastery.distinct_concepts_assessed || 0);
-  const meta = document.createElement("small");
-  const coverage = capacity ? `Concept coverage: ${assessed} / ${capacity}` : "Concept coverage not available";
-  meta.textContent = `${coverage} · ${Number(mastery.answered_questions || 0)} answered · ${Number(mastery.completed_attempts || 0)} completed quizzes`;
-  row.append(heading, track, meta);
-  return row;
-}
-
-function renderMasteryList(container, masteries, options = {}) {
-  if (!container) return;
-  container.innerHTML = "";
-  if (!masteries.length) {
-    const empty = document.createElement("div");
-    empty.className = "empty-state";
-    empty.textContent = options.emptyText || "No extracted topics are available yet.";
-    container.appendChild(empty);
-    return;
-  }
-  masteries.forEach((mastery) => container.appendChild(createMasteryCard(mastery, options)));
 }
 
 function applySessionLibraryFilters() {
@@ -1195,7 +1132,6 @@ generateSummaryButton?.addEventListener("click", () => loadDocumentSummary());
 flashcardElement?.addEventListener("click", () => { flashcardFlipped = !flashcardFlipped; renderCurrentFlashcard(); });
 document.getElementById("previous-flashcard")?.addEventListener("click", () => { const cards = visibleFlashcards(); if (cards.length) { flashcardIndex = (flashcardIndex - 1 + cards.length) % cards.length; flashcardFlipped = false; renderCurrentFlashcard(); } });
 document.getElementById("next-flashcard")?.addEventListener("click", () => { const cards = visibleFlashcards(); if (cards.length) { flashcardIndex = (flashcardIndex + 1) % cards.length; flashcardFlipped = false; renderCurrentFlashcard(); } });
-flashcardTopicSelect?.addEventListener("change", () => { flashcardTopicFilter = flashcardTopicSelect.value; flashcardIndex = 0; flashcardFlipped = false; renderCurrentFlashcard(); });
 flashcardLanguageSelect?.addEventListener("change", () => {
   flashcardLanguage = flashcardLanguageSelect.value;
   localStorage.setItem("aiTutorFlashcardLanguage", flashcardLanguage);
@@ -1637,7 +1573,7 @@ plannerDesktopQuery?.addEventListener?.("change", () => {
 // sources and chat list to arrive first.
 async function initializeApplication() {
   await Promise.all([loadUploadedSources(), initializeChatWorkspace(), loadIndexedDocuments(), loadQuizHistory(), loadDashboard(),
-    loadKnowledgeGaps(), loadRecommendations(), loadGenerationModels(), loadTodayPlan()]);
+    loadGenerationModels(), loadTodayPlan()]);
 }
 
 async function bootstrapAuthentication() {

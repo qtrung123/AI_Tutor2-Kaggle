@@ -29,8 +29,7 @@ def quiz_delete(quiz_id: str, current_user: dict = Depends(require_current_user)
     """
     Permanently delete one quiz and its own attempts and answers.
 
-    The source document and topic hierarchy are left untouched. Mastery for
-    any topic this quiz's completed attempts fed is recomputed afterward.
+    The source document is left untouched.
     """
     try:
         return delete_quiz(quiz_id, current_user["id"])

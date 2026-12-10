@@ -9,7 +9,7 @@ from backend import auth_store, flashcard_store, indexed_document_store, quiz_st
 from backend.flashcard_service import FLASHCARD_VERSION
 from backend.summary_service import SUMMARY_VERSION
 
-HASH, SCHEMA = "hash-1", 3
+HASH = "hash-1"
 
 
 class PlannerDatabaseMixin:
@@ -47,20 +47,19 @@ class PlannerDatabaseMixin:
     def add_document(self, owner, document_id, title="Doc", chunks=12):
         indexed_document_store.upsert_indexed_document(owner, document_id, {
             "display_name": title, "hash": HASH, "chunks": chunks, "path": "x",
-            "topic_schema_version": SCHEMA, "topics": [{"topic_id": "t1", "name": "T1"}],
         })
 
     def add_summary(self, owner, document_id):
         summary_store.save_summary({
-            "owner_id": owner, "document_id": document_id, "document_hash": HASH, "topic_schema_version": SCHEMA,
+            "owner_id": owner, "document_id": document_id, "document_hash": HASH,
             "summary_version": SUMMARY_VERSION, "model_id": "m1", "runtime_model": "r1",
         }, [], {}, {})
 
     def add_flashcards(self, owner, document_id, count):
         return flashcard_store.save_flashcards({
-            "owner_id": owner, "document_id": document_id, "document_hash": HASH, "topic_schema_version": SCHEMA,
-            "flashcard_version": FLASHCARD_VERSION, "model_id": "m1", "runtime_model": "r1", "topic_ids": ["t1"],
-        }, [{"topic_id": "t1", "topic_name": "T1", "front": f"Q{i}", "back": f"A{i}"} for i in range(count)])
+            "owner_id": owner, "document_id": document_id, "document_hash": HASH,
+            "flashcard_version": FLASHCARD_VERSION, "model_id": "m1", "runtime_model": "r1",
+        }, [{"front": f"Q{i}", "back": f"A{i}"} for i in range(count)])
 
     def add_quiz(self, owner, document_id, quiz_id, question_count=10):
         quiz_store.initialize_quiz_store()

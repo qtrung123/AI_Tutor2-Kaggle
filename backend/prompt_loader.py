@@ -17,7 +17,7 @@ _PROMPTS_ROOT = Path(PROMPTS_DIR).resolve()
 
 @lru_cache(maxsize=None)
 def load_prompt(name: str) -> str:
-    """The text of prompts/<name>, e.g. load_prompt("summary/topic_notes.txt"); read once per process.
+    """The text of prompts/<name>, e.g. load_prompt("summary/document_notes.txt"); read once per process.
 
     `name` must be a relative .txt path inside prompts/ (an absolute path or "..", which would
     escape the directory, is refused). The path does not depend on the working directory.

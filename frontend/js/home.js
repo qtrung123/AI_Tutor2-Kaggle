@@ -275,21 +275,6 @@ async function loadDashboard() {
   }
 }
 
-async function loadKnowledgeGaps() {
-  try {
-    knowledgeGaps = await fetchJson(KNOWLEDGE_GAPS_API_URL);
-  } catch (error) {
-    knowledgeGaps = [];
-  }
-  if (activeDocumentId) renderSessionProgress(activeDocumentId);
-}
-
-async function loadRecommendations() {
-  try { recommendations = await fetchJson(RECOMMENDATIONS_API_URL); }
-  catch (error) { recommendations = []; }
-  if (activeDocumentId) renderSessionProgress(activeDocumentId);
-}
-
 // ---- Home: Today's Schedule and Upcoming study sessions ------------------------------------
 
 async function loadTodayPlan() {

@@ -1,7 +1,7 @@
 """PERF-1..4 against a REAL PostgreSQL (skipped unless AI_TUTOR_TEST_POSTGRES_URL is set).
 
-Re-runs the PERF equivalence and safety tests on a throwaway schema, so the new SQL (UNION
-staleness read, window-function batches, autocommit units, pooled-connection health check) is
+Re-runs the PERF equivalence and safety tests on a throwaway schema, so the new SQL (window-function
+batches, autocommit units, pooled-connection health check) is
 checked by PostgreSQL itself, not only by tests/fake_postgres.py. Never point this at production:
 each test creates and drops its own ai_tutor_test_* schema, but it still needs CREATE SCHEMA rights.
 
@@ -78,15 +78,13 @@ class PostgresPerfSafetyTests(PostgresSchemaMixin, unittest.TestCase):
             return connection.execute(statement, params).fetchall() if statement.lstrip().upper().startswith("SELECT") \
                 else connection.execute(statement, params)
 
-    def add_document(self, owner, document_id, version):
-        indexed_document_store.upsert_indexed_document(owner, document_id, {
-            "hash": "h", "chunks": 3, "path": "x", "topic_schema_version": version,
-            "topics": [{"topic_id": "t1", "name": "T1"}]})
+    def add_document(self, owner, document_id):
+        indexed_document_store.upsert_indexed_document(owner, document_id, {"hash": "h", "chunks": 3, "path": "x"})
 
-    def add_quiz(self, owner, document_id, quiz_id, version, difficulty="easy"):
+    def add_quiz(self, owner, document_id, quiz_id, difficulty="easy"):
         self.sql("INSERT INTO quizzes (quiz_id, owner_id, document_id, title, difficulty, question_count, created_at, "
-                 "topic_id, topic_schema_version) VALUES (?, ?, ?, 'Q', ?, 3, '2026-10-15T00:00:00+00:00', ?, ?)",
-                 (quiz_id, owner, document_id, difficulty, quiz_id, version))
+                 "topic_id) VALUES (?, ?, ?, 'Q', ?, 3, '2026-10-15T00:00:00+00:00', ?)",
+                 (quiz_id, owner, document_id, difficulty, quiz_id))
 
     def add_attempt(self, owner, document_id, attempt_id, quiz_id, completed):
         self.sql("INSERT INTO quiz_attempts (attempt_id, quiz_id, document_id, difficulty, started_at, updated_at, "
@@ -124,44 +122,34 @@ class PostgresPerfSafetyTests(PostgresSchemaMixin, unittest.TestCase):
 
     # -- PERF-2 --------------------------------------------------------------------------------
 
-    def test_listing_reads_only_and_invalidates_only_changed_schema_per_owner(self):
-        self.add_document(self.alice, "stale.pdf", 3)
-        self.add_document(self.alice, "fresh.pdf", 3)
-        self.add_document(self.bob, "stale.pdf", 1)
-        self.add_quiz(self.alice, "stale.pdf", "old", 2)
-        self.add_attempt(self.alice, "stale.pdf", "old-open", "old", completed=False)
-        self.add_attempt(self.alice, "stale.pdf", "old-done", "old", completed=True)
-        self.add_quiz(self.alice, "fresh.pdf", "fresh", 3)
-        self.add_quiz(self.bob, "stale.pdf", "bob-old", 0)
-        self.assertEqual(quiz_store.documents_needing_topic_schema_invalidation(
-            self.alice, {"stale.pdf": 3, "fresh.pdf": 3}), {"stale.pdf"})
-
-        quiz_common.list_indexed_documents(self.alice)
-        quizzes = dict(self.sql("SELECT quiz_id, is_active FROM quizzes"))
-        self.assertEqual(quizzes, {"old": 0, "fresh": 1, "bob-old": 1})   # bob untouched
-        self.assertEqual(dict(self.sql("SELECT attempt_id, is_latest FROM quiz_attempts")), {"old-done": 0})
-
+    def test_listing_is_one_read_and_owner_scoped(self):
+        self.add_document(self.alice, "a.pdf")
+        self.add_document(self.alice, "b.pdf")
+        self.add_document(self.bob, "a.pdf")
+        self.add_quiz(self.alice, "a.pdf", "q")
+        self.add_attempt(self.alice, "a.pdf", "open", "q", completed=False)
         stats, token = db.start_request_stats()
         try:
             listed = quiz_common.list_indexed_documents(self.alice)
         finally:
             db.stop_request_stats(token)
-        self.assertEqual(sorted(document["id"] for document in listed), ["fresh.pdf", "stale.pdf"])
-        self.assertEqual((stats.units, stats.statements), (2, 2))
+        self.assertEqual(sorted(document["id"] for document in listed), ["a.pdf", "b.pdf"])
+        self.assertEqual((stats.units, stats.statements), (1, 1))
+        self.assertEqual(dict(self.sql("SELECT attempt_id, is_latest FROM quiz_attempts")), {"open": 1})   # untouched
 
     # -- PERF-3/4 ------------------------------------------------------------------------------
 
     def test_dashboard_reads_have_a_fixed_cost_on_postgres(self):
         for index in range(4):
-            self.add_document(self.alice, f"d{index}.pdf", 3)
-            self.add_quiz(self.alice, f"d{index}.pdf", f"q{index}", 3)
+            self.add_document(self.alice, f"d{index}.pdf")
+            self.add_quiz(self.alice, f"d{index}.pdf", f"q{index}")
         stats, token = db.start_request_stats()
         try:
             dashboard = build_learning_dashboard(self.alice)
             study_progress.latest_quiz_percentages(self.alice, [row["document_id"] for row in dashboard["materials"]])
         finally:
             db.stop_request_stats(token)
-        self.assertEqual((stats.units, stats.statements), (5, 6))
+        self.assertEqual((stats.units, stats.statements), (3, 4))
         self.assertGreater(stats.db_seconds, 0)
 
 

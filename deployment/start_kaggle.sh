@@ -41,8 +41,8 @@ OLLAMA_EMBEDDING_MODEL="${OLLAMA_EMBEDDING_MODEL:-bge-m3}"
 GGUF_MODEL_PATH="${GGUF_MODEL_PATH:-}"
 RECREATE_OLLAMA_MODEL="${RECREATE_OLLAMA_MODEL:-0}"
 REBUILD_CHROMA_ON_EMBEDDING_CHANGE="${REBUILD_CHROMA_ON_EMBEDDING_CHANGE:-1}"
-# Host-specific paths. The defaults are the Kaggle ones; deployment/runpod/start.sh points them at the
-# persistent RunPod volume and a rendered nginx config. The Chroma rebuild (which moves the vector store
+# Host-specific paths. The defaults are the Kaggle ones (the Colab notebook reuses /kaggle/working);
+# another host can point them elsewhere. The Chroma rebuild (which moves the vector store
 # aside) only ever runs below AI_TUTOR_MANAGED_STATE_ROOT.
 NGINX_CONF="${AI_TUTOR_NGINX_CONF:-$PROJECT_ROOT/deployment/nginx.kaggle.conf}"
 MANAGED_STATE_ROOT="${AI_TUTOR_MANAGED_STATE_ROOT:-/kaggle/working}"

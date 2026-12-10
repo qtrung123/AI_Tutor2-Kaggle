@@ -1,11 +1,7 @@
-"""The Summary UI shows a generic single-topic document's overview once.
-
-Root cause this covers: for a document without real topics the backend returns one generic topic
-(topic_document_overview / "Document Overview") whose overview repeats final_summary.overview, and
-renderDocumentSummary rendered both the final overview and that topic's heading + overview.
+"""The Summary UI renders the overview once, then each document section, then the key takeaways.
 
 The real functions are extracted from the frontend source and run with Node against a minimal DOM
-stub (skipped without Node).
+stub (skipped without Node). render() and texts() are shared with the other Summary UI tests.
 """
 
 import json
@@ -36,7 +32,7 @@ class Element {
 const document = { createElement: (tag) => new Element(tag) };
 const context = vm.createContext({ document, summaryContent: new Element("div"), selectedModelId: "qwen-2.5-7b",
                                    modelLabel: () => "Qwen 2.5 7B" });
-const names = ["isSingleGenericSummaryTopic", "renderDocumentSummary", "renderSummaryContent", "appendTakeaways"];
+const names = ["renderDocumentSummary", "renderSummaryContent", "appendTakeaways"];
 vm.runInContext(names.map(extract).join("\n"), context);
 vm.runInContext(`renderDocumentSummary(${process.argv[2]})`, context);
 // Flatten the rendered tree to [tag, className, text] rows in document order.
@@ -70,34 +66,8 @@ def texts(rows, tag=None, class_name=None):
 
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
-class GenericSummaryTopicUiTests(unittest.TestCase):
-    def assert_generic_topic_rendered_once(self, topic):
-        rows = render(summary_with([topic]))
-        self.assertEqual(texts(rows).count(OVERVIEW), 1)
-        self.assertEqual(texts(rows, class_name="summary-overview"), [OVERVIEW])
-        self.assertEqual(texts(rows, class_name="summary-topic-overview"), [])
-        self.assertNotIn("Document Overview", texts(rows, tag="h3"))
-        self.assertEqual(texts(rows, tag="li"), TAKEAWAYS)
-        return rows
-
-    def test_single_generic_document_overview_is_rendered_only_once(self):
-        rows = self.assert_generic_topic_rendered_once(
-            {"topic_id": "topic_document_overview", "topic_name": "Document Overview", "overview": OVERVIEW, "subsections": []})
-        self.assertEqual(texts(rows, class_name="summary-topic"), [])
-
-    def test_generic_topic_is_detected_by_id_or_by_name(self):
-        self.assert_generic_topic_rendered_once({"topic_id": "topic_document_overview", "topic_name": "Overview", "overview": OVERVIEW})
-        self.assert_generic_topic_rendered_once({"topic_id": "topic_1", "topic_name": "Document Overview", "overview": OVERVIEW})
-
-    def test_generic_topic_keeps_its_subsection_notes(self):
-        rows = self.assert_generic_topic_rendered_once({
-            "topic_id": "topic_document_overview", "topic_name": "Document Overview", "overview": OVERVIEW,
-            "subsections": [{"subtopic_id": "sync", "subtopic_name": "Synchronization",
-                             "content": {"type": "paragraph", "text": "Mutexes serialize access."}}],
-        })
-        self.assertEqual(texts(rows, tag="h4"), ["Synchronization"])
-
-    def test_multiple_real_topics_are_all_rendered(self):
+class SummaryRenderUiTests(unittest.TestCase):
+    def test_every_section_is_rendered(self):
         topics = [
             {"topic_id": "topic_scheduling", "topic_name": "Scheduling", "overview": "Round robin and priorities.", "subsections": []},
             {"topic_id": "topic_sync", "topic_name": "Synchronization", "overview": "Locks and semaphores.", "subsections": []},
@@ -108,7 +78,7 @@ class GenericSummaryTopicUiTests(unittest.TestCase):
         self.assertEqual(texts(rows, class_name="summary-topic-overview"), ["Round robin and priorities.", "Locks and semaphores."])
         self.assertEqual(texts(rows, tag="li"), TAKEAWAYS)
 
-    def test_a_single_real_topic_is_still_rendered(self):
+    def test_a_single_section_is_still_rendered(self):
         rows = render(summary_with([{"topic_id": "topic_sync", "topic_name": "Synchronization", "overview": "Locks.", "subsections": []}]))
         self.assertIn("Synchronization", texts(rows, tag="h3"))
         self.assertEqual(texts(rows, class_name="summary-topic-overview"), ["Locks."])

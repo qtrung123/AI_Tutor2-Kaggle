@@ -55,7 +55,7 @@ class PlannerQuizAutoCompleteTests(PlannerDatabaseMixin, unittest.TestCase):
     def save_quiz(self, document_id, owner=None, practice=False, title="Quiz"):
         plan = {"planner_version": "flashcard_written_v1" if practice else "study_units_v1"}
         return quiz_store.save_quiz(document_id, "easy", {
-            "title": title, "topic_id": "document", "assessment_scope": "document", "topic_schema_version": 2,
+            "title": title, "topic_id": "document", "assessment_scope": "document",
             "assessment_plan": plan, "questions": QUESTIONS}, owner or self.alice)
 
     def session(self, activity="quiz", *, document_id="mkt", steps=None, artifact_id=None, hour=18, owner=None, plan=None):

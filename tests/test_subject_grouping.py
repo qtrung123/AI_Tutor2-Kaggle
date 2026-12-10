@@ -26,10 +26,8 @@ class DeriveSubjectNameTests(unittest.TestCase):
 class GroupDocumentsIntoSubjectsTests(unittest.TestCase):
     def test_multiple_documents_can_appear_under_one_subject(self):
         materials = [
-            {"document_id": "bio1.pdf", "document_name": "Biology - Chapter 1.pdf",
-             "topic_count": 3, "assessed_topic_count": 1},
-            {"document_id": "bio2.pdf", "document_name": "Biology - Chapter 2.pdf",
-             "topic_count": 2, "assessed_topic_count": 2},
+            {"document_id": "bio1.pdf", "document_name": "Biology - Chapter 1.pdf"},
+            {"document_id": "bio2.pdf", "document_name": "Biology - Chapter 2.pdf"},
         ]
         subjects = group_documents_into_subjects(materials)
         self.assertEqual(len(subjects), 1)
@@ -41,12 +39,9 @@ class GroupDocumentsIntoSubjectsTests(unittest.TestCase):
 
     def test_overview_aggregation_is_correct(self):
         materials = [
-            {"document_id": "bio1.pdf", "document_name": "Biology - Chapter 1.pdf",
-             "topic_count": 3, "assessed_topic_count": 1},
-            {"document_id": "bio2.pdf", "document_name": "Biology - Chapter 2.pdf",
-             "topic_count": 2, "assessed_topic_count": 2},
-            {"document_id": "es.pdf", "document_name": "Embedded Systems.pdf",
-             "topic_count": 4, "assessed_topic_count": 0},
+            {"document_id": "bio1.pdf", "document_name": "Biology - Chapter 1.pdf"},
+            {"document_id": "bio2.pdf", "document_name": "Biology - Chapter 2.pdf"},
+            {"document_id": "es.pdf", "document_name": "Embedded Systems.pdf"},
         ]
         subjects = group_documents_into_subjects(materials)
         by_name = {subject["subject_name"]: subject for subject in subjects}
@@ -54,28 +49,21 @@ class GroupDocumentsIntoSubjectsTests(unittest.TestCase):
 
         biology = by_name["Biology"]
         self.assertEqual(biology["document_count"], 2)
-        self.assertEqual(biology["topic_count"], 5)
-        self.assertEqual(biology["assessed_topic_count"], 3)
-        self.assertEqual(biology["progress_percent"], 60.0)
+        self.assertEqual(biology["document_ids"], ["bio1.pdf", "bio2.pdf"])
+        for removed in ("topic_count", "assessed_topic_count", "progress_percent"):
+            self.assertNotIn(removed, biology)
 
         embedded = by_name["Embedded Systems"]
         self.assertEqual(embedded["document_count"], 1)
-        self.assertEqual(embedded["topic_count"], 4)
-        self.assertEqual(embedded["progress_percent"], 0.0)
-
-    def test_subject_with_no_topics_has_null_progress(self):
-        materials = [{"document_id": "empty.pdf", "document_name": "Empty.pdf",
-                      "topic_count": 0, "assessed_topic_count": 0}]
-        subjects = group_documents_into_subjects(materials)
-        self.assertIsNone(subjects[0]["progress_percent"])
+        self.assertEqual(embedded["primary_document_id"], "es.pdf")
 
     def test_empty_materials_returns_no_subjects(self):
         self.assertEqual(group_documents_into_subjects([]), [])
 
     def test_subjects_are_sorted_by_name(self):
         materials = [
-            {"document_id": "z.pdf", "document_name": "Zoology.pdf", "topic_count": 1, "assessed_topic_count": 0},
-            {"document_id": "a.pdf", "document_name": "Astronomy.pdf", "topic_count": 1, "assessed_topic_count": 0},
+            {"document_id": "z.pdf", "document_name": "Zoology.pdf"},
+            {"document_id": "a.pdf", "document_name": "Astronomy.pdf"},
         ]
         subjects = group_documents_into_subjects(materials)
         self.assertEqual([subject["subject_name"] for subject in subjects], ["Astronomy", "Zoology"])
@@ -89,12 +77,9 @@ class SubjectOverviewIntegrationTests(unittest.TestCase):
 
     def test_dashboard_materials_group_into_subjects_without_changing_materials(self):
         documents = [
-            {"id": "bio1.pdf", "title": "Biology - Chapter 1.pdf", "chunks": 2,
-             "topics": [{"topic_id": "t1", "name": "Cells"}]},
-            {"id": "bio2.pdf", "title": "Biology - Chapter 2.pdf", "chunks": 2,
-             "topics": [{"topic_id": "t2", "name": "Genetics"}]},
-            {"id": "es.pdf", "title": "Embedded Systems.pdf", "chunks": 3,
-             "topics": [{"topic_id": "t3", "name": "Interrupts"}]},
+            {"id": "bio1.pdf", "title": "Biology - Chapter 1.pdf", "chunks": 2},
+            {"id": "bio2.pdf", "title": "Biology - Chapter 2.pdf", "chunks": 2},
+            {"id": "es.pdf", "title": "Embedded Systems.pdf", "chunks": 3},
         ]
         with patch.object(quiz_service, "list_indexed_documents", return_value=documents):
             dashboard = quiz_service.build_learning_dashboard("subject-overview-student")

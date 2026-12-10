@@ -36,7 +36,7 @@ from backend.quiz_units import (
 )
 from frontend_source import frontend_script_text
 
-DOCUMENT = {"id": "lecture.pdf", "title": "Lecture", "hash": "hash", "topic_schema_version": 2}
+DOCUMENT = {"id": "lecture.pdf", "title": "Lecture", "hash": "hash"}
 SCOPE = {"topic_id": "document", "name": "Entire document"}
 
 
@@ -732,7 +732,7 @@ class EngineTests(unittest.TestCase):
     def setUp(self):
         FakeModel.reset()
 
-    def run_engine(self, payloads, chunks=None, question_count=12, scope="document", difficulty="easy"):
+    def run_engine(self, payloads, chunks=None, question_count=12, difficulty="easy"):
         FakeModel.reset(payloads)
         saved = []
         with (
@@ -741,9 +741,7 @@ class EngineTests(unittest.TestCase):
             patch.object(quiz_service, "save_quiz", side_effect=lambda _d, _x, quiz, _o: saved.append(quiz) or quiz),
         ):
             result = _generate_quiz_from_units(
-                document=DOCUMENT, scope=scope,
-                scope_topic_id="topic_1" if scope == "topic" else "document",
-                scope_topic_name="Topic 1" if scope == "topic" else "Entire document",
+                document=DOCUMENT,
                 chunks=chunks if chunks is not None else make_chunks(12, 2),
                 difficulty=difficulty, owner_id="owner", model_id="qwen-test", regenerate=False,
                 question_count=question_count,
@@ -1026,11 +1024,6 @@ class EngineTests(unittest.TestCase):
         self.assertGreaterEqual(first["material_chars"], 5000)
         self.assertEqual(first["min_items"], 9)
 
-    def test_topic_scope_uses_the_same_pipeline(self):
-        result, _ = self.run_engine([{"questions": candidates(range(15))}], scope="topic")
-        self.assert_valid_quiz(result, 12)
-        self.assertEqual(result["assessment_scope"], "topic")
-
     def test_true_false_and_multi_select_shaped_output_never_reaches_the_quiz(self):
         good = candidates(range(2, 17))
         result, _ = self.run_engine([{"questions": [raw_candidate(0, options=["True", "False"]), {**raw_candidate(1), "answer_index": [0, 1]}] + good}])
@@ -1069,7 +1062,6 @@ class CacheAndMetadataTests(unittest.TestCase):
         FakeModel.reset([{"questions": payload if payload is not None else candidates(range(candidate_target(count)))}])
         with (
             patch.object(quiz_service, "_document_lookup", return_value={DOCUMENT["id"]: DOCUMENT}),
-            patch.object(quiz_service, "invalidate_document_quizzes_for_topic_schema"),
             patch.object(quiz_service, "get_quiz", return_value=saved),
             patch.object(quiz_service, "get_document_chunks", return_value=make_chunks(12, 2)),
             patch.object(quiz_service, "ChatOllama", FakeModel),
@@ -1149,7 +1141,7 @@ class DeadlineTests(unittest.TestCase):
             patch.object(quiz_service, "save_quiz", side_effect=lambda _d, _x, quiz, _o: quiz),
         ):
             return _generate_quiz_from_units(
-                document=DOCUMENT, scope="document", scope_topic_id="document", scope_topic_name="Entire document",
+                document=DOCUMENT,
                 chunks=make_chunks(12, 2), difficulty="easy", owner_id="owner", model_id="qwen-test", regenerate=False,
                 question_count=question_count,
             )

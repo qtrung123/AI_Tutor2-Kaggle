@@ -82,8 +82,8 @@ window.fetch = async (input, init = {}) => {
     {id: "gemma3-12b", label: "Gemma 3 12B", default: false, ready: true}]});
   if (p.startsWith("/api/models/") && p.endsWith("/prepare")) return json({status: "ready", ready: true});
   if (p === "/api/documents") return json([
-    {id: "lecture.pdf", title: "Lecture", chunks: 12, topics: [{topic_id: "t1", name: "Topic 1"}], topic_schema_version: 2},
-    {id: "notes.pdf", title: "Notes", chunks: 4, topics: [{topic_id: "t1", name: "Topic 1"}], topic_schema_version: 2}]);
+    {id: "lecture.pdf", title: "Lecture", chunks: 12},
+    {id: "notes.pdf", title: "Notes", chunks: 4}]);
   if (p === "/api/quizzes") return json([{document_id: "lecture.pdf", title: "Lecture", chunks: 12, has_quiz: true, variants: window.__library()}]);
   if (p === "/api/quiz-history") return json([]);
   const progressMatch = p.match(/^\/api\/quiz\/([^/]+)\/progress$/);
@@ -143,7 +143,7 @@ window.fetch = async (input, init = {}) => {
   if (p === "/api/conversations" && method === "POST") return json({id: "c1", title: "New conversation", document_id: "lecture.pdf", document_ids: ["lecture.pdf"], messages: []});
   if (p.startsWith("/api/conversations/")) return json({id: "c1", title: "t", document_id: "lecture.pdf", document_ids: ["lecture.pdf"], messages: []});
   if (p === "/api/conversations") return json([]);
-  if (p === "/api/dashboard") return json({mastery: [], materials: [], summary: {}});
+  if (p === "/api/dashboard") return json({materials: [], summary: {}});
   if (p === "/api/sources") return json([]);
   return json([]);
 };

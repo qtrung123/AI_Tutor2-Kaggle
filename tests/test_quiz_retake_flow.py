@@ -5,7 +5,6 @@ from unittest.mock import patch
 
 from backend import quiz_service, quiz_store
 from backend.auth_store import LEGACY_USER_ID
-from backend.mastery_service import recompute_topic_mastery
 from backend.quiz_attempt_service import load_quiz_for_retake, submit_quiz_attempt
 from frontend_source import frontend_script_text
 
@@ -90,9 +89,6 @@ class QuizRetakeFlowTests(unittest.TestCase):
         review = quiz_store.get_quiz_history_attempt(attempt["attempt_id"], LEGACY_USER_ID)
         self.assertEqual(review["answers"]["3"], ["A", "C"])
         self.assertEqual(review["question_results"][2]["correct_answers"], ["A", "C"])
-        mastery = recompute_topic_mastery(LEGACY_USER_ID, "lecture.pdf", "topic_1")
-        self.assertEqual(mastery["answered_questions"], 3)
-        self.assertEqual(mastery["mastery_score"], 100.0)
 
     def test_incomplete_multi_select_selection_is_graded_incorrect(self):
         mixed = saved_quiz()
@@ -126,23 +122,6 @@ class QuizRetakeFlowTests(unittest.TestCase):
         self.assertEqual(second["question_results"][0]["explanation"], "Explanation 1")
         self.assertEqual(second["question_results"][0]["source_chunk_ids"], ["chunk_1"])
 
-    def test_retake_replaces_mastery_evidence_without_inflating_coverage(self):
-        submit_quiz_attempt(
-            "lecture.pdf", "easy", "topic_1", {"1": "D", "2": "D", "3": "D"}, LEGACY_USER_ID
-        )
-        first_mastery = recompute_topic_mastery(LEGACY_USER_ID, "lecture.pdf", "topic_1")
-        submit_quiz_attempt(
-            "lecture.pdf", "easy", "topic_1", {"1": "A", "2": "B", "3": "C"}, LEGACY_USER_ID
-        )
-        latest_mastery = recompute_topic_mastery(LEGACY_USER_ID, "lecture.pdf", "topic_1")
-
-        self.assertEqual(first_mastery["answered_questions"], 3)
-        self.assertEqual(latest_mastery["answered_questions"], 3)
-        self.assertEqual(latest_mastery["distinct_concepts_assessed"], 3)
-        self.assertEqual(latest_mastery["concept_coverage_ratio"], 1.0)
-        self.assertEqual(latest_mastery["completed_attempts"], 1)
-        self.assertEqual(latest_mastery["mastery_score"], 100.0)
-
     def test_retake_resolves_quiz_id_and_legacy_attempt_snapshot_when_quiz_row_is_missing(self):
         first = submit_quiz_attempt(
             "lecture.pdf", "easy", "topic_1", {"1": "D", "2": "B", "3": "C"}, LEGACY_USER_ID
@@ -162,7 +141,7 @@ class QuizRetakeFlowTests(unittest.TestCase):
         self.assertEqual(second["quiz_id"], first["quiz_id"])
         self.assertEqual(second["attempt_number"], 2)
 
-    def test_document_batch_quiz_survives_invalidation_submit_reload_review_and_retake(self):
+    def test_document_batch_quiz_survives_submit_reload_review_and_retake(self):
         quiz = saved_quiz()
         quiz.update({
             "quiz_id": "document-batch-15",
@@ -171,7 +150,6 @@ class QuizRetakeFlowTests(unittest.TestCase):
             "topic_id": "document",
             "topic_name": "Entire document",
             "assessment_scope": "document",
-            "topic_schema_version": 2,
             "assessment_plan": {
                 "planner_version": "assessment_capacity_v1",
                 "scope": "document",
@@ -207,8 +185,6 @@ class QuizRetakeFlowTests(unittest.TestCase):
         ]
         document = {
             "id": "Embedded Systems.pdf", "title": "Embedded Systems", "hash": "embedded-hash",
-            "topic_schema_version": 2,
-            "topics": [{"topic_id": "topic_1", "name": "Topic 1"}, {"topic_id": "topic_2", "name": "Topic 2"}],
         }
 
         # The live Study Units path has no Planner and no per-slot batch function to mock at
@@ -235,15 +211,6 @@ class QuizRetakeFlowTests(unittest.TestCase):
         self.assertEqual((quiz_row["quiz_id"], quiz_row["question_count"]), ("document-batch-15", 15))
         self.assertEqual(question_rows, 15)
 
-        # A topic-map refresh may happen after the slow batch response has
-        # rendered but before Check Answers. It must not erase that quiz id.
-        self.assertEqual(
-            quiz_store.invalidate_document_quizzes_for_topic_schema(
-                "Embedded Systems.pdf", 3, LEGACY_USER_ID
-            ),
-            1,
-        )
-        self.assertIsNone(quiz_store.get_quiz("Embedded Systems.pdf", "easy", "document", LEGACY_USER_ID))
         persisted = quiz_store.get_quiz_by_id("document-batch-15", LEGACY_USER_ID)
         self.assertEqual(len(persisted["questions"]), 15)
         self.assertEqual(persisted["questions"][0]["options"], [

@@ -18,7 +18,6 @@ router = APIRouter()
 class StudyTaskCreateRequest(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     document_id: Optional[str] = None
-    topic_id: Optional[str] = None
     deadline: str
     estimated_minutes: int = Field(gt=0, le=100_000)
 
@@ -26,7 +25,6 @@ class StudyTaskCreateRequest(BaseModel):
 class StudyTaskUpdateRequest(BaseModel):
     title: Optional[str] = Field(default=None, min_length=1, max_length=200)
     document_id: Optional[str] = None
-    topic_id: Optional[str] = None
     deadline: Optional[str] = None
     estimated_minutes: Optional[int] = Field(default=None, gt=0, le=100_000)
     remaining_minutes: Optional[int] = Field(default=None, ge=0, le=100_000)
@@ -68,7 +66,7 @@ def planner_create_task(request: StudyTaskCreateRequest, current_user: dict = De
     try:
         return study_planner_service.create_task(
             current_user["id"], request.title, request.deadline, request.estimated_minutes,
-            document_id=request.document_id, topic_id=request.topic_id,
+            document_id=request.document_id,
         )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
@@ -137,13 +135,6 @@ def planner_remove_availability(request: AvailabilityChangeRequest,
 def planner_list_blocks(task_id: Optional[str] = None,
                         current_user: dict = Depends(require_current_user)) -> list[dict]:
     return study_planner_store.list_blocks(current_user["id"], task_id=task_id)
-
-
-@router.get("/api/planner/tasks/{task_id}/items")
-def planner_list_plan_items(task_id: str, current_user: dict = Depends(require_current_user)) -> list[dict]:
-    """Document-aware study plan items (Phase 2) for one task -- one per document topic, or an
-    empty list for a task with no linked document (or none generated yet)."""
-    return study_planner_store.list_plan_items(current_user["id"], task_id)
 
 
 @router.patch("/api/planner/blocks/{block_id}")
@@ -221,7 +212,7 @@ def planner_accept_plan(task_id: str, current_user: dict = Depends(require_curre
 @router.post("/api/planner/blocks/{block_id}/complete")
 def planner_complete_block(block_id: str, request: StudyBlockCompleteRequest,
                            current_user: dict = Depends(require_current_user)) -> dict:
-    """Mark a study block completed and roll its minutes into the linked topic's progress."""
+    """Mark a study block completed and roll its minutes off its task's remaining minutes."""
     try:
         return study_planner_service.complete_block(
             current_user["id"], block_id, actual_minutes=request.actual_minutes,
@@ -242,12 +233,6 @@ def planner_skip_block(block_id: str, current_user: dict = Depends(require_curre
         ) from error
 
 
-@router.get("/api/planner/topic-progress")
-def planner_list_topic_progress(document_id: Optional[str] = None,
-                                current_user: dict = Depends(require_current_user)) -> list[dict]:
-    return study_planner_store.list_topic_progress(current_user["id"], document_id=document_id)
-
-
 @router.get("/api/planner/tasks/{task_id}/progress")
 def planner_get_task_progress(task_id: str, current_user: dict = Depends(require_current_user)) -> dict:
     try:
@@ -259,7 +244,7 @@ def planner_get_task_progress(task_id: str, current_user: dict = Depends(require
 @router.post("/api/planner/reset")
 def planner_reset(current_user: dict = Depends(require_current_user)) -> dict:
     """Development/testing helper: wipes only the current user's Study Planner data (tasks,
-    availability, blocks, plan items, topic progress). Never touches documents, quiz, flashcards,
+    availability, blocks). Never touches documents, quiz, flashcards,
     or chat history."""
     study_planner_store.reset_planner_data(current_user["id"])
     return {"reset": True}

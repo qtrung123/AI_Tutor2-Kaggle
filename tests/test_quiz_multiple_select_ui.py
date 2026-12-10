@@ -66,7 +66,7 @@ window.fetch = async (input, init = {}) => {
   if (p === "/api/auth/me") return json({id: "u1", display_name: "Tester", email: "t@example.com", role: "user"});
   if (p === "/api/models") return json({models: [{id: "qwen-2.5-7b", label: "Qwen 2.5 7B", default: true, ready: true}]});
   if (p.startsWith("/api/models/") && p.endsWith("/prepare")) return json({status: "ready", ready: true});
-  if (p === "/api/documents") return json([{id: "lecture.pdf", title: "Lecture", chunks: 12, topics: [{topic_id: "t1", name: "Topic 1"}], topic_schema_version: 2}]);
+  if (p === "/api/documents") return json([{id: "lecture.pdf", title: "Lecture", chunks: 12}]);
   if (p === "/api/quizzes") return json([{document_id: "lecture.pdf", title: "Lecture", chunks: 12, has_quiz: true,
     variants: Object.values(window.__quizzes).map((quiz) => ({quiz_id: quiz.quiz_id, title: quiz.title, topic_id: "document",
       topic_name: "", assessment_scope: "document", difficulty: "easy", question_count: 3, requested_count: 3, status: "complete",
@@ -99,7 +99,7 @@ window.fetch = async (input, init = {}) => {
   if (p === "/api/conversations" && method === "POST") return json({id: "c1", title: "New conversation", document_id: "lecture.pdf", document_ids: ["lecture.pdf"], messages: []});
   if (p.startsWith("/api/conversations/")) return json({id: "c1", title: "t", document_id: "lecture.pdf", document_ids: ["lecture.pdf"], messages: []});
   if (p === "/api/conversations") return json([]);
-  if (p === "/api/dashboard") return json({mastery: [], materials: [], summary: {}});
+  if (p === "/api/dashboard") return json({materials: [], summary: {}});
   return json([]);
 };
 """

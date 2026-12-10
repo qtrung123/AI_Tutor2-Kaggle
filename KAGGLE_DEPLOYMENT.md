@@ -185,7 +185,7 @@ mất gì:
 
 | Dữ liệu | Nơi lưu |
 | --- | --- |
-| Tài khoản, hội thoại, metadata tài liệu, subjects, summary, flashcard, quiz và kết quả, mastery/progress, planner, Google Calendar | Supabase PostgreSQL |
+| Tài khoản, hội thoại, metadata tài liệu, subjects, summary, flashcard, quiz và kết quả, progress, planner, Google Calendar | Supabase PostgreSQL |
 | Chunk tài liệu, embedding `bge-m3` (1024 chiều), metadata, `document_id`, `owner_id` | Supabase PostgreSQL + pgvector (bảng `document_chunks`) |
 | File gốc PDF/TXT đã upload | Supabase Storage, bucket **private** `ai-tutor-documents` (đường dẫn `<user_id>/<sha256>.pdf`) |
 

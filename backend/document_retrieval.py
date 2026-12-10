@@ -4,7 +4,6 @@ import re
 from pathlib import Path
 
 from backend import vector_store
-from backend.assessment_planner import resolve_topic_evidence
 from backend.auth_store import LEGACY_USER_ID
 from backend.ingest import VISUAL_CONTENT_TYPES, migrate_legacy_vector_ownership
 
@@ -57,37 +56,9 @@ def _result_to_chunks(result: dict, document_id: str, filter_source: bool) -> li
     return sorted(chunks, key=lambda item: int((item.get("metadata") or {}).get("chunk", 0)))
 
 
-def get_topic_chunks(document_id: str, topic_id: str, owner_id: str = LEGACY_USER_ID) -> list[dict]:
-    """
-    Load all chunks for the selected document.
-
-    Quiz generation intentionally does not use semantic top-k retrieval. It
-    fetches the selected document's chunks and samples from the whole ordered
-    list so the quiz can cover beginning, middle, and end material.
-    """
-    vectorstore = _load_vectorstore()
-
-    try:
-        result = vectorstore.get(
-            where={"$and": [{"owner_id": owner_id}, {"document_id": document_id}, {"topic_id": topic_id}]}
-        )
-        chunks = _result_to_chunks(result, document_id, filter_source=False)
-        if chunks:
-            return chunks
-    except Exception:
-        pass
-
-    result = vectorstore.get(where={"owner_id": owner_id}, limit=10000)
-    return [
-        chunk for chunk in _result_to_chunks(result, document_id, filter_source=True)
-        if chunk["metadata"].get("owner_id") == owner_id
-        and chunk["metadata"].get("document_id", chunk["metadata"].get("source")) == document_id
-        and chunk["metadata"].get("topic_id") == topic_id
-    ]
-
-
 def get_document_chunks(document_id: str, owner_id: str = LEGACY_USER_ID) -> list[dict]:
-    """Load ordered document chunks for boundary-overlap evidence membership."""
+    """All of the owner's chunks of one document, in document order (no semantic top-k: Quiz, Summary
+    and Flashcards read the whole document)."""
     vectorstore = _load_vectorstore()
     try:
         result = vectorstore.get(where={"$and": [{"owner_id": owner_id}, {"document_id": document_id}]})
@@ -102,10 +73,3 @@ def get_document_chunks(document_id: str, owner_id: str = LEGACY_USER_ID) -> lis
         if chunk["metadata"].get("owner_id") == owner_id
         and chunk["metadata"].get("document_id", chunk["metadata"].get("source")) == document_id
     ]
-
-
-def get_schema_topic_evidence(document_id: str, topic: dict, owner_id: str = LEGACY_USER_ID) -> list[dict]:
-    """Retrieve owner/document-scoped evidence and isolate it to one schema boundary."""
-    if not isinstance(topic.get("boundary"), dict):
-        return get_topic_chunks(document_id, str(topic["topic_id"]), owner_id)
-    return resolve_topic_evidence(topic, get_document_chunks(document_id, owner_id))

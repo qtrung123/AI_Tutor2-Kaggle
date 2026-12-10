@@ -18,7 +18,7 @@ When to combine (combine_pairs, used by the scheduler and the adaptive planner a
 - under time pressure only (few days left for the steps still needed, or a deadline close): a pair
   across a day gap too (practice / reading followed by the quiz), so fewer, denser sessions still fit;
 - never: a quiz already in progress, the final review before a deadline, a step that is not one of
-  the three pairs above (e.g. a weak-topic review), or creating flashcards and a first quiz in the
+  the three pairs above (e.g. a review), or creating flashcards and a first quiz in the
   same sitting. Pairs never overlap, so combined sessions alternate with single-activity ones.
 
 How long (combined_minutes): 35 minutes by default, split per pair (COMBINED_SPLITS); 30 when the

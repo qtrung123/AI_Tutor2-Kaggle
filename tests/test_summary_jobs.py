@@ -21,7 +21,7 @@ from fastapi.testclient import TestClient
 from backend import auth_store, indexed_document_store, summary_jobs, summary_service, summary_store
 from backend.api import summary as summary_api
 from backend.api.deps import require_current_user
-from test_summary_generic_topic_ui import render, texts
+from test_summary_render_ui import render, texts
 
 
 class FakeResponse:
@@ -62,8 +62,7 @@ class SummaryJobTests(unittest.TestCase):
         for owner in (self.alice["id"], self.bob["id"]):
             for document_id in ("lecture.pdf", "notes.pdf"):
                 indexed_document_store.upsert_indexed_document(owner, document_id, {
-                    "hash": f"hash-{document_id}", "chunks": 1, "path": document_id, "topic_schema_version": 3,
-                    "topics": [{"topic_id": "topic_a", "name": "Topic A"}],
+                    "hash": f"hash-{document_id}", "chunks": 1, "path": document_id,
                 })
         self.user = self.alice
         app = FastAPI()
@@ -141,7 +140,7 @@ class SummaryJobTests(unittest.TestCase):
         done = self.wait_for(job_id)
         self.assertEqual(done["status"], "complete")
         identity = {"owner_id": self.alice["id"], "document_id": "lecture.pdf", "document_hash": "hash-lecture.pdf",
-                    "topic_schema_version": 3, "summary_version": summary_service.SUMMARY_VERSION,
+                    "summary_version": summary_service.SUMMARY_VERSION,
                     "model_id": "model-a", "runtime_model": "runtime-model-a"}
         persisted = summary_store.get_compatible_summary(identity)
         self.assertEqual(done["summary"]["summary_id"], persisted["summary_id"])

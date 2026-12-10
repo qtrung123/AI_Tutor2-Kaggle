@@ -1,7 +1,6 @@
 """Document-based Flashcards (FLASHCARD_VERSION v4): one set for the whole PDF from the Summary's text
-pipeline, coverage of later sections, a plain-text Q/A reply, and compatibility with saved v3 sets.
-Card validation and duplicates: test_flashcard_quality.py; retries: test_flashcard_reliability.py;
-topic labels: test_flashcard_boundary_evidence.py."""
+pipeline, coverage of later sections, a plain-text Q/A reply and each card's source chunk.
+Card validation and duplicates: test_flashcard_quality.py; retries: test_flashcard_reliability.py."""
 
 import unittest
 from unittest.mock import patch
@@ -14,33 +13,33 @@ from flashcard_fixtures import (
 
 
 class DocumentGenerationTests(FlashcardStoreTestCase):
-    def test_one_call_reads_the_whole_cleaned_document_and_saves_one_labeled_set(self):
+    def test_one_call_reads_the_whole_cleaned_document_and_saves_one_sourced_set(self):
         result = self.generate()
         self.assertEqual((result["llm_calls"], len(ScriptedLlm.prompts)), (1, 1))
         prompt = ScriptedLlm.prompts[0]
         self.assertIn("It is the complete document.", prompt)
-        for _topic, _subtopic, _chunk, text in PAGES:   # the later section is in the same single prompt
+        for _chunk, text in PAGES:   # the later section is in the same single prompt
             self.assertIn(text, prompt)
         self.assertNotIn("TOPIC_ID", prompt)
         self.assertEqual(len(result["cards"]), GOOD_REPLY_CARDS)
         self.assertEqual(result["flashcard_version"], flashcard_service.FLASHCARD_VERSION)
-        self.assertEqual(result["topic_ids"], flashcard_service.DOCUMENT_SCOPE)
-        self.assertEqual([card["topic_id"] for card in result["cards"]], ["arrays"] * 3 + ["heaps"] * 2)
+        self.assertNotIn("topic_ids", result)
+        self.assertEqual([card["source_chunk_ids"] for card in result["cards"]], [["c1"]] * 3 + [["c2"]] * 2)
+        self.assertFalse(any(key.startswith(("topic", "subtopic")) for card in result["cards"] for key in card))
         self.assertEqual(ScriptedLlm.options[0]["num_ctx"], 16384)   # the Chat/Quiz window for a short document
         self.assertEqual(ScriptedLlm.options[0]["temperature"], 0)
         self.assertNotIn("format", ScriptedLlm.options[0])   # plain text, not constrained JSON
 
     def test_page_headers_and_footers_are_removed_like_in_the_summary(self):
         footer = "CS201 Data Structures - Lecture 2"
-        pages = [(topic, subtopic, chunk, f"{footer}\n{text}") for topic, subtopic, chunk, text in PAGES * 2]
-        pages = [(topic, subtopic, f"{chunk}_{index}", text) for index, (topic, subtopic, chunk, text) in enumerate(pages)]
+        pages = [(f"{chunk}_{index}", f"{footer}\n{text}") for index, (chunk, text) in enumerate(PAGES * 2)]
         result = self.generate(chunk_source=page_chunks(pages))
         self.assertEqual(ScriptedLlm.prompts[0].count(footer), 1)   # kept once, as the Summary does
         self.assertGreaterEqual(result["metrics"]["page_noise_lines_removed"], 3)
 
     def test_long_document_gets_one_call_per_part_with_balanced_targets(self):
         names = ("stack", "queue", "deque", "tree")
-        pages = [("heaps", "", f"p{index}", f"Section {name}. The {name} structure keeps its {name} invariant after "
+        pages = [(f"p{index}", f"Section {name}. The {name} structure keeps its {name} invariant after "
                   "every update. " * 30) for index, name in enumerate(names)]
         replies = [f"Q: Which invariant does the {name} structure keep?\nA: The {name} structure keeps its {name} "
                    "invariant after every update." for name in names]
@@ -70,7 +69,7 @@ class DocumentGenerationTests(FlashcardStoreTestCase):
 
     def test_a_part_without_cards_does_not_discard_the_other_parts(self):
         names = ("stack", "queue")
-        pages = [("heaps", "", f"p{index}", f"Section {name}. The {name} structure keeps its {name} invariant. " * 40)
+        pages = [(f"p{index}", f"Section {name}. The {name} structure keeps its {name} invariant. " * 40)
                  for index, name in enumerate(names)]   # two pages of ~2500 characters: two parts of 3000
         replies = ["Q: Which invariant does the stack structure keep?\nA: The stack structure keeps its stack invariant.",
                    "nothing usable", "still nothing"]
@@ -79,43 +78,26 @@ class DocumentGenerationTests(FlashcardStoreTestCase):
         self.assertEqual(len(result["cards"]), 1)
         self.assertEqual(result["metrics"]["parts_without_cards"], [2])
 
-    def test_topic_ids_are_validated_but_never_restrict_generation(self):
-        with self.assertRaisesRegex(ValueError, "not part of this document"):
-            self.generate(topic_ids=["missing"])
-        result = self.generate(topic_ids=["heaps"])
-        self.assertEqual({card["topic_id"] for card in result["cards"]}, {"arrays", "heaps"})
-
     def test_document_without_text_is_a_clear_error(self):
         with self.assertRaisesRegex(ValueError, "no indexed text"):
             self.generate(chunk_source=lambda _document_id, _owner_id: [])
         self.assertEqual(ScriptedLlm.prompts, [])
 
 
-class WithoutExtractedTopicsTests(FlashcardStoreTestCase):
-    """Generation needs only the indexed text: no topics, or the Topic Extractor's fallback topic."""
-    topics = []
+class SourceChunkTests(FlashcardStoreTestCase):
+    def test_a_card_records_the_chunk_sharing_its_most_distinctive_words(self):
+        index = flashcard_service.chunk_index(chunks(DOCUMENT_ID, self.owner))
+        card = {"front": "What does sift-up cost in a binary heap?", "back": "Insert sifts up, which costs O(log n)."}
+        self.assertEqual(flashcard_service.card_sources(card, index), ["c2"])
 
-    def test_a_document_without_topics_gets_cards_labeled_as_the_whole_document(self):
-        untagged = lambda d, o: [{**chunk, "metadata": {key: value for key, value in chunk["metadata"].items()   # noqa: E731
-                                                      if key not in ("topic_id", "subtopic_id")}}
-                                 for chunk in chunks(d, o)]
-        result = self.generate(chunk_source=untagged)
-        self.assertEqual(len(result["cards"]), GOOD_REPLY_CARDS)
-        self.assertEqual({(card["topic_id"], card["topic_name"]) for card in result["cards"]},
-                         {("document", DOCUMENT_ID)})   # the title the UI shows: the file name
-        self.assertTrue(all(card["source_chunk_ids"] for card in result["cards"]))
-        self.assertEqual(self.cached()["set_id"], result["set_id"])   # cached like any other set
+    def test_a_card_sharing_too_few_words_records_no_source(self):
+        index = flashcard_service.chunk_index(chunks(DOCUMENT_ID, self.owner))
+        self.assertEqual(flashcard_service.card_sources({"front": "Who wrote it?", "back": "Nobody."}, index), [])
+
+    def test_a_set_is_cached_like_any_other(self):
+        result = self.generate()
+        self.assertEqual(self.cached()["set_id"], result["set_id"])
         self.assertEqual(self.cached(cache_only=True)["set_id"], result["set_id"])
-
-
-class FallbackTopicTests(FlashcardStoreTestCase):
-    topics = [{"topic_id": "topic_document_overview", "name": "Document Overview", "subtopics": []}]
-
-    def test_the_topic_extractors_fallback_topic_labels_every_card(self):
-        overview = lambda d, o: [{**chunk, "metadata": {**chunk["metadata"], "topic_id": "topic_document_overview",   # noqa: E731
-                                                      "subtopic_id": ""}} for chunk in chunks(d, o)]
-        result = self.generate(chunk_source=overview)
-        self.assertEqual({card["topic_id"] for card in result["cards"]}, {"topic_document_overview"})
 
 
 class ReplyParsingTests(unittest.TestCase):
@@ -135,48 +117,21 @@ class ReplyParsingTests(unittest.TestCase):
         self.assertEqual(flashcard_service.parse_cards(""), [])
 
 
-class SavedSetCompatibilityTests(FlashcardStoreTestCase):
-    def save_v3_set(self, topic_ids=("arrays", "heaps")):
-        identity = {"owner_id": self.owner, "document_id": DOCUMENT_ID, "document_hash": "hash-1",
-                    "topic_schema_version": 2, "flashcard_version": "grounded_flashcards_v3", "model_id": MODEL_ID,
-                    "runtime_model": RUNTIME_MODEL, "topic_ids": list(topic_ids), "flashcard_language": "auto"}
-        return flashcard_store.save_flashcards(identity, [{
-            "topic_id": "heaps", "topic_name": "Binary Heaps", "front": "Old question?", "back": "Old answer.",
-            "source_chunk_ids": ["c2"], "is_favorite": True,
-        }])
-
-    def test_saved_topic_based_set_is_still_served_and_counted(self):
-        saved = self.save_v3_set()
-        for result in (self.cached(cache_only=True), self.cached()):
-            self.assertTrue(result["cache_hit"])
-            self.assertEqual(result["set_id"], saved["set_id"])
-            self.assertEqual(result["flashcard_version"], "grounded_flashcards_v3")
-            self.assertTrue(result["cards"][0]["is_favorite"])   # learner state survives the upgrade
-        info = flashcard_store.get_latest_flashcard_set_info(
-            self.owner, DOCUMENT_ID, "hash-1", 2, flashcard_service.ACCEPTED_FLASHCARD_VERSIONS)
-        self.assertEqual((info["set_id"], info["card_count"]), (saved["set_id"], 1))
-
-    def test_a_v3_set_for_one_topic_is_found_only_when_that_topic_is_requested(self):
-        saved = self.save_v3_set(["heaps"])
-        self.assertEqual(self.cached(cache_only=True)["status"], "not_generated")
-        self.assertEqual(self.cached(cache_only=True, topic_ids=["heaps"])["set_id"], saved["set_id"])
-
-    def test_regenerate_replaces_it_with_a_document_based_set(self):
-        self.save_v3_set()
+class SavedSetTests(FlashcardStoreTestCase):
+    def test_regenerate_replaces_the_set(self):
+        first = self.generate()
         regenerated = self.generate(regenerate=True)
-        self.assertEqual(regenerated["flashcard_version"], flashcard_service.FLASHCARD_VERSION)
+        self.assertNotEqual(regenerated["set_id"], first["set_id"])
         self.assertEqual(self.cached()["set_id"], regenerated["set_id"])
-        self.assertEqual(flashcard_store.list_flashcards(self.owner, DOCUMENT_ID)[0]["set_id"], regenerated["set_id"])
         info = flashcard_store.get_latest_flashcard_set_info(
-            self.owner, DOCUMENT_ID, "hash-1", 2, flashcard_service.ACCEPTED_FLASHCARD_VERSIONS)
-        self.assertEqual(info["set_id"], regenerated["set_id"])
+            self.owner, DOCUMENT_ID, "hash-1", flashcard_service.FLASHCARD_VERSION)
+        self.assertEqual((info["set_id"], info["card_count"]), (regenerated["set_id"], GOOD_REPLY_CARDS))
 
-    def test_older_formats_are_not_served(self):
+    def test_other_formats_are_not_served(self):
         identity = {"owner_id": self.owner, "document_id": DOCUMENT_ID, "document_hash": "hash-1",
-                    "topic_schema_version": 2, "flashcard_version": "grounded_flashcards_v2", "model_id": MODEL_ID,
-                    "runtime_model": RUNTIME_MODEL, "topic_ids": ["arrays", "heaps"], "flashcard_language": "auto"}
-        flashcard_store.save_flashcards(identity, [{"topic_id": "heaps", "topic_name": "Binary Heaps",
-                                                    "front": "Malformed v2?", "back": "Card."}])
+                    "flashcard_version": "grounded_flashcards_v3", "model_id": MODEL_ID,
+                    "runtime_model": RUNTIME_MODEL, "flashcard_language": "auto"}
+        flashcard_store.save_flashcards(identity, [{"front": "Old question?", "back": "Old answer."}])
         self.assertEqual(self.cached(cache_only=True)["status"], "not_generated")
 
 

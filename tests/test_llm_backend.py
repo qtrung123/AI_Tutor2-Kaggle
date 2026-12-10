@@ -82,9 +82,8 @@ class OllamaPathTests(unittest.TestCase):
         self.assertEqual((llm.model, llm.temperature, llm.format, llm.num_ctx), (QWEN_REFERENCE, 0, "json", 32768))
 
     def test_generation_modules_use_the_backend_selecting_factory(self):
-        from backend import (assessment_planner, flashcard_service, quiz_legacy_v2, quiz_service,
-                             quiz_validation, rag_service, summary_service)
-        for module in (assessment_planner, flashcard_service, quiz_legacy_v2, quiz_service, rag_service, summary_service):
+        from backend import flashcard_service, quiz_service, quiz_validation, rag_service, summary_service
+        for module in (flashcard_service, quiz_service, rag_service, summary_service):
             self.assertIs(module.ChatOllama, llm_backend.ChatOllama, module.__name__)
         self.assertIs(quiz_validation.validate_question_semantics.__defaults__[-1], llm_backend.ChatOllama)
 

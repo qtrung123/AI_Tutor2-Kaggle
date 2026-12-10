@@ -22,7 +22,7 @@ from backend.study_scheduler_contracts import (
 )
 from backend.summary_service import SUMMARY_VERSION
 
-HASH, SCHEMA = "hash-1", 3
+HASH = "hash-1"
 
 
 class DocumentStudyStateTests(unittest.TestCase):
@@ -61,21 +61,20 @@ class DocumentStudyStateTests(unittest.TestCase):
     def add_document(self, owner, document_id, title="Doc", document_hash=HASH):
         indexed_document_store.upsert_indexed_document(owner, document_id, {
             "display_name": title, "hash": document_hash, "chunks": 12, "path": "x",
-            "topic_schema_version": SCHEMA, "topics": [{"topic_id": "t1", "name": "T1"}],
         })
 
     def add_summary(self, owner, document_id, document_hash=HASH, version=SUMMARY_VERSION):
         summary_store.save_summary({
             "owner_id": owner, "document_id": document_id, "document_hash": document_hash,
-            "topic_schema_version": SCHEMA, "summary_version": version, "model_id": "m1", "runtime_model": "r1",
+            "summary_version": version, "model_id": "m1", "runtime_model": "r1",
         }, [], {}, {})
 
     def add_flashcards(self, owner, document_id, count, document_hash=HASH):
         return flashcard_store.save_flashcards({
             "owner_id": owner, "document_id": document_id, "document_hash": document_hash,
-            "topic_schema_version": SCHEMA, "flashcard_version": FLASHCARD_VERSION, "model_id": "m1",
-            "runtime_model": "r1", "topic_ids": ["t1"],
-        }, [{"topic_id": "t1", "topic_name": "T1", "front": f"Q{i}", "back": f"A{i}"} for i in range(count)])
+            "flashcard_version": FLASHCARD_VERSION, "model_id": "m1",
+            "runtime_model": "r1", "flashcard_language": "auto",
+        }, [{"front": f"Q{i}", "back": f"A{i}", "source_chunk_ids": []} for i in range(count)])
 
     def add_quiz(self, owner, document_id, quiz_id, title="Quiz"):
         quiz_store.initialize_quiz_store()
@@ -112,9 +111,8 @@ class DocumentStudyStateTests(unittest.TestCase):
         self.assertEqual((state.quiz.quiz_count, state.quiz.latest_quiz_status, state.quiz.latest_completed),
                          (0, None, None))
         self.assertIsNone(state.last_activity_at)
-        # The only topic-level signal is persisted topic mastery (weak_topics), empty without quiz evidence.
-        self.assertEqual([key for key in state.to_dict() if "topic" in key], ["weak_topics"])
-        self.assertEqual(state.weak_topics, ())
+        # No topic-level signal at all: the state is document-level only.
+        self.assertEqual([key for key in state.to_dict() if "topic" in key], [])
 
     def test_summary_only(self):
         self.add_summary(self.alice, "doc-a")
@@ -204,18 +202,6 @@ class DocumentStudyStateTests(unittest.TestCase):
         self.assertEqual((state.quiz.latest_completed, state.quiz.completed_attempt_count), (None, 0))
         self.assertEqual((state.learning_state, state.state_reason.metadata["evidence"]), ("learning", ["quiz"]))
         self.assertIsNone(state.last_activity_at)
-
-    def test_previous_summary_format_counts_only_for_structured_documents(self):
-        from backend.summary_service import PREVIOUS_STRUCTURED_SUMMARY_VERSIONS
-        indexed_document_store.upsert_indexed_document(self.alice, "doc-s", {
-            "display_name": "Structured", "hash": HASH, "chunks": 12, "path": "x", "topic_schema_version": SCHEMA,
-            "topics": [{"topic_id": "t1", "name": "T1", "subtopics": [{"subtopic_id": "t1_1", "name": "S1"}]},
-                       {"topic_id": "t2", "name": "T2"}],
-        })
-        self.add_summary(self.alice, "doc-s", version=PREVIOUS_STRUCTURED_SUMMARY_VERSIONS[0])
-        self.add_summary(self.alice, "doc-a", version=PREVIOUS_STRUCTURED_SUMMARY_VERSIONS[0])   # one topic, no subtopics
-        self.assertTrue(self.state(document_id="doc-s").summary.available)
-        self.assertFalse(self.state().summary.available)
 
     def test_user_isolation(self):
         self.add_summary(self.alice, "doc-a")

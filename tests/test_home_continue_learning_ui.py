@@ -18,8 +18,8 @@ window.__home = {progress: {}};
 const todayFetch = window.fetch;
 window.fetch = async (input, init = {}) => {
   const p = new URL(typeof input === "string" ? input : input.url, "http://x").pathname;
-  if (p === "/api/dashboard") return json({mastery: [], summary: {}, metrics: {documents: 2}, materials: [
-    {document_id: "mkt.pdf", document_name: "Marketing", topic_count: 1}, {document_id: "stats.pdf", document_name: "Statistics", topic_count: 1}]});
+  if (p === "/api/dashboard") return json({summary: {}, metrics: {documents: 2}, materials: [
+    {document_id: "mkt.pdf", document_name: "Marketing"}, {document_id: "stats.pdf", document_name: "Statistics"}]});
   const progress = p.match(/^\/api\/progress\/documents\/(.+)$/);
   if (progress) {
     const id = decodeURIComponent(progress[1]);

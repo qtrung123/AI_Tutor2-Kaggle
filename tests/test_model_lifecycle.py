@@ -4,7 +4,7 @@ other live callers.
 
 Ollama reloads a model whenever a request asks for a different num_ctx than the loaded one, and
 unloads it after keep_alive idle time (keep_alive=0: right after the request). These tests pin what
-each live feature sends -- Chat, Quiz, Summary, Flashcards and upload-time topic refinement -- by
+each live feature sends -- Chat, Quiz, Summary and Flashcards -- by
 capturing the real ChatOllama keyword arguments (no model is run):
 
 - one shared residency (GENERATION_KEEP_ALIVE) everywhere, never keep_alive=0 on a live path;
@@ -25,7 +25,7 @@ from unittest.mock import patch
 import config
 from backend import (
     auth_store, flashcard_service, flashcard_store, indexed_document_store, llm_backend, model_registry,
-    quiz_service, rag_service, summary_service, summary_store, topic_extractor,
+    quiz_service, rag_service, summary_service, summary_store,
 )
 from backend.quiz_units import QUIZ_NUM_CTX
 
@@ -43,7 +43,7 @@ class CapturingLlm:
             response_metadata = {}
             usage_metadata = {}
         response = Response()
-        response.content = CapturingLlm.replies.pop(0) if CapturingLlm.replies else '{"classifications":[]}'
+        response.content = CapturingLlm.replies.pop(0) if CapturingLlm.replies else '{}'
         return response
 
 
@@ -56,7 +56,7 @@ class SharedSettingsTests(unittest.TestCase):
         self.assertEqual(model_registry._registry()["qwen-2.5-7b"].ollama_model, config.CHAT_MODEL)
 
     def test_no_live_path_unloads_the_model_after_a_call(self):
-        live_modules = (rag_service, quiz_service, summary_service, flashcard_service, topic_extractor)
+        live_modules = (rag_service, quiz_service, summary_service, flashcard_service)
         for module in live_modules:
             with self.subTest(module=module.__name__):
                 self.assertIsNone(re.search(r"keep_alive\s*=\s*0\b", inspect.getsource(module)))
@@ -78,16 +78,6 @@ class LiveCallSettingsTests(unittest.TestCase):
         self.assertEqual(len(CapturingLlm.built), 1)
         self.assert_resident(CapturingLlm.built[0], config.CHAT_NUM_CTX)
 
-    def test_upload_topic_refinement_no_longer_reloads_qwen_with_a_default_window(self):
-        with patch.object(llm_backend, "ChatOllama", CapturingLlm):
-            topic_extractor.ollama_heading_refiner(config.CHAT_MODEL)({"candidates": []})
-        self.assertEqual(CapturingLlm.built[0]["model"], config.CHAT_MODEL)
-        self.assert_resident(CapturingLlm.built[0], config.CHAT_NUM_CTX)
-        # Outputs are unchanged: the same deterministic options as before.
-        self.assertEqual({key: CapturingLlm.built[0][key] for key in ("temperature", "num_predict", "format")},
-                         {"temperature": 0, "num_predict": 500, "format": "json"})
-
-
 class GenerationFeatureSettingsTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -104,16 +94,14 @@ class GenerationFeatureSettingsTests(unittest.TestCase):
             self.addCleanup(patcher.stop)
         self.owner = auth_store.create_user("Res", "residency@example.com", "long-password-r")["id"]
         indexed_document_store.upsert_indexed_document(self.owner, "notes.pdf", {
-            "hash": "h", "chunks": 1, "path": "notes.pdf", "topic_schema_version": 2,
-            "topics": [{"topic_id": "alpha", "name": "Alpha", "subtopics": []},
-                       {"topic_id": "beta", "name": "Beta", "subtopics": []}],
+            "hash": "h", "chunks": 1, "path": "notes.pdf",
         })
         CapturingLlm.built, CapturingLlm.replies = [], []
 
     @staticmethod
-    def chunks(_document_id, topic_id, owner_id):
-        return [{"content": f"{topic_id} evidence explains the {topic_id} concept clearly.", "metadata": {
-            "owner_id": owner_id, "document_id": "notes.pdf", "topic_id": topic_id, "chunk_id": f"{topic_id}1", "chunk": 0}}]
+    def chunks(_document_id, label, owner_id):
+        return [{"content": f"{label} evidence explains the {label} concept clearly.", "metadata": {
+            "owner_id": owner_id, "document_id": "notes.pdf", "chunk_id": f"{label}1", "chunk": 0}}]
 
     def test_summary_keeps_qwen_resident_with_its_large_window(self):
         CapturingLlm.replies = [

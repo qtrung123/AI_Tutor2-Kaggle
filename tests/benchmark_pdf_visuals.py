@@ -104,8 +104,6 @@ def bench_end_to_end(path: Path, query: str, workdir: Path) -> dict:
     uploads.mkdir(parents=True, exist_ok=True)
     copy = uploads / path.name
     shutil.copy(path, copy)
-    # Heading refinement needs the chat model and has nothing to do with this feature.
-    ingest.ollama_heading_refiner = lambda _model: (lambda _payload: [])
 
     started = time.perf_counter()
     ingest.index_files([copy], OWNER)

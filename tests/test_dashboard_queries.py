@@ -1,9 +1,8 @@
 """PERF-3: the dashboard and study-progress reads are batched without changing what they return.
 
 Each batched read is checked against the per-item read it replaces on the same seeded data
-(retakes, several topics and quizzes, a concept-plan switch, another owner sharing document ids),
-then the dashboard's query budget is pinned on tests/fake_postgres.py: it no longer grows with
-the number of documents, topics or completed attempts.
+(retakes, several quizzes, another owner sharing document ids), then the dashboard's query budget is
+pinned on tests/fake_postgres.py: it does not grow with the number of documents or completed attempts.
 """
 
 import io
@@ -76,20 +75,6 @@ class BatchedReadEquivalenceTests(PlannerDatabaseMixin, SeededData, unittest.Tes
         self.seed(self.add_document, lambda owner, document_id, quiz_id: self.add_quiz(owner, document_id, quiz_id, 3))
         self.documents = ["d1", "d2", "d3"]
 
-    def test_batched_snapshots_equal_the_per_topic_read(self):
-        for owner in (self.alice, self.bob):
-            batched = quiz_store.list_completed_answer_snapshots_by_topic(owner, self.documents)
-            for document_id in self.documents:
-                for topic in TOPICS:
-                    single = quiz_store.list_completed_answer_snapshots(owner, document_id, topic)
-                    self.assertEqual(batched.get((document_id, topic), []), single, (owner, document_id, topic))
-        # Sanity: the seed exercises ranking (retake) and the concept-plan filter.
-        retaken = {row["question_id"]: row["is_correct"]
-                   for row in quiz_store.list_completed_answer_snapshots(self.alice, "d1", "t1")}
-        self.assertEqual(retaken, {1: 0, 2: 1, 3: 1})
-        planned = quiz_store.list_completed_answer_snapshots(self.alice, "d2", "t2")
-        self.assertEqual({row["concept_plan_id"] for row in planned}, {"plan-b"})
-
     def test_batched_completed_attempts_equal_the_document_activity(self):
         for owner in (self.alice, self.bob):
             batched = quiz_store.list_completed_attempts_by_document(owner, self.documents)
@@ -136,12 +121,9 @@ class BatchedReadEquivalenceTests(PlannerDatabaseMixin, SeededData, unittest.Tes
 
     def test_dashboard_response_matches_the_per_item_computation(self):
         dashboard = build_learning_dashboard(self.alice)
-        from backend.mastery_service import calculate_mastery
-        for row in dashboard["mastery"]:
-            history = quiz_store.list_completed_answer_snapshots(self.alice, row["document_id"], row["topic_id"])
-            expected = calculate_mastery(history, len({item["quiz_id"] for item in history}))
-            self.assertEqual({key: row[key] for key in expected}, expected)
-        self.assertEqual(dashboard["metrics"]["total_topics"], 3)  # the planner fixture gives one topic per document
+        self.assertNotIn("mastery", dashboard)
+        self.assertEqual(dashboard["metrics"]["documents"], 3)
+        self.assertEqual(sorted(row["document_id"] for row in dashboard["materials"]), ["d1", "d2", "d3"])
         self.assertEqual(dashboard["metrics"]["answered_questions"],
                          sum(len(a["question_results"]) for a in quiz_store.list_quiz_history(
                              student_id=self.alice, include_practice=False)))
@@ -177,15 +159,14 @@ class DashboardQueryBudgetTests(SeededData, unittest.TestCase):
 
     def add_document(self, owner, document_id):
         indexed_document_store.upsert_indexed_document(owner, document_id, {
-            "hash": "h", "chunks": 3, "path": "x", "topic_schema_version": 3,
-            "topics": [{"topic_id": topic, "name": topic.upper()} for topic in TOPICS],
+            "hash": "h", "chunks": 3, "path": "x",
         })
 
     def add_quiz(self, owner, document_id, quiz_id):
         with db.connect("unused.db") as connection:
             connection.execute(
                 "INSERT INTO quizzes (quiz_id, owner_id, document_id, title, difficulty, question_count, created_at, "
-                "topic_id, topic_schema_version) VALUES (?, ?, ?, 'Quiz', 'easy', 3, '2026-10-15T00:00:00+00:00', ?, 3)",
+                "topic_id) VALUES (?, ?, ?, 'Quiz', 'easy', 3, '2026-10-15T00:00:00+00:00', ?)",
                 (quiz_id, owner, document_id, quiz_id),
             )
 
@@ -199,10 +180,10 @@ class DashboardQueryBudgetTests(SeededData, unittest.TestCase):
             study_progress.latest_quiz_percentages(self.alice, [row["document_id"] for row in dashboard["materials"]])
         return len(units), len(self.fake.statements)
 
-    def test_dashboard_cost_does_not_grow_with_documents_topics_or_attempts(self):
+    def test_dashboard_cost_does_not_grow_with_documents_or_attempts(self):
         self.seed(self.add_document, self.add_quiz)
         small = self.dashboard_cost()
-        for index in range(7):  # 7 more documents with topics, quizzes and completed attempts
+        for index in range(7):  # 7 more documents with quizzes and completed attempts
             document_id = f"extra-{index}"
             self.add_document(self.alice, document_id)
             for topic in TOPICS:
@@ -211,8 +192,8 @@ class DashboardQueryBudgetTests(SeededData, unittest.TestCase):
         large = self.dashboard_cost()
         self.assertEqual(small, large)
         units, statements = large
-        # list documents + staleness check, snapshots, quiz history (+ its answers), latest percentages
-        self.assertEqual((units, statements), (5, 6))
+        # list documents, quiz history (+ its answers), latest percentages
+        self.assertEqual((units, statements), (3, 4))
 
     def test_dashboard_api_uses_one_read_for_quiz_performance(self):
         self.seed(self.add_document, self.add_quiz)

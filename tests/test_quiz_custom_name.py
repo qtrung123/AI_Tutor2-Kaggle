@@ -15,111 +15,45 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from backend import document_retrieval, quiz_attempt_service, quiz_legacy_v2, quiz_store
+from quiz_fixtures import candidates, make_chunks, spread_facts
+
+from backend import quiz_attempt_service, quiz_service, quiz_store
 from backend.auth_store import LEGACY_USER_ID
 from backend.api.quiz_generation import QuizGenerateRequest, QuizRegenerateRequest
 from backend.main import app
-from backend.quiz_legacy_v2 import _generate_topic_quiz_v2
 from backend.quiz_attempt_service import list_completed_quiz_attempts
 from backend.quiz_service import _resolve_quiz_title
 from frontend_source import frontend_script_text
 
 
-# ---------------------------------------------------------------------------
-# Fixtures shared by the "real generation" tests below (mirrors the mocking
-# recipe already proven in tests/test_quiz_v2.py, kept self-contained here so
-# this file does not depend on another test module's internals).
-# ---------------------------------------------------------------------------
-
-CHUNK = {
-    "content": (
-        "TCP acknowledgements support reliable delivery. Flow control protects receivers. "
-        "Sequence numbers preserve ordering. Retransmission handles loss. Checksums detect corruption."
-    ),
-    "metadata": {
-        "chunk_id": "canonical_chunk_1",
-        "owner_id": "owner",
-        "document_id": "lecture.pdf",
-        "topic_id": "topic_001",
-        "source": "lecture.pdf",
-        "page": 1,
-    },
-}
-DOCUMENT = {
-    "id": "lecture.pdf",
-    "title": "Lecture",
-    "hash": "hash",
-    "topic_schema_version": 2,
-}
-TOPIC = {"topic_id": "topic_001", "name": "Reliable transport"}
+DOCUMENT = {"id": "lecture.pdf", "title": "Lecture", "hash": "hash"}
 
 
-def raw_question(index: int) -> dict:
-    stems = [
-        "Why do acknowledgements improve reliable transport delivery?",
-        "How does flow control protect a receiving endpoint?",
-        "What role do sequence numbers play in ordered communication?",
-        "When packet loss occurs, how does retransmission help?",
-        "How can checksums reveal corruption during transport?",
-    ]
-    mechanisms = [
-        "congestion recovery", "window scaling", "selective acknowledgement", "timeout estimation",
-        "connection establishment", "receiver buffering", "segment framing", "duplicate detection",
-        "loss recovery", "delivery confirmation", "sequence wraparound", "delayed acknowledgement",
-        "adaptive retransmission", "ordered reassembly", "corruption detection", "flow regulation",
-        "sender throttling", "round trip sampling", "state synchronization", "endpoint negotiation",
-        "payload verification", "stream reconstruction", "failure recovery", "packet accounting",
-        "transport coordination",
-    ]
-    stem = stems[index] if index < len(stems) else f"How does {mechanisms[index]} contribute to reliable communication?"
-    return {
-        "question": stem,
-        "options": [
-            f"It supports reliable communication {index + 1}",
-            f"It disables receiver behavior {index + 1}",
-            f"It removes ordering behavior {index + 1}",
-            f"It prevents delivery behavior {index + 1}",
-        ],
-        "correct_answer": 0,
-        "explanation": "The selected evidence directly supports the first option.",
-        "slot_id": f"S{index + 1}",
-    }
+class FakeGenerationModel:
+    """ChatOllama stand-in: every call returns the same candidate batch, so two runs are comparable."""
+    payload = {}
 
-
-class FakeBatchModel:
-    payloads = []
-
-    def __init__(self, **kwargs):
+    def __init__(self, **_kwargs):
         pass
 
-    def invoke(self, prompt):
-        return SimpleNamespace(
-            content=json.dumps(self.__class__.payloads.pop(0)),
-            response_metadata={
-                "load_duration": 1, "prompt_eval_duration": 1, "eval_duration": 1,
-                "prompt_eval_count": 1, "eval_count": 1,
-            },
-        )
+    def stream(self, prompt):
+        response = self.invoke(prompt)
+        yield SimpleNamespace(content=response.content, response_metadata=response.response_metadata)
+
+    def invoke(self, _prompt):
+        return SimpleNamespace(content=json.dumps(self.__class__.payload), response_metadata={})
 
 
 def run_v2(quiz_title, question_count=10):
-    """Run the real _generate_topic_quiz_v2 pipeline (and real quiz_store persistence,
-    against whatever quiz_store.DATABASE_PATH the caller has patched) with only the
-    LLM and concept-plan cache mocked out."""
-    FakeBatchModel.payloads = [{"questions": [raw_question(index) for index in range(question_count)]}]
-    with (
-        patch.object(document_retrieval, "get_topic_chunks", return_value=[CHUNK]),
-        patch.object(quiz_legacy_v2, "ChatOllama", FakeBatchModel),
-        patch.object(quiz_legacy_v2, "get_cached_concept_plan", return_value=None),
-        patch.object(quiz_legacy_v2, "save_cached_concept_plan"),
-        patch.object(quiz_legacy_v2, "validate_question_semantics") as semantic,
-        patch.object(quiz_legacy_v2, "save_quiz_validation_event"),
-    ):
-        result = _generate_topic_quiz_v2(
-            DOCUMENT, TOPIC, "easy", "owner", "qwen-test", False, question_count, quiz_title=quiz_title,
-        )
-    semantic.assert_not_called()
-    return result
+    """Run the real live (Study Units) generation pipeline and real quiz_store persistence, against
+    whatever quiz_store.DATABASE_PATH the caller has patched, with only the LLM and the chunks mocked."""
+    FakeGenerationModel.payload = {"questions": candidates(spread_facts(question_count))}
+    with patch.object(quiz_service, "_document_lookup", return_value={DOCUMENT["id"]: DOCUMENT}), \
+         patch.object(quiz_service, "get_document_chunks", return_value=make_chunks(12, facts_per_chunk=2)), \
+         patch.object(quiz_service, "ChatOllama", FakeGenerationModel), \
+         patch.object(quiz_service, "save_quiz_validation_event"):
+        return quiz_service.generate_quiz(DOCUMENT["id"], "easy", "document", regenerate=True, owner_id="owner",
+                                          question_count=question_count, quiz_name=quiz_title)
 
 
 class QuizNameRequestModelTests(unittest.TestCase):
@@ -293,14 +227,15 @@ class QuizNameGenerationTests(unittest.TestCase):
         result = run_v2(quiz_title="Midterm Embedded Systems")
         self.assertEqual(result["title"], "Midterm Embedded Systems")
 
-        reloaded = quiz_store.get_quiz("lecture.pdf", "easy", "topic_001", "owner")
+        reloaded = quiz_store.get_quiz("lecture.pdf", "easy", "document", "owner")
         self.assertEqual(reloaded["title"], "Midterm Embedded Systems")
         by_id = quiz_store.get_quiz_by_id(result["quiz_id"], "owner")
         self.assertEqual(by_id["title"], "Midterm Embedded Systems")
 
     def test_custom_name_does_not_alter_generated_question_content(self):
-        named_result = run_v2(quiz_title="Midterm Embedded Systems")
+        # Unnamed first: regenerating without a name keeps the quiz's existing name by design.
         unnamed_result = run_v2(quiz_title=None)
+        named_result = run_v2(quiz_title="Midterm Embedded Systems")
 
         def strip_identity(quiz):
             return [

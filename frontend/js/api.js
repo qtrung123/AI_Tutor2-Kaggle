@@ -41,10 +41,6 @@ const QUIZ_HISTORY_API_URL = apiUrl("/api/quiz-history");
 
 const DASHBOARD_API_URL = apiUrl("/api/dashboard");
 
-const KNOWLEDGE_GAPS_API_URL = apiUrl("/api/knowledge-gaps");
-
-const RECOMMENDATIONS_API_URL = apiUrl("/api/recommendations");
-
 const MODELS_API_URL = apiUrl("/api/models");
 
 const SUMMARY_API_BASE_URL = apiUrl("/api/summary");

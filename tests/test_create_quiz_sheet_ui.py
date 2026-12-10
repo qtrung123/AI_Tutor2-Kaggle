@@ -51,7 +51,7 @@ window.fetch = async (input, init = {}) => {
     if (window.__prepareHold) await window.__prepareHold;
     return json({status: "ready", ready: true});
   }
-  if (p === "/api/documents") return json([{id: "lecture.pdf", title: "Lecture", chunks: 12, topics: [{topic_id: "t1", name: "Topic 1"}], topic_schema_version: 2}]);
+  if (p === "/api/documents") return json([{id: "lecture.pdf", title: "Lecture", chunks: 12}]);
   if (p === "/api/quizzes") return json([{document_id: "lecture.pdf", title: "Lecture", chunks: 12, has_quiz: window.__libraryVariants.length > 0,
     flashcard_count: window.__flashcardCount ?? 10, variants: window.__libraryVariants}]);
   if (p === "/api/quiz-history") return json([]);
@@ -90,7 +90,7 @@ window.fetch = async (input, init = {}) => {
   if (p === "/api/conversations" && method === "POST") return json({id: "c1", title: "New conversation", document_id: "lecture.pdf", document_ids: ["lecture.pdf"], messages: []});
   if (p.startsWith("/api/conversations/")) return json({id: "c1", title: "t", document_id: "lecture.pdf", document_ids: ["lecture.pdf"], messages: []});
   if (p === "/api/conversations") return json([]);
-  if (p === "/api/dashboard") return json({mastery: [], materials: [], summary: {}});
+  if (p === "/api/dashboard") return json({materials: [], summary: {}});
   if (p === "/api/sources") return json([]);
   return json([]);
 };

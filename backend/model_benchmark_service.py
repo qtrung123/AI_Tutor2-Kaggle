@@ -36,7 +36,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from backend import quiz_diagnostics
-from backend.flashcard_service import ACCEPTED_FLASHCARD_VERSIONS
+from backend.flashcard_service import FLASHCARD_VERSION
 from backend.flashcard_store import get_latest_flashcard_set_info, list_flashcards
 from backend.model_benchmark_store import load_benchmark_state, save_benchmark_state
 from backend.model_registry import (
@@ -93,8 +93,7 @@ def flashcard_snapshot(document: dict, owner_id: str) -> dict:
     """The flashcards the live pipeline reads for this document (same lookup as
     quiz_service._usable_flashcards), reduced to a count and a content hash."""
     info = get_latest_flashcard_set_info(
-        owner_id, document["id"], str(document.get("hash") or ""), int(document.get("topic_schema_version") or 0),
-        ACCEPTED_FLASHCARD_VERSIONS,
+        owner_id, document["id"], str(document.get("hash") or ""), FLASHCARD_VERSION,
     )
     cards = list_flashcards(owner_id, document["id"], info["set_id"]) if info else []
     hint_terms = flashcard_hint_terms(cards)
@@ -116,14 +115,13 @@ def _document_inputs(document_id: str, owner_id: str) -> dict:
         "document_id": document_id,
         "title": document.get("title") or document_id,
         "document_hash": str(document.get("hash") or "") or None,
-        "topic_schema_version": int(document.get("topic_schema_version") or 0),
         **flashcard_snapshot(document, owner_id),
     }
 
 
 def _assert_inputs_unchanged(expected: dict, owner_id: str, when: str) -> None:
     current = _document_inputs(expected["document_id"], owner_id)
-    for key in ("document_hash", "topic_schema_version", "flashcard_hash"):
+    for key in ("document_hash", "flashcard_hash"):
         if current[key] != expected[key]:
             raise BenchmarkInputChanged(f"{key} changed {when} this run ({expected[key]} -> {current[key]}).")
 
@@ -305,7 +303,6 @@ def run_once(model: dict, inputs: dict, config: dict, run_number: int, owner_id:
                     document_id=inputs["document_id"],
                     difficulty=config["difficulty"],
                     assessment_scope=BENCHMARK_SCOPE,
-                    topic_id=None,
                     regenerate=True,
                     owner_id=owner_id,
                     model_id=model_ref,

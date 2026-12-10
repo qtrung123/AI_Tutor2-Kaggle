@@ -30,7 +30,7 @@ window.fetch = async (input, init = {}) => {
   const method = (init.method || "GET").toUpperCase();
   window.__calls.push(method + " " + url);
   const p = new URL(url, "http://x").pathname;
-  if (p.startsWith("/api/summary/")) return json(window.__summaryReady ? {status: "ready", final_summary: {overview: "Overview text.", topics: []}} : {status: "not_generated"});
+  if (p.startsWith("/api/summary/")) return json(window.__summaryReady ? {status: "ready", final_summary: {overview: "Overview text."}} : {status: "not_generated"});
   if (p.startsWith("/api/flashcards/")) return json(window.__flashcardCount
     ? {status: "ready", cards: Array.from({length: window.__flashcardCount}, (_, i) => ({id: i + 1, front: "F" + i, back: "B" + i, topic_id: "t1", topic_name: "Topic 1"}))}
     : {status: "not_generated", cards: []});
@@ -155,7 +155,7 @@ class SessionOverviewUiTests(unittest.TestCase):
     def test_progress_tab_is_gone_and_its_status_lives_in_overview(self):
         empty = self.out["empty"]
         self.assertEqual(empty["sessionTabs"], ["Overview", "Original Content", "Summary", "Flashcards", "Quiz"])
-        self.assertEqual(empty["panels"], ["Where you are", "Latest quiz score", "This document in your plan", "Quiz details"])
+        self.assertEqual(empty["panels"], ["Where you are", "Latest quiz score", "This document in your plan"])
 
     def test_statuses_come_from_real_saved_state(self):
         populated = self.out["populated"]

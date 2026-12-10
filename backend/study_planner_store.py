@@ -86,7 +86,7 @@ def _initialize_schema(connection: db.Connection) -> None:
 
         CREATE TABLE IF NOT EXISTS study_blocks (
             block_id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, task_id TEXT NOT NULL,
-            document_id TEXT, topic_id TEXT, title TEXT NOT NULL,
+            document_id TEXT, title TEXT NOT NULL,
             start_at TEXT NOT NULL, end_at TEXT NOT NULL, planned_minutes INTEGER NOT NULL,
             actual_minutes INTEGER, status TEXT NOT NULL DEFAULT 'suggested',
             locked INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL,
@@ -95,26 +95,6 @@ def _initialize_schema(connection: db.Connection) -> None:
         );
         CREATE INDEX IF NOT EXISTS idx_study_blocks_owner_start ON study_blocks(owner_id, start_at);
         CREATE INDEX IF NOT EXISTS idx_study_blocks_task ON study_blocks(task_id);
-
-        CREATE TABLE IF NOT EXISTS study_plan_items (
-            item_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, owner_id TEXT NOT NULL,
-            document_id TEXT NOT NULL, topic_id TEXT NOT NULL, title TEXT NOT NULL,
-            estimated_minutes INTEGER NOT NULL, remaining_minutes INTEGER NOT NULL,
-            priority INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'active',
-            created_at TEXT NOT NULL,
-            FOREIGN KEY (owner_id) REFERENCES users(id),
-            FOREIGN KEY (task_id) REFERENCES study_tasks(task_id) ON DELETE CASCADE
-        );
-        CREATE INDEX IF NOT EXISTS idx_study_plan_items_task
-            ON study_plan_items(task_id, priority, created_at);
-
-        CREATE TABLE IF NOT EXISTS topic_progress (
-            owner_id TEXT NOT NULL, document_id TEXT NOT NULL, topic_id TEXT NOT NULL,
-            planned_minutes INTEGER NOT NULL DEFAULT 0, completed_minutes INTEGER NOT NULL DEFAULT 0,
-            progress_percent REAL NOT NULL DEFAULT 0, last_studied_at TEXT,
-            PRIMARY KEY (owner_id, document_id, topic_id),
-            FOREIGN KEY (owner_id) REFERENCES users(id)
-        );
         """
     )
     if connection.backend == db.SQLITE:
@@ -125,13 +105,9 @@ def _initialize_schema(connection: db.Connection) -> None:
     # Additive migration: learning context on study_blocks (AI Study Planning Agent).
     _add_column_if_missing(connection, "study_blocks", "objective", "TEXT")
     _add_column_if_missing(connection, "study_blocks", "study_goal", "TEXT")
-    # Additive migration: optional topic-level linking on study_tasks (in addition to
-    # document-level linking) so a task can scope its generated plan to a single topic.
-    _add_column_if_missing(connection, "study_tasks", "topic_id", "TEXT")
 
-    # Document-centric planner (Study Planner v2). The legacy task/topic tables above stay
-    # untouched but are no longer used by new code. No topic_id anywhere below: a plan is a
-    # set of documents (study packs), and sessions are scheduled per document + activity.
+    # Document-centric planner (Study Planner v2): a plan is a set of documents (study packs),
+    # and sessions are scheduled per document + activity.
     connection.executescript(
         """
         CREATE TABLE IF NOT EXISTS study_plans (
@@ -247,22 +223,22 @@ def _migrate_schedule_runs_for_plans(connection: db.Connection) -> None:
 def _task(row) -> dict:
     return {
         "task_id": row["task_id"], "owner_id": row["owner_id"], "title": row["title"],
-        "document_id": row["document_id"], "topic_id": row["topic_id"], "deadline": row["deadline"],
+        "document_id": row["document_id"], "deadline": row["deadline"],
         "estimated_minutes": row["estimated_minutes"], "remaining_minutes": row["remaining_minutes"],
         "status": row["status"], "created_at": row["created_at"],
     }
 
 
 def create_task(owner_id: str, title: str, deadline: str, estimated_minutes: int,
-                document_id: str | None = None, topic_id: str | None = None) -> dict:
+                document_id: str | None = None) -> dict:
     initialize_study_planner_store()
     task_id, created_at = str(uuid4()), utc_now_iso()
     with _connect() as connection:
         connection.execute(
-            """INSERT INTO study_tasks (task_id, owner_id, title, document_id, topic_id, deadline,
+            """INSERT INTO study_tasks (task_id, owner_id, title, document_id, deadline,
                estimated_minutes, remaining_minutes, status, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)""",
-            (task_id, owner_id, title, document_id, topic_id, deadline, estimated_minutes,
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?)""",
+            (task_id, owner_id, title, document_id, deadline, estimated_minutes,
              estimated_minutes, created_at),
         )
     return get_task(owner_id, task_id)
@@ -288,7 +264,7 @@ def get_task(owner_id: str, task_id: str) -> dict | None:
 
 def update_task(owner_id: str, task_id: str, changes: dict) -> dict:
     initialize_study_planner_store()
-    allowed = {"title", "document_id", "topic_id", "deadline", "estimated_minutes", "remaining_minutes", "status"}
+    allowed = {"title", "document_id", "deadline", "estimated_minutes", "remaining_minutes", "status"}
     fields = [(key, changes[key]) for key in allowed if key in changes]
     if not fields:
         raise ValueError("No task changes supplied.")
@@ -423,7 +399,7 @@ def remove_availability(owner_id: str, start_at: str, end_at: str, date: str | N
 def _block(row) -> dict:
     return {
         "block_id": row["block_id"], "owner_id": row["owner_id"], "task_id": row["task_id"],
-        "document_id": row["document_id"], "topic_id": row["topic_id"], "title": row["title"],
+        "document_id": row["document_id"], "title": row["title"],
         "start_at": row["start_at"], "end_at": row["end_at"], "planned_minutes": row["planned_minutes"],
         "actual_minutes": row["actual_minutes"], "status": row["status"],
         "locked": bool(row["locked"]), "created_at": row["created_at"],
@@ -442,11 +418,11 @@ def create_blocks(owner_id: str, task_id: str, blocks: list[dict]) -> list[dict]
             block_id = str(uuid4())
             block_ids.append(block_id)
             connection.execute(
-                """INSERT INTO study_blocks (block_id, owner_id, task_id, document_id, topic_id,
+                """INSERT INTO study_blocks (block_id, owner_id, task_id, document_id,
                    title, start_at, end_at, planned_minutes, actual_minutes, status, locked, created_at,
                    objective, study_goal)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'suggested', 0, ?, ?, ?)""",
-                (block_id, owner_id, task_id, block.get("document_id"), block.get("topic_id"),
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 'suggested', 0, ?, ?, ?)""",
+                (block_id, owner_id, task_id, block.get("document_id"),
                  block["title"], block["start_at"], block["end_at"], block["planned_minutes"], created_at,
                  block.get("objective"), block.get("study_goal")),
             )
@@ -553,162 +529,6 @@ def record_schedule_run(owner_id: str, task_id: str, reason: str = "initial") ->
         )
     return {"schedule_run_id": schedule_run_id, "owner_id": owner_id, "task_id": task_id,
             "reason": reason, "created_at": created_at}
-
-
-# ---------------------------------------------------------------------------
-# Study plan items (Phase 2: document-aware planning -- one per document topic)
-# ---------------------------------------------------------------------------
-
-def _plan_item(row) -> dict:
-    return {
-        "item_id": row["item_id"], "task_id": row["task_id"], "owner_id": row["owner_id"],
-        "document_id": row["document_id"], "topic_id": row["topic_id"], "title": row["title"],
-        "estimated_minutes": row["estimated_minutes"], "remaining_minutes": row["remaining_minutes"],
-        "priority": row["priority"], "status": row["status"], "created_at": row["created_at"],
-    }
-
-
-def create_plan_items(owner_id: str, task_id: str, items: list[dict]) -> list[dict]:
-    """Persist a freshly computed set of study plan items (one per document topic) for a task."""
-    initialize_study_planner_store()
-    created_at = utc_now_iso()
-    item_ids = []
-    with _connect() as connection:
-        for item in items:
-            item_id = str(uuid4())
-            item_ids.append(item_id)
-            connection.execute(
-                """INSERT INTO study_plan_items (item_id, task_id, owner_id, document_id, topic_id,
-                   title, estimated_minutes, remaining_minutes, priority, status, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)""",
-                (item_id, task_id, owner_id, item["document_id"], item["topic_id"], item["title"],
-                 item["estimated_minutes"], item["remaining_minutes"], int(item.get("priority", 0)), created_at),
-            )
-    return list_plan_items(owner_id, task_id)
-
-
-def list_plan_items(owner_id: str, task_id: str) -> list[dict]:
-    initialize_study_planner_store()
-    with _connect() as connection:
-        rows = connection.execute(
-            "SELECT * FROM study_plan_items WHERE owner_id=? AND task_id=? ORDER BY priority, created_at",
-            (owner_id, task_id),
-        ).fetchall()
-    return [_plan_item(row) for row in rows]
-
-
-def decrement_plan_item_remaining_minutes(owner_id: str, task_id: str, document_id: str, topic_id: str,
-                                           minutes: int) -> dict | None:
-    """Roll a completed block's actual_minutes off its matching study_plan_item's
-    remaining_minutes, floored at 0 -- mirrors _decrement_task_remaining_minutes at the task
-    level, but keeps the per-topic figure that ensure_study_plan_items/regeneration reads in
-    sync too, so a regenerate after completion never re-schedules minutes already done. Returns
-    the updated item, or None when no plan item matches (e.g. a plain task-level block)."""
-    initialize_study_planner_store()
-    with _connect() as connection:
-        row = connection.execute(
-            """SELECT * FROM study_plan_items
-               WHERE owner_id=? AND task_id=? AND document_id=? AND topic_id=?""",
-            (owner_id, task_id, document_id, topic_id),
-        ).fetchone()
-        if not row:
-            return None
-        new_remaining = max(0, int(row["remaining_minutes"]) - int(minutes))
-        connection.execute(
-            "UPDATE study_plan_items SET remaining_minutes=? WHERE item_id=?",
-            (new_remaining, row["item_id"]),
-        )
-        updated = connection.execute(
-            "SELECT * FROM study_plan_items WHERE item_id=?", (row["item_id"],),
-        ).fetchone()
-    return _plan_item(updated)
-
-
-def sum_estimated_minutes_for_topic(owner_id: str, document_id: str, topic_id: str) -> int:
-    """Total planned minutes for one topic across every study plan item ever created for it,
-    regardless of which task the item belongs to."""
-    initialize_study_planner_store()
-    with _connect() as connection:
-        row = connection.execute(
-            """SELECT COALESCE(SUM(estimated_minutes), 0) AS total FROM study_plan_items
-               WHERE owner_id=? AND document_id=? AND topic_id=?""",
-            (owner_id, document_id, topic_id),
-        ).fetchone()
-    return int(row["total"])
-
-
-# ---------------------------------------------------------------------------
-# Topic progress (Phase 3: completion tracking)
-# ---------------------------------------------------------------------------
-
-def _topic_progress(row) -> dict:
-    return {
-        "owner_id": row["owner_id"], "document_id": row["document_id"], "topic_id": row["topic_id"],
-        "planned_minutes": row["planned_minutes"], "completed_minutes": row["completed_minutes"],
-        "progress_percent": row["progress_percent"], "last_studied_at": row["last_studied_at"],
-    }
-
-
-def get_topic_progress(owner_id: str, document_id: str, topic_id: str) -> dict | None:
-    initialize_study_planner_store()
-    with _connect() as connection:
-        row = connection.execute(
-            "SELECT * FROM topic_progress WHERE owner_id=? AND document_id=? AND topic_id=?",
-            (owner_id, document_id, topic_id),
-        ).fetchone()
-    return _topic_progress(row) if row else None
-
-
-def list_topic_progress(owner_id: str, document_id: str | None = None) -> list[dict]:
-    initialize_study_planner_store()
-    with _connect() as connection:
-        if document_id:
-            rows = connection.execute(
-                "SELECT * FROM topic_progress WHERE owner_id=? AND document_id=?",
-                (owner_id, document_id),
-            ).fetchall()
-        else:
-            rows = connection.execute(
-                "SELECT * FROM topic_progress WHERE owner_id=?", (owner_id,),
-            ).fetchall()
-    return [_topic_progress(row) for row in rows]
-
-
-def upsert_topic_progress(owner_id: str, document_id: str, topic_id: str, planned_minutes: int,
-                           completed_minutes_delta: int, last_studied_at: str) -> dict:
-    """Add completed_minutes_delta to this topic's running total (creating the row on first use),
-    refresh planned_minutes to the latest known total, and recompute progress_percent. Both
-    completed_minutes and progress_percent are capped at planned_minutes / 100% -- a block whose
-    actual_minutes overshoots its planned allocation can never make a topic look more than fully
-    studied."""
-    initialize_study_planner_store()
-    with _connect() as connection:
-        connection.execute(
-            """INSERT INTO topic_progress
-                   (owner_id, document_id, topic_id, planned_minutes, completed_minutes,
-                    progress_percent, last_studied_at)
-               VALUES (?, ?, ?, ?, ?, 0, ?)
-               ON CONFLICT(owner_id, document_id, topic_id) DO UPDATE SET
-                   planned_minutes=excluded.planned_minutes,
-                   completed_minutes=topic_progress.completed_minutes + excluded.completed_minutes,
-                   last_studied_at=excluded.last_studied_at""",
-            (owner_id, document_id, topic_id, planned_minutes, max(completed_minutes_delta, 0),
-             last_studied_at),
-        )
-        completed_minutes = connection.execute(
-            "SELECT completed_minutes FROM topic_progress WHERE owner_id=? AND document_id=? AND topic_id=?",
-            (owner_id, document_id, topic_id),
-        ).fetchone()["completed_minutes"]
-        capped_completed_minutes = min(completed_minutes, planned_minutes) if planned_minutes > 0 else 0
-        progress_percent = (
-            min(100.0, round(capped_completed_minutes / planned_minutes * 100, 2)) if planned_minutes > 0 else 0.0
-        )
-        connection.execute(
-            """UPDATE topic_progress SET completed_minutes=?, progress_percent=?
-               WHERE owner_id=? AND document_id=? AND topic_id=?""",
-            (capped_completed_minutes, progress_percent, owner_id, document_id, topic_id),
-        )
-    return get_topic_progress(owner_id, document_id, topic_id)
 
 
 # ---------------------------------------------------------------------------
@@ -1643,8 +1463,8 @@ def list_plan_schedule_runs(owner_id: str, plan_id: str) -> list[dict]:
 # ---------------------------------------------------------------------------
 
 def reset_planner_data(owner_id: str) -> None:
-    """Delete only this owner's Study Planner data (tasks, availability, blocks, schedule runs,
-    plan items, topic progress). Never touches any other feature's tables -- documents, quiz,
+    """Delete only this owner's Study Planner data (plans, sessions, tasks, availability, blocks,
+    schedule runs). Never touches any other feature's tables -- documents, quiz,
     flashcards, and chat history all live in separate stores this function never opens."""
     initialize_study_planner_store()
     with _connect() as connection:
@@ -1653,10 +1473,8 @@ def reset_planner_data(owner_id: str) -> None:
         connection.execute("DELETE FROM study_plans WHERE owner_id=?", (owner_id,))
         connection.execute("DELETE FROM study_blocks WHERE owner_id=?", (owner_id,))
         connection.execute("DELETE FROM schedule_runs WHERE owner_id=?", (owner_id,))
-        connection.execute("DELETE FROM study_plan_items WHERE owner_id=?", (owner_id,))
         connection.execute("DELETE FROM study_tasks WHERE owner_id=?", (owner_id,))
         connection.execute("DELETE FROM availability_slots WHERE owner_id=?", (owner_id,))
-        connection.execute("DELETE FROM topic_progress WHERE owner_id=?", (owner_id,))
 
 
 # -- Study preferences (one row per learner) ---------------------------------
