@@ -174,14 +174,15 @@ class StudyPlanApiTests(PlannerDatabaseMixin, unittest.TestCase):
         self.add(plan["plan_id"], "stats")
         self.add_flashcards(self.alice, "stats", 20)
         self.add_quiz(self.alice, "stats", "q1")
-        # 40% at 20:30 UTC Sunday: Monday 03:30 at UTC+7 (review due Tue), Sunday at UTC (due Mon).
+        # 40% at 20:30 UTC Sunday: the review starts on the learner's local today at either offset
+        # (no spaced-interval wait); the offset itself is passed through.
         self.add_attempt(self.alice, "stats", "q1", score=4, answered=10, completed=True,
                          completed_at="2026-09-27T20:30:00+00:00")
         self.weekly(*((day, "09:00", "22:00") for day in range(7)))
         at_utc = self.preview(plan["plan_id"], utc_offset_minutes=0).json()
         at_plus_7 = self.preview(plan["plan_id"], utc_offset_minutes=420).json()
         self.assertEqual(at_utc["sessions"][0]["scheduled_start"][:10], "2026-09-28")
-        self.assertEqual(at_plus_7["sessions"][0]["scheduled_start"][:10], "2026-09-29")
+        self.assertEqual(at_plus_7["sessions"][0]["scheduled_start"][:10], "2026-09-28")
         self.assertEqual((at_plus_7["utc_offset_minutes"], at_plus_7["local_now"]), (420, MONDAY_LOCAL))
         # Without local_now, "now" is the real UTC clock shifted by the learner's offset.
         derived = self.client.post(f"/api/planner/plans/{plan['plan_id']}/preview", json={"utc_offset_minutes": -300}).json()
@@ -404,7 +405,7 @@ class StudyPlanApiTests(PlannerDatabaseMixin, unittest.TestCase):
         self.weekly(*((day, "09:00", "22:00") for day in range(7)))
         body = self.client.post(f"/api/planner/plans/{plan['plan_id']}/confirm",
                                 json={"utc_offset_minutes": 420, "local_now": MONDAY_LOCAL}).json()
-        self.assertEqual(body["sessions"][0]["scheduled_start"][:10], "2026-09-29")  # Monday 03:30 local -> due Tue
+        self.assertEqual(body["sessions"][0]["scheduled_start"][:10], "2026-09-28")  # the learner's local Monday
         self.assertEqual(body["utc_offset_minutes"], 420)
 
     def test_confirm_and_sessions_are_owner_scoped(self):

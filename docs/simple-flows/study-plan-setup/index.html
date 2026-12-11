@@ -339,7 +339,7 @@ const FLOWS = {
       { self: true, from: B, type: "req", label: "Validate Choices", code: "save_preferences() · validate()" },
       { from: B, to: D, type: "req", label: "Store Preferences", code: "save_study_preferences()" },
       { from: D, to: B, type: "res", label: "Saved preferences", quiet: true },
-      { from: B, to: F, type: "res", label: "Return Preferences", code: "200 · {daily_target_minutes, strategy, options}" },
+      { from: B, to: F, type: "res", label: "Return Preferences", code: "200 · {daily_target_minutes, break_minutes, durations, options}" },
       { from: F, to: S, type: "res", label: "Update Suggestions", code: "plannerQueueAutoPreview()" }
     ],
     explain: [
@@ -349,7 +349,7 @@ const FLOWS = {
       "<b>Bước 5–6 — cập nhật.</b> Nếu chưa có lịch đã lưu, frontend chạy lại preview với tuỳ chọn mới."
     ],
     details: [
-      "Giá trị hợp lệ: mỗi ngày 60/90/120/180 phút; nghỉ 5/10/15/20/30 phút; chiến lược <code>balanced</code>, <code>finish_early</code>, <code>deadline_priority</code>.",
+      "Giá trị hợp lệ: mỗi ngày 60/90/120/180 phút; nghỉ 5/10/15/20/30 phút. Lịch luôn xếp theo một chiến lược duy nhất là Balanced (không còn lựa chọn).",
       "Mặc định khi chưa lưu: 90 phút mỗi ngày, nghỉ 20 phút, chiến lược <code>balanced</code>.",
       "Frontend: <code>pcalSavePreferences()</code>. Tải khi mở Planner: <code>plannerLoadPreferences()</code> → <code>GET /api/planner/preferences</code>.",
       "Về mặc định: <code>DELETE /api/planner/preferences</code> → <code>reset_preferences()</code>.",

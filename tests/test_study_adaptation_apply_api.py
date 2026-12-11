@@ -78,43 +78,86 @@ class StudyAdaptationApplyTests(PlannerDatabaseMixin, unittest.TestCase):
         retry = self.session("quiz_retry", "2026-09-27T18:00:00", "2026-09-27T18:20:00", 20, reason="review_due")
         return done, review, retry
 
-    # -- small apply, lineage, cancellation history ---------------------------------------------
+    def low_score_plan(self):
+        """mkt scored 40% this morning, in a plan made before the quiz (the Quiz session is done)."""
+        self.add_summary(self.alice, "mkt")
+        self.add_flashcards(self.alice, "mkt", 10)
+        self.add_quiz(self.alice, "mkt", "q1")
+        self.add_attempt(self.alice, "mkt", "q1", score=4, answered=10, completed=True,
+                         completed_at="2026-09-24T10:00:00+00:00")
+        done = self.session("quiz", "2026-09-24T10:00:00", "2026-09-24T10:30:00", 30, status="in_progress")
+        return study_planner_store.update_session(self.alice, done["session_id"], {"status": "completed"})
 
-    def test_small_proposal_applies_with_move_lineage_and_cancellation_history(self):
-        done, review, retry = self.high_score_plan()
+    def unneeded_retry_and_late_quiz(self):
+        """A new deadline (2026-09-28) for mkt, which has no quiz score: its quiz retry is not needed
+        and its quiz lies after the deadline."""
+        retry = self.session("quiz_retry", "2026-09-27T18:00:00", "2026-09-27T18:20:00", 20, reason="low_quiz_score")
+        quiz = self.session("quiz", "2026-09-29T18:00:00", "2026-09-29T18:30:00", 30)
+        material = study_planner_store.get_plan_material(self.alice, self.plan["plan_id"], "mkt")
+        study_planner_store.update_material(self.alice, material["material_id"], {"deadline": "2026-09-28"})
+        return retry, quiz
+
+    # -- quiz follow-ups: Preview -> Confirm, existing sessions untouched ------------------------
+
+    def test_quiz_follow_ups_wait_for_confirmation_and_never_touch_existing_sessions(self):
+        done = self.low_score_plan()
+        cards = self.session("flashcards", "2026-09-28T18:00:00", "2026-09-28T18:20:00", 20)
         other = self.session("summary", "2026-09-26T18:00:00", "2026-09-26T18:45:00", 45, document_id="stats")
-        before_done, before_other = self.rows()[done["session_id"]], self.rows()[other["session_id"]]
-        response = self.apply({"kind": "quiz_completed", "document_id": "mkt"})
-        self.assertEqual(response.status_code, 200, response.text)
-        body = response.json()
-        self.assertEqual((body["applied"], body["significance"], body["requires_confirmation"]), (True, "small", False))
-        self.assertEqual([(m["session_id"], m["to_start"]) for m in body["moved"]],
-                         [(review["session_id"], "2026-09-29T18:00:00")])
-        self.assertEqual([c["session_id"] for c in body["cancelled"]], [retry["session_id"]])
+        before = self.rows()
+        # Two additions are "small", yet a quiz follow-up is never applied without the learner's confirm.
+        proposal = self.apply({"kind": "quiz_completed", "document_id": "mkt"}).json()
+        self.assertEqual((proposal["applied"], proposal["significance"], proposal["requires_confirmation"]),
+                         (False, "small", True))
+        self.assertEqual([(a["activity_type"], a["scheduled_start"]) for a in proposal["added"]],
+                         [("review", "2026-09-24T18:00:00"), ("quiz_retry", "2026-09-25T18:00:00")])
+        self.assertEqual(self.rows(), before)   # nothing persisted before confirmation
+        body = self.apply({"kind": "quiz_completed", "document_id": "mkt"}, confirm=True).json()
+        self.assertTrue(body["applied"])
+        self.assertEqual((body["moved"], body["cancelled"]), ([], []))
         rows = self.rows()
-        # Move lineage: the original is kept as 'rescheduled'; the replacement points back to it.
-        new_id = body["moved"][0]["new_session_id"]
-        self.assertEqual(rows[review["session_id"]]["status"], "rescheduled")
-        self.assertEqual((rows[new_id]["status"], rows[new_id]["rescheduled_from"], rows[new_id]["scheduled_start"],
-                          rows[new_id]["reason"], rows[new_id]["activity_type"]),
-                         ("scheduled", review["session_id"], "2026-09-29T18:00:00", "review_due", "review"))
-        # Cancellation history: the row stays, only its status changes.
-        self.assertEqual((rows[retry["session_id"]]["status"], rows[retry["session_id"]]["scheduled_start"]),
-                         ("cancelled", "2026-09-27T18:00:00"))
-        # History and unrelated sessions are untouched.
-        self.assertEqual(rows[done["session_id"]], before_done)
-        self.assertEqual(rows[other["session_id"]], before_other)
-        self.assertEqual({s["session_id"] for s in body["sessions"]},
-                         {review["session_id"], new_id, retry["session_id"]})
+        for session_id in (done["session_id"], cards["session_id"], other["session_id"]):
+            self.assertEqual(rows[session_id], before[session_id])
+        self.assertEqual(sorted((s["activity_type"], s["status"], s["reason"]["code"]) for s in body["sessions"]),
+                         [("quiz_retry", "scheduled", "low_quiz_score"), ("review", "scheduled", "low_quiz_score")])
         self.assert_no_overlap()
 
-    def test_duplicate_apply_creates_no_extra_changes(self):
+    def test_a_passing_quiz_changes_nothing(self):
         self.high_score_plan()
-        self.assertTrue(self.apply({"kind": "quiz_completed", "document_id": "mkt"}).json()["applied"])
         before = self.snapshot()
-        again = self.apply({"kind": "quiz_completed", "document_id": "mkt"}).json()
-        self.assertEqual((again["applied"], again["change_count"]), (False, 0))
+        body = self.apply({"kind": "quiz_completed", "document_id": "mkt"}, confirm=True).json()
+        self.assertEqual((body["applied"], body["change_count"], body["requires_confirmation"]), (False, 0, False))
         self.assertEqual(self.snapshot(), before)
+
+    def test_duplicate_apply_creates_no_extra_changes(self):
+        self.low_score_plan()
+        self.assertTrue(self.apply({"kind": "quiz_completed", "document_id": "mkt"}, confirm=True).json()["applied"])
+        before = self.snapshot()
+        again = self.apply({"kind": "quiz_completed", "document_id": "mkt"}, confirm=True).json()
+        self.assertEqual((again["applied"], again["change_count"]), (False, 0))   # review + retry already planned
+        self.assertEqual(self.snapshot(), before)
+
+    # -- move lineage, cancellation history (confirmed deadline change) ---------------------------
+
+    def test_confirmed_proposal_applies_with_move_lineage_and_cancellation_history(self):
+        retry, quiz = self.unneeded_retry_and_late_quiz()
+        other = self.session("summary", "2026-09-26T18:00:00", "2026-09-26T18:45:00", 45, document_id="stats")
+        before_other = self.rows()[other["session_id"]]
+        body = self.apply({"kind": "deadline_changed", "document_id": "mkt"}, confirm=True).json()
+        self.assertTrue(body["applied"])
+        rows = self.rows()
+        # Move lineage: the original is kept as 'rescheduled'; the replacement points back to it.
+        moved = next(m for m in body["moved"] if m["session_id"] == quiz["session_id"])
+        new_id = moved["new_session_id"]
+        self.assertEqual(rows[quiz["session_id"]]["status"], "rescheduled")
+        self.assertEqual((rows[new_id]["status"], rows[new_id]["rescheduled_from"], rows[new_id]["activity_type"]),
+                         ("scheduled", quiz["session_id"], "quiz"))
+        self.assertLess(rows[new_id]["scheduled_start"][:10], "2026-09-28")
+        # Cancellation history: the row stays, only its status changes.
+        self.assertEqual([c["session_id"] for c in body["cancelled"]], [retry["session_id"]])
+        self.assertEqual((rows[retry["session_id"]]["status"], rows[retry["session_id"]]["scheduled_start"]),
+                         ("cancelled", "2026-09-27T18:00:00"))
+        self.assertEqual(rows[other["session_id"]], before_other)
+        self.assert_no_overlap()
 
     def test_missed_replacement_is_applied_once(self):
         missed = self.session("summary", "2026-09-24T09:00:00", "2026-09-24T09:45:00", 45)
@@ -167,7 +210,7 @@ class StudyAdaptationApplyTests(PlannerDatabaseMixin, unittest.TestCase):
     # -- stale state, atomicity ------------------------------------------------------------------
 
     def test_stale_state_is_a_conflict_with_no_writes(self):
-        self.high_score_plan()
+        self.low_score_plan()
         real = study_plan_api_service._compute_adaptation
         unrelated = self.session("summary", "2026-09-30T18:00:00", "2026-09-30T18:45:00", 45, document_id="stats")
 
@@ -178,11 +221,11 @@ class StudyAdaptationApplyTests(PlannerDatabaseMixin, unittest.TestCase):
             return result
 
         with patch.object(study_plan_api_service, "_compute_adaptation", side_effect=compute_then_change):
-            response = self.apply({"kind": "quiz_completed", "document_id": "mkt"})
+            response = self.apply({"kind": "quiz_completed", "document_id": "mkt"}, confirm=True)
         self.assertEqual((response.status_code, response.json()["detail"]["code"]), (409, "stale_plan"))
-        # Zero partial writes: nothing rescheduled or cancelled, no replacement inserted.
+        # Zero partial writes: no review or retry inserted.
         self.assertEqual({s["status"] for s in self.rows().values()}, {"completed", "scheduled"})
-        self.assertEqual(len(self.rows()), 4)
+        self.assertEqual(len(self.rows()), 2)
 
     def test_failure_mid_apply_rolls_everything_back(self):
         self.high_score_plan()
@@ -239,8 +282,8 @@ class StudyAdaptationApplyTests(PlannerDatabaseMixin, unittest.TestCase):
     # -- the cancelled status --------------------------------------------------------------------
 
     def test_cancelled_is_terminal_and_frees_its_time(self):
-        _, _, retry = self.high_score_plan()
-        self.apply({"kind": "quiz_completed", "document_id": "mkt"})
+        retry, _ = self.unneeded_retry_and_late_quiz()
+        self.apply({"kind": "deadline_changed", "document_id": "mkt"}, confirm=True)
         self.assertEqual(self.rows()[retry["session_id"]]["status"], "cancelled")
         for action in ("start", "complete", "skip"):
             response = self.client.post(f"/api/planner/sessions/{retry['session_id']}/{action}",

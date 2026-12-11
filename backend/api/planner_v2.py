@@ -102,6 +102,8 @@ class StudyPreferencesRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     daily_target_minutes: Optional[int] = None
     break_minutes: Optional[int] = None
+    # Ignored: Balanced is the only scheduling strategy. Still accepted so a request from a page
+    # loaded before this change saves instead of failing.
     strategy: Optional[str] = None
     durations: Optional[dict[str, int]] = None
 
@@ -299,7 +301,7 @@ def planner_save_preferences(request: StudyPreferencesRequest, current_user: dic
     """Save the learner's choices. Existing sessions never change: the next Auto Plan and adaptation
     proposals use them."""
     try:
-        saved = study_preferences.save_preferences(current_user["id"], request.model_dump(exclude_unset=True))
+        saved = study_preferences.save_preferences(current_user["id"], request.model_dump(exclude_unset=True, exclude={"strategy"}))
     except study_preferences.PreferencesError as error:
         raise HTTPException(status_code=400, detail={"code": "invalid_preference", "field": error.field,
                                                      "message": str(error)}) from error
@@ -308,7 +310,7 @@ def planner_save_preferences(request: StudyPreferencesRequest, current_user: dic
 
 @router.delete("/api/planner/preferences")
 def planner_reset_preferences(current_user: dict = Depends(require_current_user)) -> dict:
-    """Back to the defaults (90 minutes a day, 20-minute breaks, Balanced, default lengths)."""
+    """Back to the defaults (90 minutes a day, 20-minute breaks, default lengths)."""
     return {**study_preferences.reset_preferences(current_user["id"]), "options": study_preferences.options()}
 
 

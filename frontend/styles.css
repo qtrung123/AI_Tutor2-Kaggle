@@ -2793,10 +2793,6 @@ body[data-page="session"] .session-header h2, body[data-page="session"] .breadcr
 .pcal-prefs-form select,.pcal-prefs-length input,.pcal-edit-field input{padding:6px 8px;border:1px solid var(--line);border-radius:var(--ds-radius);font:inherit;background:var(--card);color:var(--ink);min-width:0;box-sizing:border-box}
 .pcal-prefs-group{border:0;margin:0;padding:0;display:grid;gap:6px;min-width:0}
 .pcal-prefs-group legend{padding:0;margin-bottom:2px}
-.pcal-prefs-choice{display:flex;align-items:flex-start;gap:8px;cursor:pointer}
-.pcal-prefs-choice input{margin:3px 0 0}
-.pcal-prefs-choice-text{display:grid;gap:1px}
-.pcal-prefs-choice-text small{color:var(--muted);font-size:var(--ds-text-xs)}
 .pcal-prefs-length{display:grid;grid-template-columns:minmax(0,1fr) 64px auto;align-items:center;gap:6px}
 .pcal-prefs-length input{width:64px}
 .pcal-prefs-length input[aria-invalid="true"],.pcal-edit-field input[aria-invalid="true"]{border-color:var(--ds-danger)}

@@ -21,7 +21,6 @@ for when and how long. A combined step is placed like any other step.
 Every tunable number lives in SchedulerConfig.
 """
 
-import math
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 
@@ -67,21 +66,13 @@ class SchedulerConfig:
         "low_quiz_score": 1.0, "moderate_quiz_score": 0.6, "quiz_in_progress": 0.5, "study_started": 0.5,
         "no_study_activity": 0.5, "strong_quiz_score": 0.2, "marked_completed": 0.1,
     })
-    # Spaced review: (latest quiz percentage strictly below, days until next review).
-    review_intervals: tuple = ((50.0, 1), (75.0, 2), (85.0, 3), (math.inf, 5))
-    low_score_retry_gap_days: int = 1     # low score: flashcards, then quiz_retry this many days later
-    # A low score strictly below this is very weak: relearn the foundations (re-read the summary,
-    # practice flashcards) before any reassessment.
-    foundational_relearn_below: float = 40.0
-    moderate_retry_gap_days: int = 2      # moderate score: review, then quiz_retry this many days later
+    low_score_retry_gap_days: int = 1     # score < 60%: the quiz retry comes this many days after the step before it
     quiz_gap_after_learning_days: int = 1  # the first quiz never lands the same day as new material
     # Flexible material (no deadline): a review of the key points this many days after the first
     # quiz, so the week ends Summary -> Flashcards -> Quiz -> Review. A deadline's final review
     # plays that role instead.
     post_quiz_review_gap_days: int = 2
     final_review_window_days: int = 2     # final review within this many days before the deadline
-    # A strong score (>= 80%) gets a second, lighter spaced review this many intervals after the first.
-    second_review_interval_factor: int = 2
     # A quiz/quiz_retry inside the final-review window already is final retrieval: a separate final
     # review is only added on a LATER day, and is dropped (satisfied) when no later slot exists.
     retrieval_activities: tuple = ("quiz", "quiz_retry")
@@ -89,13 +80,12 @@ class SchedulerConfig:
     default_horizon_days: int = 14        # horizon for plans without deadlines
     max_horizon_days: int = 42
     # Length of a NEW session per activity, in minutes -- the single source for these numbers
-    # (Study Preferences will override this dict). "review" is a review of missed material / spaced review;
-    # "final_review" the review right before a deadline; "light_review" the lighter spaced
-    # repetition after a strong score. Never below MIN_SESSION_MINUTES (20).
+    # (Study Preferences override this dict). "review" is the review after a quiz; "final_review" the
+    # review right before a deadline. Never below MIN_SESSION_MINUTES (20).
     # Existing sessions keep their own saved length: they are never resized from here.
     durations: dict = field(default_factory=lambda: {
-        "summary": 45, "flashcards": 20, "quiz": 35, "quiz_retry": 35, "review": 30,
-        "written_quiz": 20, "final_review": 45, "light_review": 20,
+        "summary": 45, "flashcards": 20, "quiz": 35, "quiz_retry": 30, "review": 30,
+        "written_quiz": 20, "final_review": 45,
     })
     # Daily shape: availability is permission, not obligation.
     daily_target_minutes: int = 90
@@ -110,10 +100,9 @@ class SchedulerConfig:
     # pacing end instead of filling the earliest free slots. The end is the day before the final
     # review window (hard deadline), the target completion date when sooner (soft), or this many
     # days for flexible learning. Materials are staggered so they do not all land on the same days.
+    # This is the planner's only (Balanced) strategy; False -- plain earliest-first allocation -- is an
+    # engine switch kept for comparison in tests, never a learner choice.
     spread_sessions: bool = True
-    # False ("Deadline Priority" in Study Preferences): documents with a hard deadline are not paced
-    # -- they go as early as possible -- while flexible ones stay balanced.
-    pace_deadline_materials: bool = True
     flexible_spread_days: int = 7
     # A target completion date (soft) adds this share of deadline-style urgency as it approaches.
     target_urgency_weight: float = 0.5
@@ -206,18 +195,11 @@ class _DocumentPlan:
 # ---------------------------------------------------------------------------
 
 def estimate_duration(activity_type: str, state=None, config: SchedulerConfig = DEFAULT_CONFIG,
-                      final: bool = False, variant: str | None = None) -> int:
+                      final: bool = False) -> int:
     """Minutes for a NEW session of this activity (config.durations; `final` = the final review
-    before a deadline, `variant` another named length such as "light_review"), never below the
-    minimum session length. The same for every document: `state` is accepted for callers' convenience."""
-    return at_least_minimum(config.durations["final_review" if final else variant or activity_type])
-
-
-def review_interval_days(percentage: float, config: SchedulerConfig = DEFAULT_CONFIG) -> int:
-    for below, days in config.review_intervals:
-        if percentage < below:
-            return days
-    return config.review_intervals[-1][1]
+    before a deadline), never below the minimum session length. The same for every document:
+    `state` is accepted for callers' convenience."""
+    return at_least_minimum(config.durations["final_review" if final else activity_type])
 
 
 def resolve_clock(now: datetime, utc_offset: timedelta | None) -> tuple[datetime, timedelta | None]:
@@ -253,23 +235,19 @@ def local_date(timestamp: str | None, utc_offset: timedelta | None, fallback: da
 
 def _build_steps(material: MaterialContext, today: date, horizon_end: date, utc_offset: timedelta | None,
                  config: SchedulerConfig) -> list[_Step]:
-    """The ordered steps one document still needs, from its persisted study state only (never an
-    invented score or topic). Learning states, first match wins:
+    """The ordered steps one document still needs when a plan is made, from its persisted study
+    state only (never an invented score or topic). Three states, from the latest completed quiz:
 
-    - marked completed           -> only the final review before a deadline;
-    - quiz in progress           -> finish that quiz;
-    - quiz attempted, < 40%      -> relearn the foundations first: re-read the summary (generated
-                                    when missing), then flashcard review + flashcard recall practice
-                                    (or create flashcards when there is no set), then a quiz retry;
-    - quiz attempted, 40-59%     -> review of the missed questions, flashcard recall practice (with
-                                    flashcards), then a quiz retry on a later day;
-    - quiz attempted, 60-79%     -> review of the incorrect answers, practice, then reassessment;
-    - quiz attempted, >= 80%     -> lighter spaced repetition;
-    - quiz created, not attempted -> read the summary / practice the flashcards not studied yet,
-                                    then the initial quiz;
-    - no quiz yet                -> learn the material first (summary, then flashcards), then create
-                                    a first quiz in the Quiz tab and take it;
-    and, for a flexible material, a review of the key points a few days after that first quiz.
+    - no score       -> Summary + Flashcards -> Quiz -> Review (each learning step only while not
+                        done yet; an existing quiz -- not started or in progress -- is reused, else
+                        a first quiz is created in the Quiz tab). The Review is the final review
+                        before a deadline, or a review a few days after the quiz for flexible learning;
+    - score < 60%    -> Review -> Flashcards -> Quiz Retry (on a later day);
+    - score >= 60%   -> Review -> Flashcards. No quiz retry.
+
+    A material the learner marked completed only gets the final review before its deadline.
+    A plan made BEFORE the quiz is never rebuilt from these rules when the score arrives: see
+    after_quiz_followups for that case.
 
     A generated summary or flashcard set is not the same as having studied it: reading / practicing
     it stays a step until the learner completed a planner session of that activity. A step never
@@ -289,9 +267,8 @@ def _build_steps(material: MaterialContext, today: date, horizon_end: date, utc_
     code = state.state_reason.code
     quiz = state.quiz
 
-    def step(activity, reason, message, kind, earliest=today, gap=0, artifact=None, metadata=None,
-             variant=None) -> _Step:
-        return _Step(activity, reason, message, estimate_duration(activity, state, config, variant=variant), kind,
+    def step(activity, reason, message, kind, earliest=today, gap=0, artifact=None, metadata=None) -> _Step:
+        return _Step(activity, reason, message, estimate_duration(activity, state, config), kind,
                      min(max(earliest, today), latest), latest, gap, artifact, dict(metadata or {}))
 
     def learn_reason() -> str:
@@ -302,10 +279,6 @@ def _build_steps(material: MaterialContext, today: date, horizon_end: date, utc_
         if learn_reason() == REASON_DEADLINE_APPROACHING:
             return f'"{title}" is due {deadline.isoformat()}: {text}.'
         return f'Start "{title}": {text}.'
-
-    def review_due(percentage: float) -> date:
-        base = local_date(quiz.latest_completed.completed_at, utc_offset, today)
-        return base + timedelta(days=review_interval_days(percentage, config))
 
     # Recall practice is only possible from a persisted, usable flashcard set.
     has_cards = bool(state.flashcards.available and state.flashcards.card_count)
@@ -347,6 +320,7 @@ def _build_steps(material: MaterialContext, today: date, horizon_end: date, utc_
         steps.append(step("quiz", REASON_QUIZ_IN_PROGRESS, f'Finish the quiz in progress for "{title}".',
                           "finish", artifact=quiz.latest_quiz_id if quiz.latest_quiz_status == "in_progress" else None,
                           metadata={"learning_stage": "quiz_in_progress"}))
+        steps.extend(review_after_quiz({"learning_stage": "quiz_in_progress"}))
     elif code in ("no_study_activity", "study_started") and quiz.quiz_count and quiz.latest_quiz_status == "not_started":
         # Quiz created but not attempted: study what is not studied yet, then take that quiz (no new
         # flashcards are required -- the quiz already exists).
@@ -365,67 +339,24 @@ def _build_steps(material: MaterialContext, today: date, horizon_end: date, utc_
                           metadata={**stage, "preparation": "create_quiz"}))
         steps.extend(review_after_quiz(stage))
     elif code in ("low_quiz_score", "moderate_quiz_score", "strong_quiz_score"):
+        # A score exists (quiz taken before this plan): two cases only, split at 60%.
         result = quiz.latest_completed
-        due = review_due(result.percentage)
-        facts = {"percentage": result.percentage, "quiz_id": result.quiz_id}
+        low = code == "low_quiz_score"   # below document_study_state.NEEDS_REVIEW_BELOW_PERCENT (60)
+        stage = {"percentage": result.percentage, "quiz_id": result.quiz_id,
+                 "learning_stage": "low_score" if low else "passed_score"}
         scored = f'Latest quiz on "{title}" scored {result.percentage:g}%'
-        if code == "low_quiz_score" and result.percentage < config.foundational_relearn_below:
-            # Very weak: relearn the foundations from the summary, then flashcards (a review of an
-            # existing set plus recall practice, or a new set to practice), then a retry.
-            stage = {**facts, "learning_stage": "very_low_score"}
-            if state.summary.available:
-                steps.append(step("summary", REASON_LOW_QUIZ_SCORE,
-                                  f"{scored}: relearn the foundations -- re-read the summary.", "review",
-                                  earliest=due, metadata=stage))
-            else:
-                steps.append(step("summary", REASON_LOW_QUIZ_SCORE,
-                                  f"{scored}: relearn the foundations -- generate the summary and read it.",
-                                  "review", earliest=due, metadata={**stage, "preparation": "generate_summary"}))
-            if has_cards:
-                steps.append(step("review", REASON_LOW_QUIZ_SCORE, f"{scored}: practice the key points with your flashcards.",
-                                  "review", metadata=stage))
-                steps.append(recall_practice(metadata=stage))
-            else:
-                steps.append(step("flashcards", REASON_LOW_QUIZ_SCORE,
-                                  f"{scored}: create flashcards and practice the key points.", "review",
-                                  metadata={**stage, "preparation": "create_flashcards"}))
-            steps.append(step("quiz_retry", REASON_LOW_QUIZ_SCORE, f"{scored}: retake a quiz.", "review",
-                              gap=config.low_score_retry_gap_days, artifact=result.quiz_id, metadata=stage))
-        elif code == "low_quiz_score":
-            # Below 60%: review the missed questions first, recall practice, then a retry on a later day.
-            stage = {**facts, "learning_stage": "low_score"}
-            steps.append(step("review", REASON_LOW_QUIZ_SCORE, f"{scored}: review the questions you missed.", "review", earliest=due,
-                              metadata=stage))
-            if has_cards:
-                steps.append(recall_practice(metadata=stage))
-            steps.append(step("quiz_retry", REASON_LOW_QUIZ_SCORE, f"{scored}: retake a quiz.", "review",
-                              gap=config.low_score_retry_gap_days, artifact=result.quiz_id, metadata=stage))
-        elif code == "moderate_quiz_score":
-            # 60-79%: review the incorrect answers, practice, then reassess. The final review
-            # subsumes a review that would land inside its window anyway.
-            stage = {**facts, "learning_stage": "moderate_score"}
-            if final_start is None or due < final_start:
-                steps.append(step("review", REASON_REVIEW_DUE, f"{scored}: review the questions you got wrong.", "review", earliest=due,
-                                  metadata=stage))
-            practice_gap = 1 if has_cards and config.moderate_retry_gap_days > 1 else 0
-            if has_cards:
-                steps.append(recall_practice(earliest=due, gap=practice_gap, metadata=stage))
-            steps.append(step("quiz_retry", REASON_REVIEW_DUE, f'{scored}: check "{title}" again with a quiz.', "review",
-                              earliest=due, gap=config.moderate_retry_gap_days - practice_gap, artifact=result.quiz_id,
-                              metadata=stage))
+        reason = REASON_LOW_QUIZ_SCORE if low else REASON_REVIEW_DUE
+        steps.append(step("review", reason, f"{scored}: review the questions you missed." if low
+                          else f"{scored}: review the key points.", "review", metadata=stage))
+        if has_cards:
+            steps.append(recall_practice(metadata=stage))
         else:
-            # >= 80%: lighter spaced repetition.
-            stage = {**facts, "learning_stage": "strong_score"}
-            if final_start is not None and due >= final_start:
-                pass   # the final review covers it
-            else:
-                steps.append(step("review", REASON_REVIEW_DUE, f'Spaced review of "{title}" ({scored.split(" scored ")[1]} last time).',
-                                  "review", earliest=due, metadata=stage, variant="light_review"))
-                second = due + timedelta(days=review_interval_days(result.percentage, config)
-                                         * config.second_review_interval_factor)
-                if second <= latest and (final_start is None or second < final_start):
-                    steps.append(step("review", REASON_REVIEW_DUE, f'Spaced review of "{title}" again.', "review",
-                                      earliest=second, metadata=stage, variant="light_review"))
+            steps.append(step("flashcards", reason, f"{scored}: create flashcards and practice the key points.",
+                              "review", metadata={**stage, "preparation": "create_flashcards"}))
+        if low:
+            steps.append(step("quiz_retry", REASON_LOW_QUIZ_SCORE, f"{scored}: retake a quiz.", "review",
+                              gap=config.low_score_retry_gap_days, artifact=result.quiz_id, metadata=stage))
+        return _combine_steps(steps, state, today, deadline, horizon_end, config)
 
     if deadline is not None:
         steps.append(_Step("review", REASON_FINAL_REVIEW, f'Final review of "{title}" before {deadline.isoformat()}.',
@@ -502,6 +433,78 @@ def select_candidates(material: MaterialContext, now: datetime, config: Schedule
                           estimated_minutes=s.duration, deadline=material.deadline, steps=s.steps())
         for s in steps
     ]
+
+
+# ---------------------------------------------------------------------------
+# 1b. A plan made BEFORE the quiz: only add what a low score is missing
+# ---------------------------------------------------------------------------
+
+AFTER_QUIZ_ACTIVITIES = ("review", "quiz_retry")
+
+
+def _utc(timestamp: str | None) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(str(timestamp))
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def planned_before_quiz(material: MaterialContext, document_sessions) -> bool:
+    """True when the document already had sessions in this plan before its latest completed quiz:
+    the plan was made before the quiz, so the score only ever ADDS follow-ups (after_quiz_followups)
+    and never rebuilds the plan. False when the quiz came first (the plan was built from the score)."""
+    result = material.state.quiz.latest_completed
+    taken = _utc(result.completed_at) if result else None
+    if taken is None:
+        return False
+    return any((created := _utc(s.get("created_at"))) is not None and created < taken for s in document_sessions)
+
+
+def after_quiz_followups(material: MaterialContext, document_sessions, now: datetime,
+                         utc_offset: timedelta | None = None,
+                         config: SchedulerConfig = DEFAULT_CONFIG) -> tuple[list[_Step], dict]:
+    """What a plan made before the quiz still needs after it, as (missing steps in order, existing
+    sessions reused by activity). Existing sessions are never changed here.
+
+    - score >= 60%: nothing -- the schedule stays as it is;
+    - score <  60%: one Review, then one Quiz Retry. A review / quiz retry session of the document
+      that is still to come (scheduled and not over, or in progress) after the quiz is reused
+      instead of adding a duplicate; only the missing ones are returned. The retry prefers a day
+      after the review (low_score_retry_gap_days), like a plan built from a low score."""
+    result = material.state.quiz.latest_completed
+    if result is None or material.state.state_reason.code != "low_quiz_score":
+        return [], {}
+    local_now, utc_offset = resolve_clock(now, utc_offset)
+    taken = _utc(result.completed_at)
+    if taken is not None and utc_offset is not None:
+        taken_local = taken.astimezone(timezone(utc_offset)).replace(tzinfo=None).isoformat()
+    else:   # unknown learner timezone: never guess one, compare in the UTC storage frame
+        taken_local = taken.astimezone(timezone.utc).replace(tzinfo=None).isoformat() if taken else ""
+    nowiso = local_now.isoformat()
+    existing: dict = {}
+    for session in sorted(document_sessions, key=lambda s: (s["scheduled_start"], s["session_id"])):
+        upcoming = session["status"] == "in_progress" or (session["status"] == "scheduled"
+                                                           and session["scheduled_end"] > nowiso)
+        if not upcoming or session["scheduled_start"] < taken_local[:19]:
+            continue
+        for activity in combined.activity_types(session["activity_type"], session.get("steps")):
+            if activity in AFTER_QUIZ_ACTIVITIES:
+                existing.setdefault(activity, session)
+    today = local_now.date()
+    deadline = date.fromisoformat(material.deadline) if material.deadline else None
+    latest = max(today, deadline - timedelta(days=1)) if deadline else today + timedelta(days=config.default_horizon_days)
+    scored = f'Latest quiz on "{material.state.title}" scored {result.percentage:g}%'
+    stage = {"percentage": result.percentage, "quiz_id": result.quiz_id, "learning_stage": "low_score"}
+    missing = []
+    if "review" not in existing:
+        missing.append(_Step("review", REASON_LOW_QUIZ_SCORE, f"{scored}: review the questions you missed.",
+                             estimate_duration("review", config=config), "review", today, latest, metadata=dict(stage)))
+    if "quiz_retry" not in existing:
+        missing.append(_Step("quiz_retry", REASON_LOW_QUIZ_SCORE, f"{scored}: retake a quiz.",
+                             estimate_duration("quiz_retry", config=config), "review", today, latest,
+                             gap_days=config.low_score_retry_gap_days, artifact_id=result.quiz_id, metadata=dict(stage)))
+    return missing, existing
 
 
 # ---------------------------------------------------------------------------
@@ -673,12 +676,12 @@ def _pace_days(plans: list, usable: list, today: date, horizon_end: date, config
     the first step's earliest day, where the offset (rank / number of materials of one interval, at
     most `rank` days) keeps several materials from all landing on the same days without leaving one
     waiting long to start. New material, recall practice and quiz follow-ups are all paced (a pace
-    never comes before a review's spaced-repetition due date); an in-progress quiz and the final
+    never comes before a step's earliest date); an in-progress quiz and the final
     review are not. A pace is a preference: _allocate lifts it when the material runs short of time."""
     ranked = sorted(plans, key=lambda p: (p.deadline or date.max, p.target or date.max, p.context.document_id))
     for rank, plan in enumerate(ranked):
         plan.spread_end = spread_end(plan.deadline, plan.target, plan.steps, today, horizon_end, config)
-        if plan.spread_end is None or not _balanced(plan, config):
+        if plan.spread_end is None:
             continue
         paced = [index for index, step in enumerate(plan.steps) if step.kind in _PACED_KINDS]
         if not paced:
@@ -697,12 +700,6 @@ def _pace_days(plans: list, usable: list, today: date, horizon_end: date, config
         for position, index in enumerate(paced):
             day = days[min(len(days) - 1, int(position * interval + offset + 0.5))]
             plan.pace[index] = max(day, plan.steps[index].earliest)
-
-
-def _balanced(plan: _DocumentPlan, config: SchedulerConfig) -> bool:
-    """Whether this document is paced and spread (all of them, except deadlined ones under the
-    Deadline Priority strategy)."""
-    return plan.deadline is None or config.pace_deadline_materials
 
 
 def _short_of_time(plan: _DocumentPlan, day: date, capacity: dict, config: SchedulerConfig) -> bool:
@@ -803,7 +800,7 @@ def _allocate(context: SchedulingContext, config: SchedulerConfig, spread: bool)
                      and plan.sessions_by_day.get(day, 0) < config.max_sessions_per_document_per_day]
             if spread:   # paced and spread out, unless the material would run short of time
                 ready = [plan for plan in ready
-                         if not _balanced(plan, config) or _short_of_time(plan, day, remaining_capacity, config)
+                         if _short_of_time(plan, day, remaining_capacity, config)
                          or (day >= plan.pace.get(plan.index, day) and _spread_allows(plan, day, usable))]
             max_remaining = max((plan.remaining_minutes for plan in plans), default=0)
             scored = sorted(

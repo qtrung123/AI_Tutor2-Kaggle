@@ -286,17 +286,17 @@ class DistributionTests(ScheduleAssertions, unittest.TestCase):
         for doc in ("mkt", "stats"):
             self.assertGreaterEqual(sum(self.gaps(spread, doc)), 5, doc)
 
-    def test_finish_early_and_deadline_priority_are_unchanged(self):
+    def test_balanced_is_the_only_strategy_for_deadlined_and_flexible_material(self):
         from backend.study_preferences import DEFAULTS, config_from
         materials = [goal(make_state("mkt", summary=True, cards=10), "2026-10-09"),
                      goal(make_state("stats", summary=True, cards=10))]
         ctx = context(materials, EVENINGS)
-        early = plan_schedule(ctx, config_from({**DEFAULTS, "strategy": "finish_early"}))
-        self.assertEqual(early, plan_schedule(ctx, replace(config_from(DEFAULTS), spread_sessions=False)))
-        self.assertEqual(self.gaps(early, "mkt")[0], 1)               # as soon as possible
-        priority = plan_schedule(ctx, config_from({**DEFAULTS, "strategy": "deadline_priority"}))
-        self.assertEqual(days_used(priority, "mkt")[:2], [date(2026, 9, 28), date(2026, 9, 29)])   # deadlined: early
-        self.assertGreaterEqual(sum(self.gaps(priority, "stats")), 5)                           # flexible: balanced
+        balanced = plan_schedule(ctx, config_from(DEFAULTS))
+        self.assertTrue(config_from(DEFAULTS).spread_sessions)
+        # Both materials are paced -- a deadline no longer switches pacing off.
+        self.assertGreaterEqual(sum(self.gaps(balanced, "mkt")), 3)
+        self.assertGreaterEqual(sum(self.gaps(balanced, "stats")), 5)
+        self.assertNotEqual(balanced, plan_schedule(ctx, replace(config_from(DEFAULTS), spread_sessions=False)))
 
     def test_deterministic(self):
         materials = [goal(make_state("a"), "2026-10-06", target="2026-10-03"), goal(make_state("b"))]

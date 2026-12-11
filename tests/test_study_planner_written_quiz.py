@@ -66,15 +66,13 @@ class RecallPracticeSchedulingTests(unittest.TestCase):
         self.assertLess(date.fromisoformat(proposals[1].scheduled_start[:10]), date.fromisoformat(proposals[2].scheduled_start[:10]))
         self.assertEqual(proposals[2].artifact_id, "q-d")   # the existing quiz is retaken, nothing new is made
 
-    def test_medium_score_reinforces_before_the_retry(self):
-        self.assertEqual(kinds(make_state("d", cards=12, percentage=70.0)), [
-            ("review", "review_due"), ("flashcards", "retrieval_practice"), ("quiz_retry", "review_due")])
-
-    def test_strong_score_has_no_immediate_practice(self):
-        # Lighter spaced repetition only: two spaced reviews, no practice and no retry.
-        self.assertEqual(kinds(make_state("d", cards=12, percentage=90.0)), [("review", "review_due"), ("review", "review_due")])
+    def test_passing_score_practices_without_a_retry(self):
+        # From 60% (70% or 90% alike): a review, then flashcard recall practice; no quiz retry.
+        for percentage in (70.0, 90.0):
+            self.assertEqual(kinds(make_state("d", cards=12, percentage=percentage)), [
+                ("review", "review_due"), ("flashcards", "retrieval_practice")])
         result = plan_schedule(context([material(make_state("d", cards=12, percentage=90.0))], GOLDEN_AVAILABILITY))
-        self.assertEqual({p.activity_type for p in result.proposals}, {"review"})
+        self.assertEqual([p.activity_type for p in result.proposals], ["review", "flashcards"])
 
     def test_reason_is_explainable(self):
         self.assertEqual(REASON_LABELS["retrieval_practice"], "Scheduled to reinforce recall before your next assessment")

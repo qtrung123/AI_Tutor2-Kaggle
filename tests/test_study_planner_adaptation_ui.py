@@ -28,6 +28,23 @@ window.fetch = async (input, init = {}) => {
   const sessions = P.sessionsByPlan[m[1]] || [];
   const trigger = body.trigger;
   const target = sessions.find((s) => s.session_id === trigger.session_id);
+  if (P.adaptMode === "quiz" || P.adaptMode === "noroom") {
+    // After a quiz: only additions (Review, then Quiz Retry), always waiting for confirm=true;
+    // or nothing that fits, with a clear message.
+    const added = P.adaptMode === "noroom" ? [] : [
+      {document_id: trigger.document_id, activity_type: "review", scheduled_start: "2026-09-24T18:00:00",
+       scheduled_end: "2026-09-24T18:30:00", duration_minutes: 30, reason_code: "low_quiz_score",
+       message: "Latest quiz on \"Marketing\" scored 40%: review the questions you missed.", artifact_id: null, replaces_session_id: null},
+      {document_id: trigger.document_id, activity_type: "quiz_retry", scheduled_start: "2026-09-25T18:00:00",
+       scheduled_end: "2026-09-25T18:30:00", duration_minutes: 30, reason_code: "low_quiz_score",
+       message: "Latest quiz on \"Marketing\" scored 40%: retake a quiz.", artifact_id: "q1", replaces_session_id: null}];
+    const warnings = P.adaptMode === "noroom" ? [{code: "no_slot_before_deadline", document_id: trigger.document_id,
+      activity_type: "review", message: "No free time for a review session for \"Marketing\" before the deadline (2026-09-26). "
+        + "Your other sessions were kept as they are: add available time, or drag it from the Study Queue."}] : [];
+    const result = {plan_id: m[1], trigger, added, moved: [], cancelled: [], unchanged_count: 2, change_count: added.length,
+      warnings, reasons: ["x"], significance: "small"};
+    return json({...result, applied: false, requires_confirmation: added.length > 0 && !body.confirm, sessions: []});
+  }
   const proposal = P.adaptMode === "small"
     ? {added: [{document_id: target ? target.document_id : trigger.document_id, activity_type: target ? target.activity_type : "review",
                 scheduled_start: "2026-09-25T18:00:00", scheduled_end: "2026-09-25T18:30:00", duration_minutes: 30,
@@ -160,13 +177,21 @@ const weekEntries = () => window.innerWidth >= 1024
   document.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape"})); await sleep(100);
   out.conflict.escapeClosed = !panel();
 
-  // 5. Quiz completion adapts the plan that holds the document (and only that one).
-  P.adaptMode = "small"; P.adaptCalls = [];
+  // 5. Quiz completion adapts the plan that holds the document (and only that one): the suggested
+  // Review + Quiz Retry wait in the review panel -- nothing is applied without Accept.
+  P.adaptMode = "quiz"; P.adaptCalls = [];
   await plannerAdaptAfterQuiz("mkt.pdf"); await sleep(400);
-  out.quiz = {calls: P.adaptCalls.map((c) => c.trigger), toast: toast.textContent};
+  out.quiz = {calls: P.adaptCalls.map((c) => c.trigger), confirms: P.adaptCalls.filter((c) => c.confirm).length,
+    review: readPanel()};
+  document.getElementById("adapt-keep")?.click(); await sleep(200);
   P.adaptCalls = [];
   await plannerAdaptAfterQuiz("pbi.pdf"); await sleep(300);
   out.quiz.otherDocumentCalls = P.adaptCalls.length;
+
+  // 6. Nothing fits: the learner is told, and no panel opens.
+  P.adaptMode = "noroom"; P.adaptCalls = [];
+  await plannerAdaptAfterQuiz("mkt.pdf"); await sleep(400);
+  out.noRoom = {toast: toast.textContent, panel: !!panel()};
   publish();
 })().catch((error) => { out.fatal = String(error && error.stack || error); publish(); });
 }
@@ -244,8 +269,15 @@ class AdaptationUiAssertions:
     def test_quiz_completion_adapts_only_plans_holding_the_document(self):
         quiz = self.out["quiz"]
         self.assertEqual(quiz["calls"], [{"kind": "quiz_completed", "document_id": "mkt.pdf"}])
-        self.assertRegex(quiz["toast"], r"^Plan adjusted: review added .+? 18:00\.$")
+        self.assertEqual(quiz["confirms"], 0)   # suggestions only: never applied without Accept
+        self.assertEqual([g["heading"] for g in quiz["review"]["groups"]], ["New sessions"])
+        self.assertEqual([i["name"] for i in quiz["review"]["groups"][0]["items"]],
+                         ["Review · Marketing", "Quiz retry · Marketing"])
         self.assertEqual(quiz["otherDocumentCalls"], 0)
+
+    def test_follow_ups_that_do_not_fit_are_explained(self):
+        self.assertFalse(self.out["noRoom"]["panel"])
+        self.assertIn("Your other sessions were kept as they are", self.out["noRoom"]["toast"])
 
     def test_no_horizontal_overflow(self):
         self.assertTrue(all(self.out["overflow"].values()), self.out["overflow"])

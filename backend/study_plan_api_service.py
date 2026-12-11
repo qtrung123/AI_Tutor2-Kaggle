@@ -233,7 +233,7 @@ def _schedule_plan(owner_id: str, plan_id: str, utc_offset_minutes: int, local_n
     availability, calendar_warnings = _effective_availability(owner_id, local_now, offset)
     context = study_planner_service.build_scheduling_context(owner_id, plan_id, now=local_now, utc_offset=offset,
                                                              availability=availability)
-    # The learner's Study Preferences (daily target, break, strategy, durations) shape the plan.
+    # The learner's Study Preferences (daily target, break, durations) shape the plan.
     result, entries, applied, rejected = study_placement.apply_placements(
         plan_schedule(context, study_preferences.scheduler_config(owner_id)), list(placements), now=local_now,
         availability=context.availability,
@@ -404,7 +404,7 @@ ACTIVITY_TOOLS = {"summary": "summary", "flashcards": "flashcards", "quiz": "qui
 
 def _session_tool(owner_id: str, session: dict) -> tuple[str, bool, str | None]:
     """(tool, artifact_available, prerequisite) for a session. review prefers the flashcards
-    (spaced review of the key points), then the summary, then a quiz the learner already has; with
+    (a review of the key points), then the summary, then a quiz the learner already has; with
     none of them it opens Flashcards, whose empty state offers to create the set.
 
     A quiz session without any quiz yet opens the Quiz tab's unified Create Quiz flow; a new quiz is
@@ -758,14 +758,15 @@ def propose_adaptation(owner_id: str, plan_id: str, trigger: dict, utc_offset_mi
 def apply_adaptation(owner_id: str, plan_id: str, trigger: dict, utc_offset_minutes: int,
                      local_now: str | None = None, confirm: bool = False) -> dict:
     """Recompute the proposal for `trigger` server-side (the client never sends changes) and apply
-    it atomically. A large proposal is only applied with confirm=true; otherwise -- and when there
-    is nothing to change -- it is returned with applied=false and nothing is written."""
+    it atomically. A large proposal, and any follow-up suggested after a quiz (Preview -> Confirm),
+    is only applied with confirm=true; otherwise -- and when there is nothing to change -- it is
+    returned with applied=false and nothing is written."""
     result, now, plan_sessions = _compute_adaptation(owner_id, plan_id, trigger, utc_offset_minutes, local_now)
     proposal = result.to_dict()
     base = {"plan_id": plan_id, "local_now": now.isoformat(), **proposal}
     if not result.change_count:
         return {**base, "applied": False, "requires_confirmation": False, "sessions": []}
-    if result.significance == "large" and not confirm:
+    if (result.significance == "large" or result.trigger.kind == "quiz_completed") and not confirm:
         return {**base, "applied": False, "requires_confirmation": True, "sessions": []}
     by_id = {s["session_id"]: s for s in plan_sessions}
     added = [{"document_id": a.document_id, "activity_type": a.activity_type, "scheduled_start": a.scheduled_start,

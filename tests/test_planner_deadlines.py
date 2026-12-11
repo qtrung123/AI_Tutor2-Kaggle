@@ -15,7 +15,6 @@ from backend.study_scheduler import deadline_risks, plan_schedule
 EVENINGS = weekly(*((d, "19:00", "21:00") for d in range(7)))
 ONE_HOUR = weekly(*((d, "19:00", "20:00") for d in range(7)))
 WEEKDAYS = weekly(*((d, "19:00", "21:00") for d in range(5)))
-STRATEGIES = ("balanced", "finish_early", "deadline_priority")
 
 
 def days_of(result, document_id):
@@ -48,13 +47,14 @@ class DeadlineTests(ScheduleAssertions, unittest.TestCase):
         self.assertEqual(risk["unscheduled_count"], len(result.capacity.unscheduled))
 
     def test_exactly_enough_days_keeps_one_session_a_day(self):
-        # Very weak score, deadline Mon Oct 5, weekday evenings only: 5 sessions, 5 usable days.
-        # Before: two of them were crammed onto Monday although Tue-Fri had room.
+        # Low score, deadline Mon Oct 5, weekday evenings only: Review -> Flashcards -> Quiz Retry,
+        # never crammed onto one day while Tue-Fri have room, and no final review after a scored plan.
         result = self.schedule([material(make_state("a", cards=10, percentage=17.0), "2026-10-05")], WEEKDAYS)
         self.assertEqual(result.capacity.status, "on_track")
+        self.assertEqual([p.activity_type for p in result.proposals], ["review", "flashcards", "quiz_retry"])
         days = days_of(result, "a")
         self.assertEqual(days, sorted(set(days)))
-        self.assertEqual(days[-1], date(2026, 10, 2))        # final review on the Friday before
+        self.assertTrue(all(day < date(2026, 10, 5) for day in days))
 
     # -- multiple deadlines ------------------------------------------------------------------------
 
@@ -124,7 +124,7 @@ class DeadlineTests(ScheduleAssertions, unittest.TestCase):
         self.assertEqual({r["document_id"] for r in deadline_risks(result)},
                          {c.document_id for c in result.capacity.unscheduled})
 
-    def test_never_after_a_hard_deadline_under_any_strategy(self):
+    def test_never_after_a_hard_deadline(self):
         scenarios = [
             ([material(make_state("a"), "2026-09-29"), material(make_state("b", cards=10, percentage=17.0), "2026-10-02"),
               material(make_state("c"), "2026-10-03"), material(make_state("d"))], ONE_HOUR),
@@ -132,10 +132,9 @@ class DeadlineTests(ScheduleAssertions, unittest.TestCase):
              WEEKDAYS),
             ([material(make_state(f"d{i}"), "2026-10-04") for i in range(4)], EVENINGS),
         ]
-        for strategy in STRATEGIES:
-            config = config_from({**DEFAULTS, "strategy": strategy, "break_minutes": 10})
+        for config in (config_from({**DEFAULTS, "break_minutes": 10}), config_from(DEFAULTS)):
             for materials, availability in scenarios:
-                with self.subTest(strategy=strategy, docs=[m.document_id for m in materials]):
+                with self.subTest(break_minutes=config.session_gap_minutes, docs=[m.document_id for m in materials]):
                     result = plan_schedule(context(materials, availability), config)
                     for p in result.proposals:
                         deadline = next(m.deadline for m in materials if m.document_id == p.document_id)
@@ -143,13 +142,6 @@ class DeadlineTests(ScheduleAssertions, unittest.TestCase):
                             self.assertLess(day_of(p.scheduled_start), date.fromisoformat(deadline), p)
                     self.assertEqual(sum(r["shortfall_minutes"] for r in deadline_risks(result)),
                                      result.capacity.shortfall_minutes)
-
-    def test_deadline_priority_still_front_loads_deadlined_materials(self):
-        materials = [material(make_state("a"), "2026-10-09"), material(make_state("b"))]
-        result = plan_schedule(context(materials, EVENINGS), config_from({**DEFAULTS, "strategy": "deadline_priority"}))
-        # As soon as possible (unchanged): learning done Mon-Tue (summary + flashcards in one combined
-        # session on Monday), final review just before Oct 9.
-        self.assertEqual(days_of(result, "a"), [date(2026, 9, 28), date(2026, 9, 29), date(2026, 10, 7)])
 
 
 if __name__ == "__main__":

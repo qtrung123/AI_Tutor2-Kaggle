@@ -57,10 +57,10 @@ class DurationAndBreakTests(ScheduleAssertions, unittest.TestCase):
         lengths = {("final_review" if p.reason.code == "final_review" else p.activity_type): p.duration_minutes
                    for p in new.proposals}
         self.assertEqual(lengths, {"summary": 45, "flashcards": 20, "quiz": 35, "final_review": 45})
-        # A moderate score brings a weak-topic (spaced) review and a retry quiz.
-        weak = self.schedule([material(make_state("stats", summary=True, cards=20, percentage=60.0))])
+        # A score below 60% brings a review, flashcard practice and a 30-minute quiz retry.
+        weak = self.schedule([material(make_state("stats", summary=True, cards=20, percentage=40.0))])
         self.assertEqual({p.activity_type: p.duration_minutes for p in weak.proposals},
-                         {"review": 30, "flashcards": 20, "quiz_retry": 35})
+                         {"review": 30, "flashcards": 20, "quiz_retry": 30})
 
     def test_durations_do_not_depend_on_document_size(self):
         small, large = make_state("s", chunks=2, cards=4), make_state("l", chunks=200, cards=300)

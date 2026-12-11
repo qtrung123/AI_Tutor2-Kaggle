@@ -21,8 +21,8 @@ from datetime import date, datetime, timedelta
 
 from backend.study_combined_sessions import activity_key, activity_types, in_flight_activities, keeps_single_sessions
 from backend.study_time import free_minutes_by_date, to_hhmm
-from backend.study_scheduler import DEFAULT_CONFIG, select_candidates
-from backend.study_scheduler_contracts import REASON_FINAL_REVIEW, ProposedSession
+from backend.study_scheduler import DEFAULT_CONFIG, after_quiz_followups, planned_before_quiz, select_candidates
+from backend.study_scheduler_contracts import REASON_FINAL_REVIEW, CandidateActivity, ProposedSession, SchedulingReason
 from backend.study_session_duration import MIN_SESSION_MINUTES
 
 PLACEMENT_STEP_MINUTES = 15
@@ -268,7 +268,11 @@ def live_candidates(context, plan_sessions: list[dict], config=None) -> list[dic
     """The scheduler's current candidate activities for each material of a confirmed plan that no
     scheduled / in-progress session of that document and activity already covers (a combined
     session covers a combined candidate of the same two activities). A final review that a quiz in
-    its window already covers is left out, exactly as the scheduler leaves it out."""
+    its window already covers is left out, exactly as the scheduler leaves it out.
+
+    A document whose sessions were planned BEFORE its latest quiz only offers that quiz's missing
+    follow-ups (study_scheduler.after_quiz_followups: a Review and a Quiz Retry below 60%, nothing
+    from 60%), the same suggestions the quiz_completed adaptation makes."""
     covered: dict = {}
     for session in plan_sessions:
         if session["status"] in ("scheduled", "in_progress"):
@@ -287,6 +291,16 @@ def live_candidates(context, plan_sessions: list[dict], config=None) -> list[dic
         own = [s for s in plan_sessions if s["document_id"] == material.document_id]
         if config is not None and keeps_single_sessions(own):
             rules = replace(config, combine_sessions=False)   # an older plan keeps single-activity suggestions
+        if planned_before_quiz(material, own):
+            missing, _ = after_quiz_followups(material, own, context.now, context.utc_offset, rules or DEFAULT_CONFIG)
+            for step in missing:
+                candidate = CandidateActivity(material.document_id, step.activity_type,
+                                              SchedulingReason(step.reason_code, step.message, dict(step.metadata)),
+                                              artifact_id=step.artifact_id, estimated_minutes=step.duration,
+                                              deadline=material.deadline)
+                found.append({"candidate_key": candidate_key(material.document_id, candidate.key, 0),
+                              "candidate": candidate, "title": material.state.title})
+            continue
         final_covered = _final_review_covered(own, material.deadline, context.availability, rules)
         material = planning_material(material, own)
         for candidate in select_candidates(material, context.now, utc_offset=context.utc_offset,

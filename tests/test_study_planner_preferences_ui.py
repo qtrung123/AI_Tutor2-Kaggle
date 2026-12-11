@@ -15,10 +15,10 @@ from tests.test_study_planner_calendar_drag_ui import MOCK as DRAG_MOCK
 from tests.test_study_planner_calendar_ui import run_at_width
 
 MOCK = DRAG_MOCK + r"""
-const PREF_DEFAULTS = {daily_target_minutes: 90, break_minutes: 20, strategy: "balanced",
-  durations: {summary: 45, flashcards: 20, quiz: 35, quiz_retry: 35, review: 30, written_quiz: 20, final_review: 45, light_review: 20}};
+const PREF_DEFAULTS = {daily_target_minutes: 90, break_minutes: 20,
+  durations: {summary: 45, flashcards: 20, quiz: 35, quiz_retry: 30, review: 30, written_quiz: 20, final_review: 45}};
 const PREF_OPTIONS = {daily_target_minutes: [60, 90, 120, 180], break_minutes: [5, 10, 15, 20, 30],
-  strategy: ["balanced", "finish_early", "deadline_priority"], durations: Object.keys(PREF_DEFAULTS.durations),
+  durations: Object.keys(PREF_DEFAULTS.durations),
   min_session_minutes: 20, max_session_minutes: 180, duration_step_minutes: 5};
 Object.assign(window.__planner, {prefs: null, prefCalls: [], prefsReject: null, editCalls: []});
 const prefsBaseFetch = window.fetch;
@@ -77,7 +77,8 @@ const noOverflow = () => document.documentElement.scrollWidth <= window.innerWid
 const form = () => $("pcal-prefs-form");
 const panel = () => ({open: getComputedStyle($("pcal-prefs-rail")).display !== "none",
   daily: form().querySelector("#pcal-pref-daily")?.value, pause: form().querySelector("#pcal-pref-break")?.value,
-  strategy: form().querySelector('input[name="pcal-pref-strategy"]:checked')?.value,
+  strategyControls: form().querySelectorAll('input[name="pcal-pref-strategy"]').length
+    + (/strategy|Finish Early|Deadline Priority/i.test(form().textContent) ? 1 : 0),
   summary: form().querySelector('input[data-activity="summary"]')?.value,
   error: form().querySelector(".pcal-prefs-error")?.hidden === false ? form().querySelector(".pcal-prefs-error").textContent : null,
   status: form().querySelector(".pcal-prefs-status")?.textContent || "",
@@ -102,7 +103,6 @@ const editForm = () => $("pcal-popover").querySelector(".pcal-edit-form");
   // 2. A too-short length is caught before anything is sent.
   setValue(form().querySelector("#pcal-pref-daily"), "120");
   setValue(form().querySelector("#pcal-pref-break"), "10");
-  form().querySelector('input[name="pcal-pref-strategy"][value="finish_early"]').click();
   setValue(form().querySelector('input[data-activity="summary"]'), "15");
   form().querySelector(".pcal-prefs-save").click(); await sleep(150);
   out.tooShort = {...panel(), puts: P.prefCalls.filter((c) => c.method === "PUT").length};
@@ -183,7 +183,7 @@ class PreferencesAssertions:
         self.assertEqual(self.out["errors"], [])
 
     def test_defaults_are_shown(self):
-        self.assertEqual(self.out["defaults"], {"open": True, "daily": "90", "pause": "20", "strategy": "balanced",
+        self.assertEqual(self.out["defaults"], {"open": True, "daily": "90", "pause": "20", "strategyControls": 0,
                                                 "summary": "45", "error": None, "status": "Using the defaults.", "invalid": []})
         self.assertEqual(self.out["toggleExpanded"], "true")
 
@@ -195,16 +195,17 @@ class PreferencesAssertions:
 
     def test_save_sends_every_choice_and_refreshes_the_suggestions(self):
         saved = self.out["saved"]
-        self.assertEqual({k: saved["put"][k] for k in ("daily_target_minutes", "break_minutes", "strategy")},
-                         {"daily_target_minutes": 120, "break_minutes": 10, "strategy": "finish_early"})
+        self.assertEqual({k: saved["put"][k] for k in ("daily_target_minutes", "break_minutes")},
+                         {"daily_target_minutes": 120, "break_minutes": 10})
+        self.assertNotIn("strategy", saved["put"])   # Balanced is not a choice any more
         self.assertEqual(saved["put"]["durations"]["summary"], 60)
         self.assertEqual(saved["status"], "Saved. The suggested plan is updated.")
         self.assertGreaterEqual(saved["previewsAfterSave"], 1)
 
     def test_saved_values_survive_a_reload(self):
         reloaded = self.out["reloaded"]
-        self.assertEqual({k: reloaded[k] for k in ("daily", "pause", "strategy", "summary")},
-                         {"daily": "120", "pause": "10", "strategy": "finish_early", "summary": "60"})
+        self.assertEqual({k: reloaded[k] for k in ("daily", "pause", "summary")},
+                         {"daily": "120", "pause": "10", "summary": "60"})
 
     def test_server_refusal_is_shown_next_to_the_field(self):
         refused = self.out["refused"]
@@ -213,8 +214,8 @@ class PreferencesAssertions:
 
     def test_reset_returns_to_the_defaults(self):
         reset = self.out["reset"]
-        self.assertEqual((reset["deletes"], reset["daily"], reset["pause"], reset["strategy"], reset["summary"]),
-                         (1, "90", "20", "balanced", "45"))
+        self.assertEqual((reset["deletes"], reset["daily"], reset["pause"], reset["summary"]),
+                         (1, "90", "20", "45"))
         self.assertEqual(reset["status"], "Back to the defaults.")
 
     def test_edit_form_validates_and_saves_a_manual_change(self):

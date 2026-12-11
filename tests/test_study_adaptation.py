@@ -73,60 +73,112 @@ class AdaptationAssertions:
 
 
 class QuizTriggerTests(AdaptationAssertions, unittest.TestCase):
-    def test_low_score_pulls_practice_earlier_and_adds_one_retry(self):
-        mkt = fx.material(fx.make_state("mkt", "Marketing", summary=True, cards=10, percentage=40,
-                                        completed_at=QUIZ_THIS_MORNING))
+    """A plan made BEFORE the quiz: the score only ever adds the missing Review / Quiz Retry (< 60%),
+    or nothing (>= 60%). Planned sessions are never moved or cancelled because of a score."""
+
+    def low(self, **extra):
+        return fx.material(fx.make_state("mkt", "Marketing", summary=True, cards=10, percentage=40,
+                                         completed_at=QUIZ_THIS_MORNING), **extra)
+
+    def assert_nothing_existing_changed(self, result, sessions):
+        self.assertEqual((result.moved, result.cancelled), ((), ()))
+        self.assertEqual(result.unchanged_count, sum(1 for s in sessions if s["status"] == "scheduled"
+                                                     and s["scheduled_start"] >= NOW.isoformat()))
+
+    def test_low_score_adds_one_review_then_one_retry_and_keeps_everything(self):
+        mkt = self.low()
         sessions = [session("done", "mkt", "quiz", "2026-09-24T10:00:00", 30, status="completed"),
                     session("cards", "mkt", "flashcards", "2026-09-28T18:00:00", 10, reason="review_due")]
         result = propose(quiz_done("mkt"), [mkt], sessions)
-        self.assertEqual([(m.session_id, m.to_start) for m in result.moved], [("cards", "2026-09-25T18:00:00")])
-        # The planned flashcard practice (kept, with its own 10 minutes) is the weak-topic review; the
-        # flashcard recall practice goes to the next day rather than the same one, and the quiz retry
-        # a day after that.
-        self.assertEqual([(a.activity_type, a.scheduled_start, a.reason_code) for a in result.added],
-                         [("flashcards", "2026-09-26T18:00:00", "retrieval_practice"),
-                          ("quiz_retry", "2026-09-27T18:00:00", "low_quiz_score")])
+        # Review today (30 minutes), the retry (30 minutes) the next day, after the review.
+        self.assertEqual([(a.activity_type, a.scheduled_start, a.duration_minutes, a.reason_code) for a in result.added],
+                         [("review", "2026-09-24T18:00:00", 30, "low_quiz_score"),
+                          ("quiz_retry", "2026-09-25T18:00:00", 30, "low_quiz_score")])
         self.assertEqual(result.added[1].artifact_id, "q-mkt")
-        self.assertEqual((result.cancelled, result.significance, result.unchanged_count), ((), "large", 0))
+        self.assert_nothing_existing_changed(result, sessions)
         self.assert_rules(result, sessions, [mkt])
 
-    def test_low_score_keeps_good_sessions_and_cancels_a_duplicate_retry(self):
-        mkt = fx.material(fx.make_state("mkt", "Marketing", summary=True, cards=10, percentage=40,
-                                        completed_at=QUIZ_THIS_MORNING))
-        sessions = [session("cards", "mkt", "flashcards", "2026-09-25T18:00:00", 10, reason="low_quiz_score"),
-                    session("written", "mkt", "written_quiz", "2026-09-25T18:20:00", 15, reason="retrieval_practice"),
-                    session("retry1", "mkt", "quiz_retry", "2026-09-26T18:00:00", 20, reason="low_quiz_score"),
-                    session("retry2", "mkt", "quiz_retry", "2026-09-27T18:00:00", 20, reason="low_quiz_score")]
+    def test_an_existing_review_after_the_quiz_is_reused_and_the_retry_follows_it(self):
+        mkt = self.low()
+        sessions = [session("review", "mkt", "review", "2026-09-26T18:00:00", 45, reason="final_review")]
         result = propose(quiz_done("mkt"), [mkt], sessions)
-        self.assertEqual((result.added, result.moved), ((), ()))
-        self.assertEqual([c.session_id for c in result.cancelled], ["retry2"])
-        self.assertEqual(result.unchanged_count, 3)
-        # Applying the proposal and asking again changes nothing more: no duplicate retries.
-        applied = [s for s in sessions if s["session_id"] != "retry2"]
-        again = propose(quiz_done("mkt"), [mkt], applied)
-        self.assertEqual((again.added, again.moved, again.cancelled, again.unchanged_count), ((), (), (), 3))
-
-    def test_high_score_pushes_review_out_and_drops_the_retry(self):
-        mkt = fx.material(fx.make_state("mkt", "Marketing", summary=True, cards=10, percentage=90,
-                                        completed_at=QUIZ_THIS_MORNING))
-        sessions = [session("review", "mkt", "review", "2026-09-25T18:00:00", 10, reason="review_due"),
-                    session("retry", "mkt", "quiz_retry", "2026-09-27T18:00:00", 20, reason="review_due")]
-        result = propose(quiz_done("mkt"), [mkt], sessions)
-        self.assertEqual([(m.session_id, m.to_start) for m in result.moved], [("review", "2026-09-29T18:00:00")])
-        self.assertGreaterEqual(result.moved[0].to_start[:10], "2026-09-26")   # never the next day
-        self.assertEqual([c.session_id for c in result.cancelled], ["retry"])
-        self.assertEqual(result.added, ())
-        self.assert_rules(result, sessions, [mkt])
-
-    def test_medium_score_reviews_then_retries_later(self):
-        mkt = fx.material(fx.make_state("mkt", "Marketing", summary=True, cards=10, percentage=70,
-                                        completed_at=QUIZ_THIS_MORNING))
-        result = propose(quiz_done("mkt"), [mkt], [])
-        # 70% -> review in 2 days, flashcard recall practice as reinforcement, then a retry still 2 days after the review.
         self.assertEqual([(a.activity_type, a.scheduled_start) for a in result.added],
-                         [("review", "2026-09-26T18:00:00"), ("flashcards", "2026-09-27T18:00:00"),
-                          ("quiz_retry", "2026-09-28T18:00:00")])
+                         [("quiz_retry", "2026-09-27T18:00:00")])
+        self.assert_nothing_existing_changed(result, sessions)
+        self.assert_rules(result, sessions, [mkt])
+
+    def test_a_missing_review_goes_before_an_existing_retry(self):
+        mkt = self.low()
+        sessions = [session("retry", "mkt", "quiz_retry", "2026-09-26T18:00:00", 30, reason="low_quiz_score")]
+        result = propose(quiz_done("mkt"), [mkt], sessions)
+        self.assertEqual([(a.activity_type, a.scheduled_start) for a in result.added], [("review", "2026-09-24T18:00:00")])
+        self.assertLessEqual(result.added[0].scheduled_end, sessions[0]["scheduled_start"])
+        self.assert_nothing_existing_changed(result, sessions)
+
+    def test_no_duplicates_and_nothing_cancelled_when_both_are_planned(self):
+        mkt = self.low()
+        sessions = [session("review", "mkt", "review", "2026-09-25T18:00:00", 30, reason="low_quiz_score"),
+                    session("retry1", "mkt", "quiz_retry", "2026-09-26T18:00:00", 30, reason="low_quiz_score"),
+                    session("retry2", "mkt", "quiz_retry", "2026-09-27T18:00:00", 30, reason="low_quiz_score")]
+        result = propose(quiz_done("mkt"), [mkt], sessions)
+        self.assertEqual(result.change_count, 0)
+        self.assert_nothing_existing_changed(result, sessions)   # even the second retry stays: never auto-deleted
+        # A combined Flashcards + Quiz Retry session counts as the retry too.
+        combined = [session("review", "mkt", "review", "2026-09-25T18:00:00", 30),
+                    session("pair", "mkt", "flashcards", "2026-09-26T18:00:00", 35,
+                            steps=[{"activity_type": "flashcards", "duration_minutes": 15, "status": "pending"},
+                                   {"activity_type": "quiz_retry", "duration_minutes": 20, "status": "pending"}])]
+        self.assertEqual(propose(quiz_done("mkt"), [mkt], combined).change_count, 0)
+
+    def test_review_and_retry_from_before_the_quiz_or_already_done_are_not_reused(self):
+        mkt = self.low()
+        sessions = [session("old", "mkt", "review", "2026-09-24T09:00:00", 30, status="in_progress"),   # before 10:00
+                    session("done", "mkt", "quiz_retry", "2026-09-24T10:30:00", 30, status="completed"),
+                    session("missed", "mkt", "review", "2026-09-24T11:00:00", 30)]                          # over, not done
+        result = propose(quiz_done("mkt"), [mkt], sessions)
+        self.assertEqual([a.activity_type for a in result.added], ["review", "quiz_retry"])
         self.assertEqual((result.moved, result.cancelled), ((), ()))
+
+    def test_after_the_quiz_is_judged_in_the_learner_timezone(self):
+        # 10:00 UTC is 17:00 at UTC+7: a review started at 12:00 local came before the quiz there.
+        mkt = self.low()
+        sessions = [session("running", "mkt", "review", "2026-09-24T12:00:00", 30, status="in_progress")]
+        context = lambda offset: AdaptationContext(
+            trigger=quiz_done("mkt"), now=NOW, utc_offset=offset, materials=(mkt,), plan_sessions=tuple(sessions),
+            availability=EVENINGS, busy_sessions=busy_of(sessions))
+        at_utc = propose_adaptation(context(timedelta(0)))
+        at_plus_7 = propose_adaptation(context(timedelta(hours=7)))
+        self.assertEqual([a.activity_type for a in at_utc.added], ["quiz_retry"])
+        self.assertEqual([a.activity_type for a in at_plus_7.added], ["review", "quiz_retry"])
+
+    def test_passing_score_keeps_the_schedule_unchanged(self):
+        for percentage in (60, 75, 90):
+            mkt = fx.material(fx.make_state("mkt", "Marketing", summary=True, cards=10, percentage=percentage,
+                                            completed_at=QUIZ_THIS_MORNING))
+            sessions = [session("review", "mkt", "review", "2026-09-25T18:00:00", 10, reason="review_due"),
+                        session("retry", "mkt", "quiz_retry", "2026-09-27T18:00:00", 20, reason="review_due")]
+            for plan in (sessions, []):
+                result = propose(quiz_done("mkt"), [mkt], plan)
+                self.assertEqual((result.added, result.moved, result.cancelled), ((), (), ()), percentage)
+                self.assertEqual(result.unchanged_count, len(plan))
+                self.assertIn("stays as it is", result.reasons[0])
+
+    def test_what_does_not_fit_is_reported_without_rearranging(self):
+        # Only 18:00-18:40 on Thursdays and a deadline on Saturday: the review fits today, the retry does not.
+        mkt = self.low(deadline="2026-09-26")
+        tight = fx.weekly((3, "18:00", "18:40"))
+        sessions = [session("quiz", "mkt", "quiz", "2026-09-25T18:00:00", 35)]
+        result = propose(quiz_done("mkt"), [mkt], sessions, availability=tight)
+        self.assertEqual([a.activity_type for a in result.added], ["review"])
+        self.assert_nothing_existing_changed(result, sessions)
+        self.assertEqual([(w["code"], w["activity_type"]) for w in result.warnings],
+                         [("no_slot_before_deadline", "quiz_retry")])
+        self.assertIn("Your other sessions were kept as they are", result.warnings[0]["message"])
+        # No room for the review either: the retry is not proposed on its own (Review comes first).
+        full = propose(quiz_done("mkt"), [mkt], sessions, availability=tight,
+                       other_busy=(session("x", "other", "summary", "2026-09-24T18:00:00", 40),))
+        self.assertEqual(full.added, ())
+        self.assertEqual([w["activity_type"] for w in full.warnings], ["review", "quiz_retry"])
 
     def test_review_never_moves_past_the_deadline(self):
         mkt = fx.material(fx.make_state("mkt", "Marketing", summary=True, cards=10, percentage=90,
@@ -305,11 +357,10 @@ class RulesTests(AdaptationAssertions, unittest.TestCase):
     def test_significance_is_configurable(self):
         mkt = fx.material(fx.make_state("mkt", "Marketing", summary=True, cards=10, percentage=40,
                                         completed_at=QUIZ_THIS_MORNING))
-        sessions = [session("cards", "mkt", "flashcards", "2026-09-28T18:00:00", 10, reason="review_due")]
-        # Three changes: move the flashcards, add the Written Quiz and the retry.
-        self.assertEqual(propose(quiz_done("mkt"), [mkt], sessions).significance, "large")
-        lenient = AdaptationConfig(small_max_changes=3)
-        self.assertEqual(propose(quiz_done("mkt"), [mkt], sessions, config=lenient).significance, "small")
+        # Two changes (add the review and the retry) for one document: small by default.
+        self.assertEqual(propose(quiz_done("mkt"), [mkt], []).significance, "small")
+        strict = AdaptationConfig(small_max_changes=1)
+        self.assertEqual(propose(quiz_done("mkt"), [mkt], [], config=strict).significance, "large")
 
     def test_deterministic_regardless_of_input_order(self):
         mkt = fx.material(fx.make_state("mkt", "Marketing", summary=True, cards=10, percentage=40,

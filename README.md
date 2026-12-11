@@ -21,8 +21,8 @@ locally or on a Kaggle GPU. No cloud AI API is required.
 ### Personalized study planner
 
 - Study plans built from the learner's materials, deadlines and goals.
-- A schedule generated from weekly availability, a daily study target and session lengths, with
-  three strategies: balanced, finish early, or deadline priority.
+- A schedule generated from weekly availability, a daily study target and session lengths, always
+  balanced: sessions are spread evenly over the available days before each deadline.
 - A preview of the proposed schedule before it is confirmed.
 - Sessions can be started, completed step by step, skipped or rescheduled.
 - The plan adapts after a quiz, a missed session or a deadline change. For example, a low score

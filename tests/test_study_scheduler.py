@@ -14,8 +14,7 @@ from backend.document_study_state import (
 )
 from backend.study_planner_store import ACTIVITY_TYPES, SESSION_REASONS
 from backend.study_scheduler import (
-    DEFAULT_CONFIG, base_priority, estimate_duration, local_date, plan_schedule,
-    review_interval_days, select_candidates,
+    DEFAULT_CONFIG, base_priority, estimate_duration, local_date, plan_schedule, select_candidates,
 )
 from backend.study_scheduler_contracts import MaterialContext, SchedulingContext
 
@@ -83,8 +82,6 @@ class ScheduleAssertions:
             self.assertGreaterEqual(datetime.fromisoformat(proposal.scheduled_start), ctx.now)
             final = proposal.reason.code == "final_review"
             lengths = {DEFAULT_CONFIG.durations["final_review" if final else proposal.activity_type]}
-            if proposal.activity_type == "review" and not final:   # lighter spaced review after a strong score
-                lengths.add(DEFAULT_CONFIG.durations["light_review"])
             self.assertIn(proposal.duration_minutes, lengths, proposal)
             by_day[proposal.scheduled_start[:10]].append(proposal)
         for sessions in by_day.values():
@@ -132,13 +129,20 @@ class SchedulerUnitTests(ScheduleAssertions, unittest.TestCase):
         studied = replace(make_state("d", summary=True, cards=10), completed_activities=("flashcards", "summary"))
         self.assertEqual(self.kinds(studied), [("quiz", "new_material"), ("review", "review_due")])
         self.assertNotIn("written_quiz", {kind for kind, _ in self.kinds(make_state("d", cards=10, percentage=40.0))})
-        self.assertEqual(self.kinds(make_state("d", in_progress=True)), [("quiz", "quiz_in_progress")])
-        # Below 60%: a weak-topic review (never practice on flashcards that do not exist), then a retry.
-        self.assertEqual(self.kinds(make_state("d", percentage=40.0)), [
-            ("review", "low_quiz_score"), ("quiz_retry", "low_quiz_score")])
-        self.assertEqual(self.kinds(make_state("d", percentage=70.0)), [("review", "review_due"), ("quiz_retry", "review_due")])
-        # >= 80%: lighter spaced repetition -- a review when due, and a second one further out.
-        self.assertEqual(self.kinds(make_state("d", percentage=95.0)), [("review", "review_due"), ("review", "review_due")])
+        # No score yet, a quiz in progress: finish it, then the review.
+        self.assertEqual(self.kinds(make_state("d", in_progress=True)), [("quiz", "quiz_in_progress"), ("review", "review_due")])
+        # Below 60%: Review -> Flashcards (created when there is no set) -> Quiz Retry.
+        low = [("review", "low_quiz_score"), ("flashcards", "low_quiz_score"), ("quiz_retry", "low_quiz_score")]
+        for percentage in (0.0, 35.0, 59.9):
+            self.assertEqual(self.kinds(make_state("d", percentage=percentage)), low, percentage)
+        self.assertEqual(self.kinds(make_state("d", cards=10, percentage=40.0)), [
+            ("review", "low_quiz_score"), ("flashcards", "retrieval_practice"), ("quiz_retry", "low_quiz_score")])
+        # From 60%: Review -> Flashcards, no quiz retry -- the same for every passing score.
+        for percentage in (60.0, 70.0, 95.0):
+            self.assertEqual(self.kinds(make_state("d", percentage=percentage)),
+                             [("review", "review_due"), ("flashcards", "review_due")], percentage)
+            self.assertEqual(self.kinds(make_state("d", cards=10, percentage=percentage), "2026-10-10"),
+                             [("review", "review_due"), ("flashcards", "retrieval_practice")], percentage)
         self.assertEqual(self.kinds(make_state("d", percentage=95.0, planner_state="completed")), [])
         self.assertEqual(self.kinds(make_state("d", planner_state="completed"), "2026-10-10"), [("review", "final_review")])
         self.assertEqual(self.kinds(make_state("d"), "2026-09-20"), [])  # deadline already passed
@@ -155,38 +159,34 @@ class SchedulerUnitTests(ScheduleAssertions, unittest.TestCase):
 
     # -- 3/4. spaced review and durations -------------------------------------
 
-    def test_review_intervals(self):
-        cases = {0: 1, 49.9: 1, 50: 2, 74.9: 2, 75: 3, 84.9: 3, 85: 5, 100: 5}
-        for percentage, days in cases.items():
-            self.assertEqual(review_interval_days(percentage), days, percentage)
-
     def test_durations_are_activity_specific_and_independent_of_artifact_size(self):
         defaults = {activity: estimate_duration(activity) for activity in ACTIVITY_TYPES}
-        self.assertEqual(defaults, {"summary": 45, "flashcards": 20, "quiz": 35, "review": 30, "quiz_retry": 35,
+        self.assertEqual(defaults, {"summary": 45, "flashcards": 20, "quiz": 35, "review": 30, "quiz_retry": 30,
                                     "written_quiz": 20})
         self.assertEqual(estimate_duration("review", final=True), 45)
         for state in (make_state("d", chunks=4), make_state("d", chunks=40, cards=90), make_state("d", in_progress=True, questions=5)):
             self.assertEqual(estimate_duration("summary", state), 45)
             self.assertEqual(estimate_duration("quiz", state), 35)
 
-    def test_review_never_lands_after_deadline_and_final_review_precedes_it(self):  # noqa: D102
-        state = make_state("d", percentage=95.0)  # next spaced review would be 5 days out
+    def test_scored_plan_stays_before_the_deadline_without_a_final_review(self):  # noqa: D102
+        state = make_state("d", cards=20, percentage=95.0)
         result = plan_schedule(context([material(state, "2026-10-01")], every_day()))
-        self.assertTrue(result.proposals)
         for proposal in result.proposals:
             self.assertLess(day_of(proposal.scheduled_start), date(2026, 10, 1))
-        self.assertEqual([p.reason.code for p in result.proposals], ["final_review"])  # subsumes the late review
+        self.assertEqual([p.activity_type for p in result.proposals], ["review", "flashcards"])
+        self.assertNotIn("final_review", [p.reason.code for p in result.proposals])
 
-    def test_low_score_pulls_review_closer_than_high_score(self):
+    def test_scored_plans_start_with_the_review_and_retry_only_below_60(self):
         low = make_state("low", cards=20, percentage=40.0)
         high = make_state("high", cards=20, percentage=95.0)
         result = plan_schedule(context([material(low), material(high)], every_day()))
-        first = {doc: min(day_of(p.scheduled_start) for p in result.proposals if p.document_id == doc)
-                 for doc in ("low", "high")}
-        self.assertEqual(first["low"], MONDAY.date())                 # 1 day after yesterday's quiz
-        self.assertEqual(first["high"], date(2026, 10, 2))            # 5 days after, never next-day
-        retry = next(p for p in result.proposals if p.activity_type == "quiz_retry")
-        self.assertGreater(day_of(retry.scheduled_start), first["low"])
+        by_doc = {doc: sorted((p for p in result.proposals if p.document_id == doc), key=lambda p: p.scheduled_start)
+                  for doc in ("low", "high")}
+        self.assertEqual([p.activity_type for p in by_doc["low"]], ["review", "flashcards", "quiz_retry"])
+        self.assertEqual([p.activity_type for p in by_doc["high"]], ["review", "flashcards"])
+        self.assertEqual(day_of(by_doc["low"][0].scheduled_start), MONDAY.date())   # no spaced-interval wait
+        self.assertEqual(day_of(by_doc["high"][0].scheduled_start), MONDAY.date())
+        self.assertGreater(day_of(by_doc["low"][-1].scheduled_start), day_of(by_doc["low"][0].scheduled_start))
 
     # -- 5/6. capacity -----------------------------------------------------------
 
@@ -281,13 +281,14 @@ class FinalRetrievalTests(ScheduleAssertions, unittest.TestCase):
         self.assertLess(day_of(final.scheduled_start), date(2026, 10, 2))
         self.assertEqual(result.proposals[-1], final)
 
-    def test_final_review_is_still_required_when_the_quiz_was_long_before_the_window(self):
-        # A high score leaves only the final review, and no quiz happens inside its window:
-        # an unplaceable final review is a real shortfall, not silently "satisfied".
-        ctx = context([material(make_state("d", percentage=95.0), "2026-10-05")], weekly((0, "18:00", "19:00")))
+    def test_scored_plan_reports_what_does_not_fit_and_adds_no_final_review(self):
+        # One hour on Mondays only: the review fits, the flashcards (after a 20-minute break) do not.
+        ctx = context([material(make_state("d", cards=10, percentage=95.0), "2026-10-05")], weekly((0, "18:00", "19:00")))
         result = plan_schedule(ctx)
         self.assertEqual(result.capacity.status, "at_risk")
-        self.assertIn("final_review", [c.reason.code for c in result.capacity.unscheduled])
+        self.assertEqual([p.activity_type for p in result.proposals], ["review"])
+        self.assertEqual([c.activity_type for c in result.capacity.unscheduled], ["flashcards"])
+        self.assertNotIn("final_review", [c.reason.code for c in result.capacity.unscheduled])
 
 
 def fake_server_timezone(hours):
@@ -308,7 +309,7 @@ def fake_server_timezone(hours):
 
 
 class TimezoneTests(unittest.TestCase):
-    LOW = dict(cards=20, percentage=40.0)  # 1-day review interval: first session = completion date + 1
+    LOW = dict(cards=20, percentage=40.0)  # a scored plan starts with its review today
 
     def first_session_day(self, completed_at, now=MONDAY, utc_offset=UTC):
         state = make_state("d", completed_at=completed_at, **self.LOW)
@@ -324,17 +325,11 @@ class TimezoneTests(unittest.TestCase):
         self.assertEqual(local_date("garbage", UTC, MONDAY.date()), MONDAY.date())
         self.assertEqual(local_date(stamp, None, MONDAY.date()), date(2026, 9, 27))  # neutral UTC frame
 
-    def test_utc_plus_7_midnight_boundary(self):
-        # 20:30 UTC Sep 27 is 03:30 Mon Sep 28 at UTC+7 -> review due Tue; at UTC it is Sunday -> due Mon.
-        self.assertEqual(self.first_session_day("2026-09-27T20:30:00+00:00", utc_offset=timedelta(hours=7)),
-                         date(2026, 9, 29))
-        self.assertEqual(self.first_session_day("2026-09-27T20:30:00+00:00", utc_offset=UTC), date(2026, 9, 28))
-
-    def test_utc_minus_5_midnight_boundary(self):
-        # 03:00 UTC Sep 28 is 22:00 Sun Sep 27 at UTC-5 -> review due Mon; at UTC it is Monday -> due Tue.
-        self.assertEqual(self.first_session_day("2026-09-28T03:00:00+00:00", utc_offset=timedelta(hours=-5)),
-                         date(2026, 9, 28))
-        self.assertEqual(self.first_session_day("2026-09-28T03:00:00+00:00", utc_offset=UTC), date(2026, 9, 29))
+    def test_scored_plan_starts_on_the_learner_local_today_whatever_the_quiz_time(self):
+        # No spaced-interval wait any more: the quiz's own timestamp never shifts the first day.
+        for stamp in ("2026-09-27T20:30:00+00:00", "2026-09-28T03:00:00+00:00"):
+            for offset in (timedelta(hours=7), UTC, timedelta(hours=-5)):
+                self.assertEqual(self.first_session_day(stamp, utc_offset=offset), date(2026, 9, 28), (stamp, offset))
 
     def test_server_timezone_never_affects_an_explicit_offset(self):
         state = make_state("d", completed_at="2026-09-27T20:30:00+00:00", **self.LOW)
@@ -351,7 +346,7 @@ class TimezoneTests(unittest.TestCase):
     def test_aware_now_supplies_its_own_offset(self):
         stamp = "2026-09-27T20:30:00+00:00"
         aware_now = datetime(2026, 9, 28, 8, 0, tzinfo=timezone(timedelta(hours=7)))
-        self.assertEqual(self.first_session_day(stamp, now=aware_now, utc_offset=None), date(2026, 9, 29))
+        self.assertEqual(self.first_session_day(stamp, now=aware_now, utc_offset=None), date(2026, 9, 28))
         naive = plan_schedule(context([material(make_state("d", completed_at=stamp, **self.LOW))], every_day(),
                                       utc_offset=timedelta(hours=7)))
         aware = plan_schedule(context([material(make_state("d", completed_at=stamp, **self.LOW))], every_day(),
@@ -500,14 +495,15 @@ class GoldenScenarioTests(ScheduleAssertions, PlannerDatabaseMixin, unittest.Tes
         self.assertEqual((stats[1].activity_type, stats[1].reason.code), ("flashcards", "retrieval_practice"))
         self.assertEqual(stats[2].activity_type, "quiz_retry")
         self.assertGreater(day_of(stats[2].scheduled_start), day_of(stats[1].scheduled_start))
-        # High score avoids unnecessary next-day repetition; its spaced review comes days later.
+        # From 60%: a review, then flashcards -- no quiz retry and no extra final review.
         pbi = self.sessions["pbi"]
-        self.assertGreaterEqual(day_of(pbi[0].scheduled_start), MONDAY.date() + timedelta(days=4))
-        self.assertEqual(pbi[0].reason.code, "review_due")
+        self.assertEqual([(p.activity_type, p.reason.code) for p in pbi],
+                         [("review", "review_due"), ("flashcards", "retrieval_practice")])
+        self.assertTrue(all(day_of(p.scheduled_start) < date.fromisoformat(self.POWERBI) for p in pbi))
         self.assert_final_retrieval_before_deadlines(
-            {"mkt": self.MARKETING, "stats": self.STATISTICS, "pbi": self.POWERBI},
+            {"mkt": self.MARKETING, "stats": self.STATISTICS},
             # Statistics' retry lands in its final window (Sat): it is the final retrieval itself.
-            {"mkt": "quiz", "stats": "quiz_retry", "pbi": "final_review"},
+            {"mkt": "quiz", "stats": "quiz_retry"},
         )
 
     def test_golden_scenario_all_new_material(self):

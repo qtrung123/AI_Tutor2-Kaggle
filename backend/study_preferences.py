@@ -6,6 +6,10 @@ No saved row = the defaults below, which are exactly PLANNER_CONFIG: study_sched
 with combined sessions switched on (study_combined_sessions) -- so a learner who never opens the
 settings gets the planner's standard behaviour. Only choices the learner makes are stored; nothing
 here ever changes an existing session.
+
+Scheduling always uses the one Balanced strategy (sessions paced evenly over the available days);
+it is not a preference. A strategy saved by an older version (Finish Early, Deadline Priority) is
+ignored, so those learners simply get Balanced.
 """
 
 import json
@@ -17,7 +21,6 @@ from backend.study_session_duration import MIN_SESSION_MINUTES
 
 DAILY_TARGET_OPTIONS = (60, 90, 120, 180)
 BREAK_OPTIONS = (5, 10, 15, 20, 30)
-STRATEGIES = ("balanced", "finish_early", "deadline_priority")
 MAX_SESSION_MINUTES = 180
 DURATION_STEP_MINUTES = 5
 # Every per-activity length the scheduler uses for NEW sessions (SchedulerConfig.durations).
@@ -29,22 +32,10 @@ PLANNER_CONFIG = replace(DEFAULT_CONFIG, combine_sessions=True)
 DEFAULTS = {
     "daily_target_minutes": DEFAULT_CONFIG.daily_target_minutes,   # 90
     "break_minutes": DEFAULT_CONFIG.session_gap_minutes,           # 20
-    "strategy": "balanced",
     "durations": dict(DEFAULT_CONFIG.durations),
 }
-
-# How each strategy shapes the scheduler (on top of the learner's numbers):
-# - balanced: Task 2 distribution -- new material paced over the available days, one session per
-#   document per day while there is room (the default);
-# - finish_early: earliest-first, as soon as there is free time;
-# - deadline_priority: documents with a deadline are scheduled as early as possible with deadline
-#   urgency weighted higher; documents without one stay balanced.
-_STRATEGY_CONFIG = {
-    "balanced": {},
-    "finish_early": {"spread_sessions": False},
-    "deadline_priority": {"pace_deadline_materials": False, "weight_deadline": 0.55, "weight_review": 0.25,
-                          "weight_performance": 0.12, "weight_workload": 0.08},
-}
+# The study_preferences.strategy column (NOT NULL) is kept for existing rows; it is always written as this.
+STORED_STRATEGY = "balanced"
 
 
 class PreferencesError(ValueError):
@@ -69,7 +60,6 @@ def validate(values: dict) -> dict:
         raise PreferencesError(sorted(unknown)[0], f"Unknown preference: {sorted(unknown)[0]}.")
     daily = _choice(merged["daily_target_minutes"], DAILY_TARGET_OPTIONS, "daily_target_minutes", "Daily study target")
     _choice(merged["break_minutes"], BREAK_OPTIONS, "break_minutes", "Break between sessions")
-    _choice(merged["strategy"], STRATEGIES, "strategy", "Scheduling strategy")
     durations = merged["durations"]
     if not isinstance(durations, dict):
         raise PreferencesError("durations", "durations must map each activity to minutes.")
@@ -97,9 +87,11 @@ def get_preferences(owner_id: str) -> dict:
     row = study_planner_store.get_study_preferences(owner_id)
     if row is None:
         return {**DEFAULTS, "durations": dict(DEFAULTS["durations"]), "saved": False, "updated_at": None}
-    durations = {**DEFAULTS["durations"], **json.loads(row["durations_json"] or "{}")}
+    # A length saved for an activity the planner no longer schedules (e.g. the old "light_review") is dropped.
+    stored = json.loads(row["durations_json"] or "{}")
+    durations = {**DEFAULTS["durations"], **{key: value for key, value in stored.items() if key in DURATION_KEYS}}
     return {"daily_target_minutes": row["daily_target_minutes"], "break_minutes": row["break_minutes"],
-            "strategy": row["strategy"], "durations": durations, "saved": True, "updated_at": row["updated_at"]}
+            "durations": durations, "saved": True, "updated_at": row["updated_at"]}
 
 
 def save_preferences(owner_id: str, changes: dict) -> dict:
@@ -111,7 +103,7 @@ def save_preferences(owner_id: str, changes: dict) -> dict:
         changes = {**changes, "durations": {**base["durations"], **changes["durations"]}}
     values = validate({**base, **changes})
     study_planner_store.save_study_preferences(owner_id, values["daily_target_minutes"], values["break_minutes"],
-                                               values["strategy"], json.dumps(values["durations"], sort_keys=True))
+                                               STORED_STRATEGY, json.dumps(values["durations"], sort_keys=True))
     return get_preferences(owner_id)
 
 
@@ -125,8 +117,7 @@ def config_from(preferences: dict) -> SchedulerConfig:
     pair of sessions (heavy ones included) -- the choice is theirs, so it is never silently raised."""
     return replace(PLANNER_CONFIG, daily_target_minutes=preferences["daily_target_minutes"],
                    session_gap_minutes=preferences["break_minutes"], heavy_gap_minutes=preferences["break_minutes"],
-                   durations={**DEFAULT_CONFIG.durations, **preferences["durations"]},
-                   **_STRATEGY_CONFIG[preferences["strategy"]])
+                   durations={**DEFAULT_CONFIG.durations, **preferences["durations"]})
 
 
 def scheduler_config(owner_id: str) -> SchedulerConfig:
@@ -139,6 +130,6 @@ def scheduler_config(owner_id: str) -> SchedulerConfig:
 def options() -> dict:
     """The choices the settings UI offers (the single source for them)."""
     return {"daily_target_minutes": list(DAILY_TARGET_OPTIONS), "break_minutes": list(BREAK_OPTIONS),
-            "strategy": list(STRATEGIES), "durations": list(DURATION_KEYS),
+            "durations": list(DURATION_KEYS),
             "min_session_minutes": MIN_SESSION_MINUTES, "max_session_minutes": MAX_SESSION_MINUTES,
             "duration_step_minutes": DURATION_STEP_MINUTES}

@@ -3,9 +3,8 @@
 Learning states, from persisted data only:
 - no quiz yet               -> learn first (summary, flashcards), create a first quiz, then review;
 - quiz created, not taken   -> study what is not studied yet, the initial quiz, then review;
-- quiz < 60%                -> review of the missed questions, practice, quiz retry;
-- quiz 60-79%               -> review of the incorrect answers, then reassessment;
-- quiz >= 80%               -> lighter spaced repetition.
+- quiz < 60%                -> review, flashcards, quiz retry;
+- quiz >= 60%               -> review, flashcards (no retry, no further score tiers).
 Missing resources become explicit preparation steps; adaptation proposals are balanced like the initial plan. "Now" is Mon 2026-09-28 08:00
 (scheduler) / Thu 2026-09-24 12:00 (adaptation engine).
 """
@@ -105,63 +104,31 @@ class LearningStateTests(ScheduleAssertions, unittest.TestCase):
         steps = candidates(make_state("d", cards=20, percentage=40.0))
         self.assertEqual([(c.activity_type, c.reason.code, c.estimated_minutes) for c in steps],
                          [("review", "low_quiz_score", 30), ("flashcards", "retrieval_practice", 20),
-                          ("quiz_retry", "low_quiz_score", 35)])
+                          ("quiz_retry", "low_quiz_score", 30)])
         self.assertIn("review the questions you missed", steps[0].reason.message)
         self.assertEqual(steps[0].reason.metadata["percentage"], 40.0)
         self.assertEqual(steps[-1].artifact_id, "q-d")
 
-    # -- very weak score (< 40%): foundational relearning before reassessment (P1.2) ----------------
-    # Before, 17% got the same review -> written quiz -> retry as 59% (or only review -> retry
-    # without flashcards): never back to the summary before being assessed again.
-
-    def test_very_low_score_relearns_from_the_summary_before_practice_and_retry(self):
-        steps = candidates(make_state("d", summary=True, cards=20, percentage=17.0))
-        self.assertEqual([(c.activity_type, c.reason.code, c.estimated_minutes) for c in steps],
-                         [("summary", "low_quiz_score", 45), ("review", "low_quiz_score", 30),
-                          ("flashcards", "retrieval_practice", 20), ("quiz_retry", "low_quiz_score", 35)])
-        self.assertIn("relearn the foundations -- re-read the summary.", steps[0].reason.message)
-        self.assertNotIn("preparation", steps[0].reason.metadata)        # the summary already exists
-        self.assertEqual({c.reason.metadata["learning_stage"] for c in steps}, {"very_low_score"})
-        self.assertEqual(steps[-1].artifact_id, "q-d")
-
-    def test_very_low_score_without_resources_prepares_them_explicitly(self):
-        steps = candidates(make_state("d", percentage=17.0))   # no summary, no flashcards
-        self.assertEqual([(c.activity_type, c.reason.metadata.get("preparation")) for c in steps],
-                         [("summary", "generate_summary"), ("flashcards", "create_flashcards"), ("quiz_retry", None)])
-        self.assertNotIn("written_quiz", [c.activity_type for c in steps])   # needs a persisted set
-        only_summary = candidates(make_state("d", summary=True, percentage=17.0))
-        self.assertEqual([(c.activity_type, c.reason.metadata.get("preparation")) for c in only_summary],
-                         [("summary", None), ("flashcards", "create_flashcards"), ("quiz_retry", None)])
-        # Never a duplicate: one summary, one retry, no separate review that would reopen the summary.
-        self.assertEqual(Counter(c.activity_type for c in only_summary)["summary"], 1)
-        self.assertNotIn("review", [c.activity_type for c in only_summary])
-
-    def test_very_low_score_threshold_is_40(self):
-        for percentage, stage, first in ((0.0, "very_low_score", "summary"), (39.9, "very_low_score", "summary"),
-                                         (40.0, "low_score", "review"), (59.9, "low_score", "review")):
+    def test_every_score_below_60_follows_the_same_sequence(self):
+        # No separate "very low" tier any more: 0% and 59.9% get the same three steps.
+        for percentage in (0.0, 17.0, 39.9, 40.0, 59.9):
             with self.subTest(percentage=percentage):
-                head = candidates(make_state("d", summary=True, cards=10, percentage=percentage))[0]
-                self.assertEqual((head.activity_type, head.reason.metadata["learning_stage"]), (first, stage))
+                steps = candidates(make_state("d", summary=True, cards=10, percentage=percentage))
+                self.assertEqual([c.activity_type for c in steps], ["review", "flashcards", "quiz_retry"])
+                self.assertEqual({c.reason.metadata["learning_stage"] for c in steps}, {"low_score"})
 
-    def test_very_low_score_schedules_relearning_first_spaced_and_before_the_deadline(self):
+    def test_low_score_schedules_review_first_and_the_retry_on_a_later_day(self):
         ctx = context([material(make_state("d", summary=True, cards=10, percentage=17.0), "2026-10-09")], EVENINGS)
         result = plan_schedule(ctx)
         self.assert_well_formed(result, ctx)
         self.assertEqual(result.capacity.status, "on_track")
-        kinds = [p.activity_type for p in result.proposals]
-        self.assertEqual(kinds[:4], ["summary", "review", "flashcards", "quiz_retry"])
+        self.assertEqual([p.activity_type for p in result.proposals], ["review", "flashcards", "quiz_retry"])
         days = [day_of(p.scheduled_start) for p in result.proposals]
-        self.assertEqual(days[0], MONDAY.date())                     # due 1 day after yesterday's quiz
-        self.assertEqual(days, sorted(set(days)))                    # one per day, in order
-        for day in days:
-            self.assertLess(day, date(2026, 10, 9))
-        # Accepted sessions / Google busy time are worked around exactly as before.
-        busy = [{"scheduled_start": "2026-09-28T19:00:00", "scheduled_end": "2026-09-28T20:30:00", "status": "scheduled"}]
-        around = context([material(make_state("d", summary=True, cards=10, percentage=17.0))], EVENINGS, busy=busy)
-        moved = plan_schedule(around)
-        self.assert_well_formed(moved, around)
-        self.assertEqual([p.activity_type for p in moved.proposals],
-                         ["summary", "review", "flashcards", "quiz_retry"])
+        self.assertEqual(days[0], MONDAY.date())
+        self.assertGreater(days[2], days[1])
+        self.assertTrue(all(day < date(2026, 10, 9) for day in days))
+        # No final review is added after a scored plan.
+        self.assertNotIn("final_review", [p.reason.code for p in result.proposals])
 
     def test_every_learning_state_has_its_own_sequence(self):
         sequences = {
@@ -171,38 +138,30 @@ class LearningStateTests(ScheduleAssertions, unittest.TestCase):
             "summary + cards studied": (replace(make_state("d", summary=True, cards=10),
                                                 completed_activities=("flashcards", "summary")), ["quiz", "review"]),
             "quiz created": (with_quiz_created(make_state("d", summary=True)), ["summary", "quiz", "review"]),
-            "17%": (make_state("d", summary=True, cards=10, percentage=17.0),
-                    ["summary", "review", "flashcards", "quiz_retry"]),
+            "17%": (make_state("d", summary=True, cards=10, percentage=17.0), ["review", "flashcards", "quiz_retry"]),
             "45%": (make_state("d", cards=10, percentage=45.0), ["review", "flashcards", "quiz_retry"]),
-            "70%": (make_state("d", cards=10, percentage=70.0), ["review", "flashcards", "quiz_retry"]),
-            "90%": (make_state("d", percentage=90.0), ["review", "review"]),
+            "70%": (make_state("d", cards=10, percentage=70.0), ["review", "flashcards"]),
+            "90%": (make_state("d", percentage=90.0), ["review", "flashcards"]),
         }
         for name, (state, expected) in sequences.items():
             with self.subTest(state=name):
                 self.assertEqual([c.activity_type for c in candidates(state)], expected)
 
-    def test_moderate_score_reviews_incorrect_answers_then_reassesses(self):
-        steps = candidates(make_state("d", cards=20, percentage=70.0))
-        self.assertEqual([(c.activity_type, c.reason.code, c.estimated_minutes) for c in steps],
-                         [("review", "review_due", 30), ("flashcards", "retrieval_practice", 20),
-                          ("quiz_retry", "review_due", 35)])
-        self.assertIn("review the questions you got wrong", steps[0].reason.message)
-        self.assertEqual(steps[0].reason.metadata["learning_stage"], "moderate_score")
-
-    def test_strong_score_gets_lighter_spaced_repetition(self):
-        steps = candidates(make_state("d", cards=20, percentage=90.0))
-        self.assertEqual([(c.activity_type, c.estimated_minutes) for c in steps], [("review", 20), ("review", 20)])
-        self.assertNotIn("quiz_retry", [c.activity_type for c in steps])
+    def test_passing_score_reviews_then_practices_without_a_retry(self):
+        for percentage in (60.0, 70.0, 90.0):
+            with self.subTest(percentage=percentage):
+                steps = candidates(make_state("d", cards=20, percentage=percentage))
+                self.assertEqual([(c.activity_type, c.reason.code, c.estimated_minutes) for c in steps],
+                                 [("review", "review_due", 30), ("flashcards", "retrieval_practice", 20)])
+                self.assertEqual(steps[0].reason.metadata["learning_stage"], "passed_score")
         ctx = context([material(make_state("d", cards=20, percentage=90.0))], EVENINGS)
         result = plan_schedule(ctx)
         self.assert_well_formed(result, ctx)
-        days = [day_of(p.scheduled_start) for p in result.proposals]
-        self.assertGreaterEqual(days[0], MONDAY.date() + timedelta(days=4))     # spaced, not tomorrow
-        self.assertGreater(days[1], days[0] + timedelta(days=5))                # repetition further out
+        self.assertEqual(day_of(result.proposals[0].scheduled_start), MONDAY.date())   # no spaced-interval wait
 
-    def test_score_thresholds_are_60_and_80(self):
-        for percentage, stage in ((59.9, "low_score"), (60.0, "moderate_score"), (79.9, "moderate_score"),
-                                  (80.0, "strong_score")):
+    def test_score_threshold_is_60_only(self):
+        for percentage, stage in ((59.9, "low_score"), (60.0, "passed_score"), (79.9, "passed_score"),
+                                  (80.0, "passed_score")):
             with self.subTest(percentage=percentage):
                 first = candidates(make_state("d", percentage=percentage))[0]
                 self.assertEqual(first.reason.metadata["learning_stage"], stage)
@@ -219,11 +178,13 @@ class LearningStateTests(ScheduleAssertions, unittest.TestCase):
     def test_never_asks_for_resources_that_do_not_exist(self):
         for state in (make_state("d", percentage=40.0), make_state("d", percentage=70.0), make_state("d", percentage=95.0)):
             with self.subTest(percentage=state.quiz.latest_completed.percentage):
-                kinds = [c.activity_type for c in candidates(state)]
-                self.assertNotIn("flashcards", kinds)      # no set to practice
-        with_cards = [c.activity_type for c in candidates(make_state("d", cards=10, percentage=40.0))]
-        self.assertIn("flashcards", with_cards)            # recall practice with the existing set
-        self.assertNotIn("written_quiz", with_cards)       # the planner never creates written quizzes
+                cards = [c for c in candidates(state) if c.activity_type == "flashcards"]
+                # No set to practice: the flashcards step is an explicit "create flashcards" step.
+                self.assertEqual([c.reason.metadata.get("preparation") for c in cards], ["create_flashcards"])
+        with_cards = candidates(make_state("d", cards=10, percentage=40.0))
+        self.assertEqual([c.reason.metadata.get("preparation") for c in with_cards if c.activity_type == "flashcards"],
+                         [None])                         # recall practice with the existing set
+        self.assertNotIn("written_quiz", [c.activity_type for c in with_cards])
 
     # -- multiple documents and deadlines ------------------------------------------------------------
 
@@ -238,8 +199,8 @@ class LearningStateTests(ScheduleAssertions, unittest.TestCase):
         for p in result.proposals:
             first.setdefault(p.document_id, (p.activity_type, p.reason.metadata.get("learning_stage")))
         self.assertEqual(first, {"new": ("summary", "no_quiz"), "taken": ("summary", "quiz_not_attempted"),
-                                 "low": ("review", "low_score"), "mid": ("review", "moderate_score"),
-                                 "top": ("review", "strong_score")})
+                                 "low": ("review", "low_score"), "mid": ("review", "passed_score"),
+                                 "top": ("review", "passed_score")})
         self.assertEqual(max(Counter((p.document_id, p.scheduled_start[:10]) for p in result.proposals).values()), 1)
         self.assertEqual(plan_schedule(ctx), result)   # deterministic
 
@@ -276,20 +237,17 @@ class BalancedAdaptationTests(unittest.TestCase):
                                 plan_sessions=tuple(sessions), availability=tuple(availability), busy_sessions=busy)
         return propose_adaptation(ctx, config) if config else propose_adaptation(ctx)
 
-    def test_after_a_low_quiz_the_new_sessions_spread_over_different_days(self):
+    def test_after_a_low_quiz_review_and_retry_land_on_different_days(self):
         state = make_state("mkt", cards=10, percentage=40.0, completed_at=self.QUIZ_THIS_MORNING)
         result = self.propose(AdaptationTrigger("quiz_completed", document_id="mkt"), [material(state)], [])
         added = [(a.activity_type, a.scheduled_start[:10], a.duration_minutes) for a in result.added]
-        self.assertEqual(added, [("review", "2026-09-25", 30), ("flashcards", "2026-09-26", 20),
-                                 ("quiz_retry", "2026-09-27", 35)])
+        self.assertEqual(added, [("review", "2026-09-24", 30), ("quiz_retry", "2026-09-25", 30)])
 
-    def test_after_a_strong_quiz_only_light_spaced_reviews_are_added(self):
+    def test_after_a_strong_quiz_nothing_is_added_or_removed(self):
         state = make_state("mkt", cards=10, percentage=90.0, completed_at=self.QUIZ_THIS_MORNING)
         planned = [session("retry", "mkt", "quiz_retry", "2026-09-25T18:00:00", 35, reason="low_quiz_score")]
         result = self.propose(AdaptationTrigger("quiz_completed", document_id="mkt"), [material(state)], planned)
-        self.assertEqual([c.session_id for c in result.cancelled], ["retry"])        # no longer needed
-        self.assertEqual({(a.activity_type, a.duration_minutes) for a in result.added}, {("review", 20)})
-        self.assertGreaterEqual(min(a.scheduled_start for a in result.added), "2026-09-29")
+        self.assertEqual((result.added, result.moved, result.cancelled, result.unchanged_count), ((), (), (), 1))
 
     def test_new_material_after_a_deadline_change_is_paced_not_crammed(self):
         state = make_state("mkt")
@@ -319,15 +277,16 @@ class BalancedAdaptationTests(unittest.TestCase):
     def test_accepted_sessions_keep_their_length_and_google_busy_time_is_respected(self):
         state = make_state("mkt", cards=10, percentage=40.0, completed_at=self.QUIZ_THIS_MORNING)
         planned = [session("cards", "mkt", "flashcards", "2026-09-25T18:00:00", 15, reason="low_quiz_score")]
-        google = ({"busy": True, "date": "2026-09-26", "start_at": "18:00", "end_at": "21:00", "is_recurring": False,
+        google = ({"busy": True, "date": "2026-09-24", "start_at": "18:00", "end_at": "21:00", "is_recurring": False,
                    "day_of_week": None},)
         result = self.propose(AdaptationTrigger("quiz_completed", document_id="mkt"), [material(state)], planned,
                               availability=ADAPT_EVENINGS + google)
-        self.assertEqual((result.moved, result.cancelled), ((), ()))      # the 15-minute practice is the weak-topic review
+        self.assertEqual((result.moved, result.cancelled), ((), ()))      # the 15-minute practice stays as it is
         self.assertEqual(result.unchanged_count, 1)
-        self.assertNotIn("2026-09-26", [a.scheduled_start[:10] for a in result.added])
+        self.assertNotIn("2026-09-24", [a.scheduled_start[:10] for a in result.added])   # Google busy all evening
+        self.assertEqual([a.activity_type for a in result.added], ["review", "quiz_retry"])
         for a in result.added:
-            self.assertGreater(a.scheduled_start, "2026-09-25T18:15:00")
+            self.assertFalse(a.scheduled_start < "2026-09-25T18:15:00" and a.scheduled_end > "2026-09-25T18:00:00")
 
 
 class AdaptationApiTests(PlannerDatabaseMixin, unittest.TestCase):
@@ -358,7 +317,7 @@ class AdaptationApiTests(PlannerDatabaseMixin, unittest.TestCase):
             "trigger": {"kind": "quiz_completed", "document_id": "mkt"}, "utc_offset_minutes": 0,
             "local_now": "2026-09-24T12:00:00"}).json()
         self.assertEqual([(a["activity_type"], a["duration_minutes"]) for a in body["added"]],
-                         [("review", 30), ("quiz_retry", 35)])   # no flashcards exist: no flashcard practice
+                         [("review", 30), ("quiz_retry", 30)])   # only the missing Review and Quiz Retry
         self.assertIn("50%", body["added"][0]["message"])
         self.assertEqual(study_planner_store.list_sessions(self.alice, plan_id=self.plan["plan_id"]), [])   # preview only
 

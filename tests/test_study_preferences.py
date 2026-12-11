@@ -1,7 +1,7 @@
 """Study Preferences (per user, persisted) and manual scheduling control (Task 5).
 
 - GET/PUT/DELETE /api/planner/preferences: defaults until saved, validation, reload, per-user isolation;
-- the saved daily target, break, strategy and activity lengths are what Auto Plan, adaptation and
+- the saved daily target, break and activity lengths are what Auto Plan, adaptation and
   live candidates actually use -- saving never changes an existing session;
 - POST /api/planner/sessions/{id}/reschedule with target_start / duration_minutes: the learner's own
   date, time and length, validated against other sessions, Google Calendar busy time, availability
@@ -69,27 +69,38 @@ class PlannerApiCase(PlannerDatabaseMixin, unittest.TestCase):
 
 
 class PreferencesApiTests(PlannerApiCase):
+    def test_a_saved_length_for_the_removed_light_review_is_dropped(self):
+        # Saved before the planner stopped scheduling light spaced reviews: still loads and saves.
+        study_planner_store.save_study_preferences(self.alice, 90, 20, "balanced",
+                                                   '{"light_review": 25, "review": 40}')
+        prefs = self.client.get("/api/planner/preferences").json()
+        self.assertNotIn("light_review", prefs["durations"])
+        self.assertEqual(prefs["durations"]["review"], 40)
+        saved = self.put(break_minutes=15)
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertNotIn("light_review", saved.json()["durations"])
+
     def test_defaults_until_saved(self):
         prefs = self.client.get("/api/planner/preferences").json()
-        self.assertEqual({k: prefs[k] for k in ("daily_target_minutes", "break_minutes", "strategy", "saved")},
-                         {"daily_target_minutes": 90, "break_minutes": 20, "strategy": "balanced", "saved": False})
-        self.assertEqual(prefs["durations"], {"summary": 45, "flashcards": 20, "quiz": 35, "quiz_retry": 35, "review": 30,
-                                              "written_quiz": 20, "final_review": 45, "light_review": 20})
+        self.assertEqual({k: prefs[k] for k in ("daily_target_minutes", "break_minutes", "saved")},
+                         {"daily_target_minutes": 90, "break_minutes": 20, "saved": False})
+        self.assertNotIn("strategy", prefs)              # Balanced is not a choice
+        self.assertEqual(prefs["durations"], {"summary": 45, "flashcards": 20, "quiz": 35, "quiz_retry": 30, "review": 30,
+                                              "written_quiz": 20, "final_review": 45})
         self.assertEqual(prefs["options"]["daily_target_minutes"], [60, 90, 120, 180])
         self.assertEqual(prefs["options"]["break_minutes"], [5, 10, 15, 20, 30])
-        self.assertEqual(prefs["options"]["strategy"], ["balanced", "finish_early", "deadline_priority"])
+        self.assertNotIn("strategy", prefs["options"])
         # The planner's standard rules: the scheduler's defaults with combined sessions switched on.
         self.assertIs(study_preferences.scheduler_config(self.alice), study_preferences.PLANNER_CONFIG)
         self.assertEqual(replace(study_preferences.PLANNER_CONFIG, combine_sessions=False), DEFAULT_CONFIG)
 
     def test_save_reload_merge_and_reset(self):
-        saved = self.put(daily_target_minutes=120, break_minutes=10, strategy="finish_early",
-                         durations={"summary": 60, "quiz": 40})
+        saved = self.put(daily_target_minutes=120, break_minutes=10, durations={"summary": 60, "quiz": 40})
         self.assertEqual(saved.status_code, 200, saved.text)
         # A fresh session (as after a reload / a new login) reads the same values from the database.
         again = self.login("alice").get("/api/planner/preferences").json()
-        self.assertEqual({k: again[k] for k in ("daily_target_minutes", "break_minutes", "strategy", "saved")},
-                         {"daily_target_minutes": 120, "break_minutes": 10, "strategy": "finish_early", "saved": True})
+        self.assertEqual({k: again[k] for k in ("daily_target_minutes", "break_minutes", "saved")},
+                         {"daily_target_minutes": 120, "break_minutes": 10, "saved": True})
         self.assertEqual((again["durations"]["summary"], again["durations"]["quiz"], again["durations"]["flashcards"]), (60, 40, 20))
         # Only the fields sent change; durations merge per activity.
         merged = self.put(durations={"flashcards": 25}).json()
@@ -100,7 +111,7 @@ class PreferencesApiTests(PlannerApiCase):
 
     def test_invalid_values_are_refused_with_the_field_and_nothing_is_saved(self):
         cases = [({"daily_target_minutes": 75}, "daily_target_minutes"), ({"break_minutes": 25}, "break_minutes"),
-                 ({"strategy": "cram"}, "strategy"), ({"durations": {"summary": 15}}, "durations.summary"),
+                 ({"durations": {"summary": 15}}, "durations.summary"),
                  ({"durations": {"quiz": 42}}, "durations.quiz"), ({"durations": {"juggling": 30}}, "durations.juggling"),
                  ({"daily_target_minutes": 60, "durations": {"final_review": 75}}, "durations.final_review")]
         for body, field in cases:
@@ -152,23 +163,28 @@ class PreferencesAppliedTests(PlannerApiCase):
                     for items in days.values() for a, b in zip(items, items[1:])]
         self.assertIn(10, all_gaps)   # the learner's 10-minute break, not the 20-minute default
 
-    def test_strategy_changes_the_distribution(self):
-        self.evenings()
-        plan = self.plan(("mkt", None), ("stats", None), ("pbi", None))
-        balanced = self.preview(plan)["sessions"]
-        self.put(strategy="finish_early")
-        early = self.preview(plan)["sessions"]
-        self.assertGreater(len({s["scheduled_start"][:10] for s in balanced}), len({s["scheduled_start"][:10] for s in early}))
-        self.assertLess(max(s["scheduled_start"] for s in early), max(s["scheduled_start"] for s in balanced))
-
-    def test_deadline_priority_puts_deadlined_material_first(self):
+    def test_a_strategy_saved_earlier_is_ignored_and_balanced_is_used(self):
         self.evenings()
         plan = self.plan(("mkt", "2026-10-09"), ("stats", None))
-        balanced = [s for s in self.preview(plan)["sessions"] if s["document_id"] == "mkt" and s["reason"]["code"] != "final_review"]
-        self.put(strategy="deadline_priority")
-        priority = [s for s in self.preview(plan)["sessions"] if s["document_id"] == "mkt" and s["reason"]["code"] != "final_review"]
-        self.assertLess(max(s["scheduled_start"] for s in priority), max(s["scheduled_start"] for s in balanced))
-        self.assertTrue(all(s["scheduled_start"] < "2026-10-09" for s in priority))
+        balanced = self.preview(plan)["sessions"]
+        # A row saved by the old settings (Finish Early / Deadline Priority) loads and plans as Balanced.
+        for legacy in ("finish_early", "deadline_priority"):
+            with self.subTest(strategy=legacy):
+                study_planner_store.save_study_preferences(self.alice, 90, 20, legacy, "{}")
+                prefs = self.client.get("/api/planner/preferences")
+                self.assertEqual(prefs.status_code, 200, prefs.text)
+                self.assertNotIn("strategy", prefs.json())
+                self.assertEqual(study_preferences.scheduler_config(self.alice),
+                                 study_preferences.config_from(study_preferences.DEFAULTS))
+                self.assertEqual(self.preview(plan)["sessions"], balanced)
+                # Saving other settings works and stores Balanced.
+                self.assertEqual(self.put(break_minutes=20).status_code, 200)
+                self.assertEqual(study_planner_store.get_study_preferences(self.alice)["strategy"], "balanced")
+        # A page loaded before this change may still send a strategy: accepted and ignored.
+        old_client = self.put(strategy="finish_early", daily_target_minutes=120)
+        self.assertEqual(old_client.status_code, 200, old_client.text)
+        self.assertEqual(old_client.json()["daily_target_minutes"], 120)
+        self.assertEqual(study_planner_store.get_study_preferences(self.alice)["strategy"], "balanced")
 
     def test_saving_preferences_never_changes_accepted_sessions(self):
         self.evenings()
@@ -176,7 +192,7 @@ class PreferencesAppliedTests(PlannerApiCase):
         confirmed = self.client.post(f"/api/planner/plans/{plan['plan_id']}/confirm", json=BODY)
         self.assertEqual(confirmed.status_code, 201, confirmed.text)
         before = study_planner_store.list_sessions(self.alice, plan_id=plan["plan_id"])
-        self.put(daily_target_minutes=60, break_minutes=5, strategy="finish_early", durations={"summary": 30})
+        self.put(daily_target_minutes=60, break_minutes=5, durations={"summary": 30})
         self.assertEqual(study_planner_store.list_sessions(self.alice, plan_id=plan["plan_id"]), before)
 
     def test_adaptation_and_live_candidates_use_the_saved_lengths(self):
@@ -295,14 +311,16 @@ class ManualSessionEngineTests(unittest.TestCase):
         return propose_adaptation(ctx)
 
     def test_an_unneeded_manual_session_is_kept_not_cancelled(self):
-        state = make_state("mkt", cards=10, percentage=95.0, completed_at="2026-09-24T10:00:00+00:00")
+        # No quiz score: a quiz retry is not needed. A (confirmed) deadline change withdraws the
+        # automatic one but keeps the one the learner set by hand.
         sessions = [self.session("mine", "quiz_retry", "2026-09-25T18:00:00", 25, manual=True),
                     self.session("auto", "quiz_retry", "2026-09-26T18:00:00", 25)]
-        result = propose_adaptation(AdaptationContext(
-            trigger=AdaptationTrigger("quiz_completed", document_id="mkt"), now=self.NOW, utc_offset=timedelta(0),
-            materials=(material(state),), plan_sessions=tuple(sessions), availability=self.EVENINGS,
-            busy_sessions=tuple(sessions)))
+        result = self.propose(AdaptationTrigger("deadline_changed", document_id="mkt"), make_state("mkt"), sessions)
         self.assertEqual([c.session_id for c in result.cancelled], ["auto"])
+        # A quiz score never cancels anything, manual or not.
+        state = make_state("mkt", cards=10, percentage=95.0, completed_at="2026-09-24T10:00:00+00:00")
+        after_quiz = self.propose(AdaptationTrigger("quiz_completed", document_id="mkt"), state, sessions)
+        self.assertEqual((after_quiz.cancelled, after_quiz.moved, after_quiz.added), ((), (), ()))
 
     def test_availability_change_warns_about_a_manual_session_instead_of_moving_it(self):
         sessions = [self.session("mine", "summary", "2026-09-25T18:00:00", 45, manual=True),

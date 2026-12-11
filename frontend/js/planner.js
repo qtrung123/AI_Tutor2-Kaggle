@@ -999,6 +999,10 @@ async function plannerAdapt(planId, trigger, { prefix = "", quietErrors = true }
   // A newer answer for this plan replaces any proposal still waiting on the calendar.
   if (result && plannerAdaptReview?.planId === planId) plannerAdaptReview = null;
   if (result && plannerAdaptStale?.planId === planId) plannerAdaptStale = null;
+  // After a quiz, a Review / Quiz Retry that did not fit is reported, never forced into the plan.
+  const noRoom = trigger.kind === "quiz_completed"
+    ? (result?.warnings || []).map((warning) => warning.message).filter(Boolean)[0] || "" : "";
+  if (noRoom && !result?.requires_confirmation) showToast(noRoom);   // a review panel shows its own note
   if (result?.applied) {
     showToast(prefix ? `${prefix}. ${plannerAdaptationSummary(result)}` : plannerAdaptationSummary(result));
     await plannerRefreshSchedules();
@@ -2726,15 +2730,11 @@ function pcalOpenSessionPopover(kind, session, block) {
 // -- Study preferences panel ----------------------------------------------------------
 // The learner's own scheduling choices, saved per user (server: study_preferences). Auto Plan and
 // new suggestions use them; accepted and hand-edited sessions never change because of them.
+// Scheduling itself is always Balanced (sessions spread evenly over the available days): no choice.
 
-const PLANNER_STRATEGY_LABELS = {
-  balanced: ["Balanced", "Spread sessions evenly over your available days."],
-  finish_early: ["Finish Early", "Use the earliest free time first."],
-  deadline_priority: ["Deadline Priority", "Materials with a deadline go first; the others stay balanced."],
-};
 const PLANNER_DURATION_LABELS = {
   summary: "Summary (new material)", flashcards: "Flashcards", quiz: "Quiz", quiz_retry: "Quiz retry",
-  review: "Review", written_quiz: "Written quiz", final_review: "Final review", light_review: "Light spaced review",
+  review: "Review", written_quiz: "Written quiz", final_review: "Final review",
 };
 let plannerPreferences = null;
 
@@ -2771,21 +2771,6 @@ function pcalRenderPreferences() {
     prefs.daily_target_minutes, (value) => plannerFormatDuration(value));
   const pause = pcalPrefsSelect("pcal-pref-break", "Break between sessions", options.break_minutes,
     prefs.break_minutes, (value) => `${value} min`);
-  const strategy = pcalEl("fieldset", "pcal-prefs-group");
-  strategy.appendChild(pcalEl("legend", "pcal-prefs-label", "Scheduling strategy"));
-  options.strategy.forEach((value) => {
-    const [label, hint] = PLANNER_STRATEGY_LABELS[value] || [value, ""];
-    const option = pcalEl("label", "pcal-prefs-choice");
-    const radio = document.createElement("input");
-    radio.type = "radio";
-    radio.name = "pcal-pref-strategy";
-    radio.value = value;
-    radio.checked = prefs.strategy === value;
-    const text = pcalEl("span", "pcal-prefs-choice-text");
-    text.append(pcalEl("strong", "", label), pcalEl("small", "", hint));
-    option.append(radio, text);
-    strategy.appendChild(option);
-  });
   const lengths = pcalEl("fieldset", "pcal-prefs-group pcal-prefs-lengths");
   lengths.appendChild(pcalEl("legend", "pcal-prefs-label", "Session length for new sessions"));
   options.durations.forEach((activity) => {
@@ -2817,7 +2802,7 @@ function pcalRenderPreferences() {
   reset.disabled = !prefs.saved;
   reset.addEventListener("click", () => pcalSavePreferences(null, reset, error, status));
   actions.append(save, reset);
-  form.append(daily.field, pause.field, strategy, lengths, note, error, status, actions);
+  form.append(daily.field, pause.field, lengths, note, error, status, actions);
   form.onsubmit = (event) => {
     event.preventDefault();
     pcalSavePreferences(form, save, error, status);
@@ -2830,7 +2815,6 @@ function pcalReadPreferences(form, error) {
   const body = {
     daily_target_minutes: Number(form.querySelector("#pcal-pref-daily").value),
     break_minutes: Number(form.querySelector("#pcal-pref-break").value),
-    strategy: form.querySelector('input[name="pcal-pref-strategy"]:checked')?.value || "balanced",
     durations: {},
   };
   for (const input of form.querySelectorAll(".pcal-prefs-length input")) {

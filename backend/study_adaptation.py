@@ -8,18 +8,21 @@ Rules
 - Only future sessions (status 'scheduled', starting at/after now) of the affected documents can
   change. Completed / in-progress / skipped / missed / rescheduled rows and anything already
   under way are history: they are never touched and they keep occupying their time.
-- The steps a document still needs come from the scheduler itself (study_scheduler._build_steps,
-  i.e. the same state-based rules: low score -> review + quiz_retry, moderate -> review
-  + later retry, strong -> lighter review pushed out, final review before the deadline). Existing sessions
-  are matched to those steps first; only what no longer fits is moved, only what is missing is
-  added, and only what is truly obsolete is cancelled.
+- A completed quiz only ever ADDS (study_scheduler.after_quiz_followups): below 60% one Review and
+  one Quiz Retry, minus any review / retry already planned after the quiz, the Review first; at or
+  above 60% nothing changes. No session is moved or cancelled because of a score, and when a
+  follow-up does not fit the proposal says so instead of rearranging the plan. Its proposal always
+  waits for the learner to confirm it (study_plan_api_service.apply_adaptation).
+- For the other triggers the steps a document still needs come from the scheduler itself
+  (study_scheduler._build_steps). Existing sessions are matched to those steps first; only what no
+  longer fits is moved, only what is missing is added, and only what is truly obsolete is cancelled.
 - New/moved sessions stay inside the learner's availability, never overlap busy time (padded by
   the session gap), respect the daily comfortable capacity, heavy-session limits, per-document
   daily limits and day spacing between a document's steps, and never land after a deadline: a
   step that no longer fits before it becomes a warning instead.
-- Balanced like the initial plan (study_scheduler, Task 2): a session added or moved after a quiz,
-  a missed/skipped session or a deadline change prefers a day the document has no session on yet,
-  and after a quiz or a deadline change the document's remaining new-material steps are paced over
+- Balanced like the initial plan (study_scheduler, Task 2): a session added or moved after a
+  missed/skipped session or a deadline change prefers a day the document has no session on yet,
+  and after a deadline change the document's remaining new-material steps are paced over
   its spread window (until the final review window, the target date, or a week for flexible learning).
   These are preferences only: when nothing fits that way, the earliest valid slot is used as before.
 - A session the learner set by hand (manual_edit) is never moved, resized or cancelled here: it
@@ -35,7 +38,8 @@ from backend import study_combined_sessions as combined
 from backend.study_session_duration import at_least_minimum
 from backend.study_time import at_minute, end_minute, free_minutes_by_date, subtract_minute_interval, to_minutes
 from backend.study_scheduler import (
-    DEFAULT_CONFIG, SchedulerConfig, _build_steps, _Step, is_heavy, resolve_clock, spread_end, target_date,
+    DEFAULT_CONFIG, SchedulerConfig, _build_steps, _Step, after_quiz_followups, is_heavy, resolve_clock, spread_end,
+    target_date,
 )
 from backend.study_placement import planning_material
 from backend.study_scheduler_contracts import REASON_FINAL_REVIEW, REASON_RESCHEDULED, MaterialContext
@@ -51,9 +55,6 @@ class AdaptationConfig:
     # small = at most this many changes, all within at most this many documents; otherwise large.
     small_max_changes: int = 2
     small_max_documents: int = 1
-    # After a quiz, a review/retry session is kept only if it is due within this many days of the
-    # step's new earliest date (so a low score pulls practice EARLIER, a strong one pushes it out).
-    review_keep_tolerance_days: int = 1
     scheduler: SchedulerConfig = DEFAULT_CONFIG
 
 
@@ -261,14 +262,14 @@ def _matches(step: _Step, session: dict) -> bool:
         # A combined session is the step of the same two activities, and only that step.
         return step.key == combined.activity_key(session["activity_type"], session.get("steps"))
     if step.activity_type == "review" and step.kind == "review" and session["activity_type"] == "flashcards":
-        # Flashcard practice already planned is a valid review / spaced review: keep it.
+        # Flashcard practice already planned is a valid review: keep it.
         return session.get("reason") != REASON_FINAL_REVIEW
     if step.activity_type == "flashcards" and session["activity_type"] == "written_quiz":
         # A Written Quiz planned before recall practice moved to the flashcards still covers it.
         return True
     if step.activity_type != session["activity_type"]:
         return False
-    if step.activity_type == "review":   # a final review and a spaced review are different steps
+    if step.activity_type == "review":   # a final review and a regular review are different steps
         return (step.kind == "final") == (session.get("reason") == REASON_FINAL_REVIEW)
     return True
 
@@ -285,7 +286,7 @@ def _search_days(ready: date, latest: date, preferred: date | None) -> list[date
 
 
 def _reconcile_document(material: MaterialContext, steps: list[_Step], future: list[dict], calendar: _Calendar,
-                        outcome: _Outcome, *, can_add, cancel_unmatched: bool, strict_review_window: bool,
+                        outcome: _Outcome, *, can_add, cancel_unmatched: bool,
                         prefer_same_day: bool, replaces: dict | None, why: str,
                         config: AdaptationConfig, spread_until: date | None = None,
                         avoid_same_day: bool = False) -> tuple[set, set]:
@@ -300,7 +301,7 @@ def _reconcile_document(material: MaterialContext, steps: list[_Step], future: l
     unused = sorted(future, key=lambda s: (s["scheduled_start"], s["session_id"]))
     kept, touched = set(), set()
     last_date, last_end = None, None
-    paced = [step for step in steps if step.kind == "learn"]   # reviews keep their spaced-repetition dates
+    paced = [step for step in steps if step.kind == "learn"]   # reviews keep their own dates
     interval = 0
     if spread_until is not None and paced:
         start = max(calendar.now.date(), paced[0].earliest)
@@ -337,8 +338,6 @@ def _reconcile_document(material: MaterialContext, steps: list[_Step], future: l
             unused.remove(match)
             day = _day(match["scheduled_start"])
             keep_latest = latest if deadline else max(latest, day)
-            if strict_review_window and step.kind == "review":
-                keep_latest = min(keep_latest, ready + timedelta(days=config.review_keep_tolerance_days))
             valid = (ready <= day <= keep_latest and (last_end is None or match["scheduled_start"] >= last_end)
                      and calendar.within_availability(match["scheduled_start"], match["scheduled_end"])
                      and not calendar.overlaps(match["scheduled_start"], match["scheduled_end"], ignore=match["session_id"]))
@@ -438,6 +437,59 @@ def _place(calendar: _Calendar, document_id: str, activity: str, duration: int, 
     return None
 
 
+def _add_followups(material: MaterialContext, missing: list[_Step], existing: dict, calendar: _Calendar,
+                   outcome: _Outcome, config: SchedulerConfig) -> None:
+    """Propose the missing after-quiz Review / Quiz Retry in free time only: the Review before the
+    retry (before an existing retry, after an existing review), the retry on a later day when there
+    is room, else later the same day. Nothing that is planned moves; what does not fit becomes a
+    warning with a clear message, and a retry is never proposed without a review before it."""
+    title = material.state.title
+    deadline = material.deadline
+    review_end = existing["review"]["scheduled_end"] if "review" in existing else None
+    retry_start = existing["quiz_retry"]["scheduled_start"] if "quiz_retry" in existing else None
+    for step in missing:
+        minutes = at_least_minimum(step.duration)
+        if step.activity_type == "review":
+            slot = _first_slot(calendar, material.document_id, step.key, minutes, step.earliest, step.latest,
+                               after=None, before=retry_start)
+        else:
+            ready = max(step.earliest, _day(review_end)) if review_end else step.earliest
+            prefer = _day(review_end) + timedelta(days=step.gap_days) if review_end else None
+            slot = _first_slot(calendar, material.document_id, step.key, minutes, ready, step.latest,
+                               after=review_end, before=None, prefer_from=prefer)
+        if slot is None:
+            for left in missing[missing.index(step):]:
+                message = (f'No free time for a {_label(left.key)} session for "{title}"'
+                           + (f" before the deadline ({deadline})" if deadline else " in the next weeks")
+                           + ". Your other sessions were kept as they are: add available time, or drag it "
+                           "from the Study Queue.")
+                outcome.warnings.append({"code": "no_slot_before_deadline" if deadline else "no_available_slot",
+                                         "document_id": material.document_id, "activity_type": left.activity_type,
+                                         "message": message})
+                outcome.reasons.append(message)
+            return
+        outcome.added.append(AddedSession(material.document_id, step.activity_type, slot[0], slot[1], minutes,
+                                          step.reason_code, step.message, step.artifact_id))
+        outcome.reasons.append(f"Add: {step.message}")
+        calendar.occupy(material.document_id, step.key, *slot, minutes)
+        if step.activity_type == "review":
+            review_end = slot[1]
+
+
+def _first_slot(calendar: _Calendar, document_id: str, activity: str, duration: int, ready: date, latest: date, *,
+                after: str | None, before: str | None, prefer_from: date | None = None) -> tuple[str, str] | None:
+    """The earliest valid slot from `ready` through `latest` that starts at/after `after` and ends
+    by `before` -- days from `prefer_from` first when given."""
+    days = _search_days(max(ready, calendar.now.date()), latest, None)
+    if prefer_from is not None:
+        days = [d for d in days if d >= prefer_from] + [d for d in days if d < prefer_from]
+    for day in days:
+        slot = calendar.find_on(day, document_id, activity, duration, not_before=after)
+        if slot and (before is None or slot[1] <= before):
+            return slot
+    return None
+
+
 def _session_as_step(session: dict, deadline: date | None, horizon_end: date, today: date) -> _Step:
     latest = max(today, deadline - timedelta(days=1)) if deadline else max(horizon_end, _day(session["scheduled_start"]))
     parts = tuple((step["activity_type"], step["duration_minutes"], step.get("artifact_id"))
@@ -486,9 +538,9 @@ def propose_adaptation(context: AdaptationContext, config: AdaptationConfig = DE
         return steps
 
     def balanced(material: MaterialContext) -> bool:
-        """Study Preferences strategy: Finish Early never balances; Deadline Priority balances only
-        documents without a deadline."""
-        return scheduler.spread_sessions and (not material.deadline or scheduler.pace_deadline_materials)
+        """Every document is balanced (the planner's one strategy) unless the engine's earliest-first
+        switch is set (tests only)."""
+        return scheduler.spread_sessions
 
     def spread_until(material: MaterialContext, steps: list[_Step]) -> date | None:
         if not balanced(material):
@@ -507,14 +559,16 @@ def propose_adaptation(context: AdaptationContext, config: AdaptationConfig = DE
         if result is None:
             outcome.warnings.append({"code": "no_completed_quiz", "document_id": material.document_id})
         else:
-            why = f"latest quiz scored {result.percentage:g}%"
-            steps = steps_for(material)
-            _, changed = _reconcile_document(material, steps, by_document.get(material.document_id, []),
-                                             calendar, outcome, can_add=lambda step: True, cancel_unmatched=True,
-                                             strict_review_window=True, prefer_same_day=False, replaces=None, why=why,
-                                             config=config, spread_until=spread_until(material, steps),
-                                             avoid_same_day=balanced(material))
-            touched |= changed
+            own = [s for s in context.plan_sessions if s["document_id"] == material.document_id]
+            missing, existing = after_quiz_followups(material, own, now, utc_offset, scheduler)
+            if material.state.state_reason.code != "low_quiz_score":
+                outcome.reasons.append(f'Latest quiz on "{material.state.title}" scored {result.percentage:g}%: '
+                                       "your schedule stays as it is.")
+            elif not missing:
+                outcome.reasons.append(f'Latest quiz on "{material.state.title}" scored {result.percentage:g}%: '
+                                       "a review and a quiz retry are already planned.")
+            else:
+                _add_followups(material, missing, existing, calendar, outcome, scheduler)
 
     elif trigger.kind in ("session_missed", "session_skipped"):
         session = sessions.get(trigger.session_id)
@@ -545,8 +599,7 @@ def propose_adaptation(context: AdaptationContext, config: AdaptationConfig = DE
                 return True
 
             _, changed = _reconcile_document(material, steps, by_document.get(material.document_id, []), calendar,
-                                             outcome, can_add=can_add, cancel_unmatched=False,
-                                             strict_review_window=False, prefer_same_day=False, replaces=session,
+                                             outcome, can_add=can_add, cancel_unmatched=False, prefer_same_day=False, replaces=session,
                                              why=f"to make room after the {label} session", config=config,
                                              avoid_same_day=balanced(material))
             touched |= changed
@@ -564,7 +617,7 @@ def propose_adaptation(context: AdaptationContext, config: AdaptationConfig = DE
             steps = steps_for(material)
             _, changed = _reconcile_document(material, steps, by_document.get(material.document_id, []),
                                              calendar, outcome, can_add=lambda step: True, cancel_unmatched=True,
-                                             strict_review_window=False, prefer_same_day=True, replaces=None, why=why,
+                                             prefer_same_day=True, replaces=None, why=why,
                                              config=config, spread_until=spread_until(material, steps),
                                              avoid_same_day=balanced(material))
             touched |= changed
@@ -585,7 +638,7 @@ def propose_adaptation(context: AdaptationContext, config: AdaptationConfig = DE
                 continue
             steps = steps_for(material)
             _, changed = _reconcile_document(material, steps, [], calendar, outcome, can_add=lambda step: True,
-                                             cancel_unmatched=False, strict_review_window=False, prefer_same_day=False,
+                                             cancel_unmatched=False, prefer_same_day=False,
                                              replaces=None, why="new material", config=config,
                                              spread_until=spread_until(material, steps), avoid_same_day=balanced(material))
             touched |= changed
@@ -607,7 +660,7 @@ def propose_adaptation(context: AdaptationContext, config: AdaptationConfig = DE
                 continue
             steps = [_session_as_step(s, deadline, horizon_end, today) for s in items]
             _, changed = _reconcile_document(material, steps, items, calendar, outcome, can_add=lambda step: False,
-                                             cancel_unmatched=False, strict_review_window=False, prefer_same_day=True,
+                                             cancel_unmatched=False, prefer_same_day=True,
                                              replaces=None, why="its time is no longer available", config=config)
             touched |= changed
 

@@ -133,7 +133,7 @@ class PersistenceScenarios:
         started, changed = study_planner_store.transition_session(owner, confirmed["sessions"][0]["session_id"], "start")
         self.assertTrue(changed)
         study_preferences.save_preferences(owner, {"daily_target_minutes": 120, "break_minutes": 10,
-                                                   "strategy": "deadline_priority", "durations": {"summary": 60}})
+                                                   "durations": {"summary": 60}})
         study_planner_store.reschedule_session(owner, confirmed["sessions"][1]["session_id"], "2026-11-04T18:00:00",
                                                "2026-11-04T18:40:00", duration_minutes=40, manual=True)
         google_calendar_store.save_connection(owner, "encrypted-refresh-token", "calendar.events")
@@ -179,7 +179,7 @@ class PersistenceScenarios:
                          [("deadline", "2026-12-01", "2026-11-25")])
         preferences = study_preferences.get_preferences(owner)
         self.assertEqual((preferences["saved"], preferences["daily_target_minutes"], preferences["break_minutes"],
-                          preferences["strategy"], preferences["durations"]["summary"]), (True, 120, 10, "deadline_priority", 60))
+                          preferences["durations"]["summary"]), (True, 120, 10, 60))
         sessions = study_planner_store.list_sessions(owner, plan_id=saved["plan_id"])
         self.assertEqual([session["status"] for session in sessions], ["in_progress", "rescheduled", "scheduled"])
         self.assertEqual((sessions[2]["duration_minutes"], sessions[2]["manual_edit"]), (40, True))
