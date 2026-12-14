@@ -6,7 +6,9 @@ from pathlib import Path
 from typing import List
 
 from langchain_community.document_loaders import PyPDFLoader, TextLoader
+from langchain_core.documents import Document
 from langchain_text_splitters import RecursiveCharacterTextSplitter
+from pypdf import PdfReader
 
 from backend import document_storage, pdf_ocr, pdf_structure, perf_timing, vector_store, visual_cache_store
 from backend.auth_store import LEGACY_USER_ID
@@ -93,7 +95,65 @@ def _has_reliable_structure(documents) -> bool:
     return all(end - start >= MIN_MEANINGFUL_SPAN for start, end in zip(offsets, offsets[1:]))
 
 
-def load_pdf_pages(file_path: Path):
+# Plain extraction of some PDFs loses the spaces ("Hardwareandsoftwaredesigned"). A run of this many letters
+# is hardly ever one word; a page is damaged when such runs hold this share of its letters. The lecture PDFs
+# measured 0.64-0.95 on damaged pages and at most 0.22 on sound ones (code identifiers).
+GLUED_WORD_LETTERS = 20
+GLUED_PAGE_SHARE = 0.4
+MIN_GLUED_WORDS = 3
+# Layout spacing: pypdf's default (1.25) still joins some words ("ofthe"); on the damaged lecture pages this
+# value found all but 1 of 6,972 word gaps and added none.
+LAYOUT_SCALE_WEIGHT = 1.8
+MAX_SINGLE_LETTER_SHARE = 0.1   # above it, the layout text has split words into letters ("H a r d")
+_LETTER_RUN = re.compile(r"[^\W\d_]+")
+
+
+def _glued_words(text: str) -> tuple[float, int]:
+    """(share of the letters that sit in abnormally long runs, number of those runs)."""
+    runs = [len(run) for run in _LETTER_RUN.findall(text)]
+    glued = [length for length in runs if length >= GLUED_WORD_LETTERS]
+    return sum(glued) / max(1, sum(runs)), len(glued)
+
+
+def _has_glued_words(text: str) -> bool:
+    share, count = _glued_words(text)
+    return share >= GLUED_PAGE_SHARE and count >= MIN_GLUED_WORDS
+
+
+def _is_restored(plain: str, layout: str) -> bool:
+    """Same characters in the same order, nearly all glued words gone, and no words split into letters."""
+    runs = _LETTER_RUN.findall(layout)
+    return ("".join(layout.split()) == "".join(plain.split())
+            and _glued_words(layout)[0] <= _glued_words(plain)[0] / 4
+            and sum(len(run) == 1 for run in runs) <= MAX_SINGLE_LETTER_SHARE * sum(map(len, runs)))
+
+
+def _restore_lost_spaces(file_path: Path, documents) -> None:
+    """Replace the text of pages that lost their spaces with their layout extraction, page by page.
+
+    Layout text is used only when it has exactly the same characters in the same order (so reading order,
+    numbers and formulas cannot change, only spaces and line breaks) and nearly all glued words are gone.
+    Any other page, and any page whose layout extraction fails, keeps its plain text."""
+    damaged = [doc for doc in documents if _has_glued_words(doc.page_content)]
+    if not damaged:
+        return
+    restored = 0
+    try:
+        pages = PdfReader(str(file_path)).pages
+        for doc in damaged:
+            text = pages[doc.metadata["page"]].extract_text(
+                extraction_mode="layout", layout_mode_space_vertically=False, layout_mode_scale_weight=LAYOUT_SCALE_WEIGHT)
+            [layout] = _normalize_layout_text([Document(page_content=text)])
+            if _is_restored(doc.page_content, layout.page_content):
+                doc.page_content = layout.page_content
+                restored += 1
+    except Exception as error:   # an optional improvement: it must never fail an upload
+        print(f"Could not restore lost spaces ({type(error).__name__}): {file_path.name}")
+    perf_timing.count(spacing_restored_pages=restored)
+    print(f"Plain PDF extraction lost spaces on {len(damaged)} page(s); restored {restored}: {file_path.name}")
+
+
+def load_pdf_pages(file_path: Path, restore_spaces: bool = True):
     """Load PDF pages with explicit pypdf extraction modes.
 
     Plain extraction is used whenever it keeps heading lines. Some pypdf versions collapse a page's
@@ -101,6 +161,8 @@ def load_pdf_pages(file_path: Path):
     positions, so it replaces plain only when it keeps the text and yields a confident hierarchy.
     """
     documents = clean_documents(PyPDFLoader(str(file_path), extraction_mode="plain").load())
+    if restore_spaces:
+        _restore_lost_spaces(file_path, documents)
     if not documents or pdf_structure.detect_headings(documents):
         return documents
     perf_timing.count(layout_attempt=1)   # a second, full parse in layout mode
@@ -114,13 +176,13 @@ def load_pdf_pages(file_path: Path):
     return documents
 
 
-def load_single_file(file_path: Path):
+def load_single_file(file_path: Path, restore_spaces: bool = True):
     """Load one PDF or TXT file."""
     suffix = file_path.suffix.lower()
 
     if suffix == ".pdf":
         print(f"Loading PDF: {file_path.name}")
-        return load_pdf_pages(file_path)
+        return load_pdf_pages(file_path, restore_spaces)
 
     if suffix == ".txt":
         print(f"Loading TXT: {file_path.name}")
@@ -198,10 +260,10 @@ def has_source_vectors(vectorstore, owner_id: str, document_id: str) -> bool:
     return bool(result.get("ids"))
 
 
-def load_document_chunks(file_path: Path, owner_id: str, file_hash: str, use_ocr: bool = True):
+def load_document_chunks(file_path: Path, owner_id: str, file_hash: str, use_ocr: bool = True, restore_spaces: bool = True):
     """Load pages and split them into chunks carrying the document's ownership metadata."""
     with perf_timing.stage("parse"):
-        documents = clean_documents(load_single_file(file_path))
+        documents = clean_documents(load_single_file(file_path, restore_spaces))
     if use_ocr and file_path.suffix.lower() == ".pdf":
         documents = pdf_ocr.recover_scanned_pages(file_path, documents, owner_id, file_hash)
     for doc in documents:
@@ -213,6 +275,20 @@ def load_document_chunks(file_path: Path, owner_id: str, file_hash: str, use_ocr
         chunks = split_documents(documents) if documents else []
     perf_timing.count(pages=len(documents), chunks=len(chunks))
     return documents, chunks
+
+
+def rebuild_document_chunks(file_path: Path, owner_id: str, file_hash: str, chunk_count: int):
+    """The chunks of content that is already registered: its vectors are missing, or it was uploaded again
+    under another name.
+
+    Chunk ids are the file hash and a position, and saved quizzes refer to them, so the text must be split as
+    it was when the document was first indexed: without restored spaces for documents older than that repair.
+    The registered chunk count tells the two apart; when neither matches, the older text is kept."""
+    original = load_document_chunks(file_path, owner_id, file_hash, restore_spaces=False)
+    if len(original[1]) == chunk_count:
+        return original
+    restored = load_document_chunks(file_path, owner_id, file_hash)
+    return restored if len(restored[1]) == chunk_count else original
 
 
 def owner_vector_ids(owner_id: str, provenance_ids: list[str]) -> list[str]:
@@ -312,7 +388,13 @@ def index_files(file_paths: List[Path], owner_id: str = LEGACY_USER_ID):
             with perf_timing.stage("storage"):
                 stored_path = document_storage.upload(owner_id, file_path, file_hash) if durable else None
             try:
-                documents, chunks = load_document_chunks(file_path, owner_id, file_hash)
+                # The same content registered before, also under another name: both share their chunk ids.
+                same = [previous] if previous and previous["hash"] == file_hash else [
+                    info for info in indexed_files.values() if info["hash"] == file_hash]
+                if same:
+                    documents, chunks = rebuild_document_chunks(file_path, owner_id, file_hash, int(same[0].get("chunks") or 0))
+                else:
+                    documents, chunks = load_document_chunks(file_path, owner_id, file_hash)
 
                 if not documents:
                     print(f"No extractable text found in: {file_path.name}")
