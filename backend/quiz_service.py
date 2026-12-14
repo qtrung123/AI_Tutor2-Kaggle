@@ -34,6 +34,8 @@ from backend.quiz_units import (
     QUIZ_TOKENS_PER_QUESTION,
     QUIZ_UNUSED_CHARS_PER_QUESTION,
     QUIZ_TOTAL_DEADLINE_S,
+    CandidateRejected,
+    answer_is_stated,
     build_generation_prompt,
     build_study_units,
     candidate_target,
@@ -47,6 +49,7 @@ from backend.quiz_units import (
     output_schema_for,
     parse_candidates,
     public_unit,
+    repeats_card,
     select_context_units,
     select_questions,
     squash,
@@ -64,6 +67,7 @@ from backend.flashcard_quiz_service import (
     alternate_types,
     auto_question_count,
     build_document_question_mix,
+    current_document_cards,
     usable_flashcards,
 )
 from config import CHAT_MODEL, GENERATION_KEEP_ALIVE
@@ -170,6 +174,9 @@ def _repeats_mixed_question(question: dict, mix: dict) -> bool:
     meta = question.get("_meta") or {}
     if normalize_fill_blank_answer(meta.get("answer_text")) in mix["avoid_answers"]:
         return True
+    if any(repeats_card(question.get("question", ""), meta.get("answer_text", ""), front, back)
+           for front, back in mix.get("card_pairs", ())):
+        return True
     quote = squash(meta.get("quote") or "")
     return len(quote) >= 20 and any(quote in sentence or sentence in quote for sentence in mix["avoid_sentences"])
 
@@ -242,7 +249,7 @@ def _generate_quiz_from_units(
     # The quiz is a mix: multi_blank (Word Bank) questions and matching activities from the document's
     # flashcards (when it has any) are built first, without the model; the model writes only the
     # multiple choice questions that remain, from the document.
-    cards = usable_flashcards(owner_id, document["id"])
+    cards = current_document_cards(usable_flashcards(owner_id, document["id"]), chunks)
     count_mode = "auto" if question_count is None else "custom"
     if question_count is None:
         question_count = auto_question_count(units, cards)
@@ -407,6 +414,11 @@ def _generate_quiz_from_units(
                     raw, context_units, accepted, difficulty, len(accepted) + 1, scope_topic, candidate_counter,
                     language=language, distractor_bank=distractor_bank,
                 )
+                # A number or acronym written nowhere in the shown text is not an answer of this document.
+                meta = normalized["_meta"]
+                if not answer_is_stated(meta["answer_text"], context_units, normalized["question"], meta["quote"]):
+                    raise CandidateRejected(
+                        "grounding", "The correct answer is not stated in the provided context.", "answer_not_in_context")
             except (ValueError, TypeError, KeyError, AttributeError) as error:
                 category = getattr(error, "category", "structure")
                 validation_results["rejected"] += 1

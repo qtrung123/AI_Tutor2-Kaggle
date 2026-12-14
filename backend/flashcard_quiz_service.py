@@ -67,6 +67,8 @@ from backend.quiz_units import (
     _cloze_minor,
     _cloze_same_word,
     _fill_blank_answer_shape_ok,
+    _options_alike,
+    _stem_prefix_bag,
     content_tokens,
     flashcard_cloze,
     normalize_fill_blank_answer,
@@ -316,6 +318,22 @@ def _name_word_indexes(words: list) -> set[int]:
                                              or (index > 1 and capitalized[index - 1]))}
 
 
+_LIST_LINK = re.compile(r"[,;/&]|\b(?:and|or|và|hoặc)\b", re.IGNORECASE)
+_LIST_CONJUNCTION = re.compile(r"\b(?:and|or|và|hoặc)\b|&", re.IGNORECASE)
+
+
+def _same_list(text: str, first: re.Match, second: re.Match) -> bool:
+    """Two words of one enumeration ("share memory, files and signals"): blanked together they could
+    be filled in either order, but only one order would be graded correct."""
+    between = text[first.end():second.start()]
+    parts = _LIST_LINK.split(between)
+    if len(parts) < 2 or any(len(part.split()) > 2 for part in parts):
+        return False
+    # Commas alone also separate clauses: they make a list only when an "and" / "or" closes it.
+    return bool(_LIST_CONJUNCTION.search(between)
+                or re.match(r"(?:\W+\w+){0,3}?\W+(?:and|or|và|hoặc)\b", text[second.end():], re.IGNORECASE))
+
+
 def _multi_blank_from_sentence(text: str, avoid_keys: set[str], vocabulary: dict, rng: random.Random) -> dict | None:
     """Blank the most meaningful terms of `text`: blankable key words (not the sentence's first word,
     no digits, no function or everyday words, no name words) that the card front (`avoid_keys`) does
@@ -335,7 +353,9 @@ def _multi_blank_from_sentence(text: str, avoid_keys: set[str], vocabulary: dict
     for index in ranked:
         if len(chosen) == limit:
             break
-        if all(abs(index - other) >= 2 for other in chosen):   # never two adjacent blanks
+        # never two adjacent blanks, nor two items of one list
+        if all(abs(index - other) >= 2 and not _same_list(text, words[min(index, other)], words[max(index, other)])
+               for other in chosen):
             chosen.append(index)
     while len(chosen) >= MULTI_BLANK_MIN_BLANKS:
         blanked = text
@@ -439,7 +459,7 @@ def _matching_group_sizes(card_count: int) -> list[int]:
 
 def matching_groups(cards: list[dict]) -> list[list[dict]]:
     """Split cards (in the given order) into matching activities whose fronts and backs are all
-    distinct; a card that does not fit any activity is left out (it becomes a short answer)."""
+    distinct, rewordings included (two such backs would fit either prompt); a card that does not fit any activity is left out (it becomes a short answer)."""
     remaining = list(cards)
     groups = []
     for size in _matching_group_sizes(len(remaining)):
@@ -447,7 +467,7 @@ def matching_groups(cards: list[dict]) -> list[list[dict]]:
         for card in list(remaining):
             if len(group) == size:
                 break
-            if any(normalize_fill_blank_answer(card.get(side)) == normalize_fill_blank_answer(other.get(side))
+            if any(_options_alike(_clean(card.get(side)), _clean(other.get(side)))
                    for other in group for side in ("front", "back")):
                 continue
             group.append(card)
@@ -471,13 +491,20 @@ def _matching_question(group: list[dict], question_id: int, rng: random.Random) 
     return {
         **_base_question(group[0], question_id),
         "question": f"{MATCHING_INSTRUCTION}\n{prompts}",
-        "options": [_clean(group[index].get("back")) for index in order],
+        "options": _labelled([_clean(group[index].get("back")) for index in order]),
         "question_type": "matching",
         "correct_answer": ",".join(letters),
         "correct_answers": letters,
         "explanation": "Pairs from your flashcards.",
         "source_chunk_ids": sources,
     }
+
+
+def _labelled(options: list[str]) -> list[str]:
+    """Options with their letter, like the model's. An unlabelled "A process ..." or "C is ..." would
+    lose its first word to the label stripping of quiz_store, and the Quiz Player reads an option's
+    first character as its letter."""
+    return [f"{'ABCD'[index]}. {option}" for index, option in enumerate(options)]
 
 
 def _base_question(card: dict, question_id: int) -> dict:
@@ -539,10 +566,20 @@ def _multi_blank_question(card: dict, question_id: int, built: dict) -> dict:
     }
 
 
+def _may_also_answer(card: dict, other: dict) -> bool:
+    """Could `other`'s answer also be right for `card`'s question? It is the same answer reworded, or
+    `other` is about everything the question asks about ("What is a mutex?" / "What does a mutex
+    protect?": its answer is a true statement about a mutex too)."""
+    if _options_alike(_clean(card.get("back")), _clean(other.get("back"))):
+        return True
+    asked = _stem_prefix_bag(_clean(card.get("front")))
+    return bool(asked) and asked <= _stem_prefix_bag(f"{other.get('front') or ''} {other.get('back') or ''}")
+
+
 def card_choice(card: dict, cards: list[dict], rng: random.Random) -> dict | None:
     """A single_choice question from one card, or None: its front as the stem, its back among the
-    backs of three other cards (closest in length first). Needs three distinct
-    other backs short enough for an option."""
+    backs of three other cards (closest in length first). Needs three distinct other backs short
+    enough for an option that could not be right too (_may_also_answer)."""
     answer = _clean(card.get("back"))
     if not _clean(card.get("front")) or not answer or len(answer) > QUIZ_MAX_OPTION_CHARS:
         return None
@@ -550,7 +587,8 @@ def card_choice(card: dict, cards: list[dict], rng: random.Random) -> dict | Non
     for other in cards:
         text = _clean(other.get("back"))
         key = normalize_fill_blank_answer(text)
-        if other is card or not key or key in seen or len(text) > QUIZ_MAX_OPTION_CHARS:
+        if (other is card or not key or key in seen or len(text) > QUIZ_MAX_OPTION_CHARS or _may_also_answer(card, other)
+                or any(_options_alike(text, _clean(kept.get("back"))) for kept in pool)):
             continue
         seen.add(key)
         pool.append(other)
@@ -567,6 +605,7 @@ def _choice_question(card: dict, question_id: int, built: dict) -> dict:
     return {
         **_base_question(card, question_id),
         **built,
+        "options": _labelled(built["options"]),
         "question_type": "single_choice",
         "explanation": f"From your flashcard: {_clean(card.get('back'))}",
         "source_chunk_ids": [str(value) for value in card.get("source_chunk_ids") or []],
@@ -625,7 +664,7 @@ def build_document_question_mix(
 ) -> dict:
     """Everything of a generated quiz of `question_count` TOTAL activities that the model does not
     write. Returns {"questions", "choice_target", "avoid_answers", "avoid_sentences",
-    "card_answer_keys"}; ids are assigned by the caller. `units` (the quiz's document excerpts) are
+    "card_answer_keys", "card_pairs"}; ids are assigned by the caller. `units` (the quiz's document excerpts) are
     accepted for the caller's convenience: nothing here is built from document text.
 
     Targets: about DOCUMENT_MIX_MATCHING_SHARE matching activities (a matching activity is ONE
@@ -704,6 +743,8 @@ def build_document_question_mix(
         "choice_target": max(0, question_count - len(questions)),
         "avoid_answers": {normalize_fill_blank_answer(card.get("back")) for card in used} - {""},
         "avoid_sentences": used_sentences,
+        # (front, back) of every used card: a model question asking the same thing is dropped.
+        "card_pairs": [(_clean(card.get("front")), _clean(card.get("back"))) for card in used],
         # A document sentence stating a used card's answer tests that card's concept again.
         "card_answer_keys": {key for key in (squash(card.get("back")) for card in used) if len(key) >= 6},
     }
@@ -711,6 +752,19 @@ def build_document_question_mix(
 
 def alternate_types(questions: list[dict]) -> list[dict]:
     return _alternate_types(questions)
+
+
+def current_document_cards(cards: list[dict], chunks: list[dict]) -> list[dict]:
+    """The cards that belong to the document as it is now. Re-uploading a file with new content keeps
+    its old flashcards, whose facts may no longer be in it. A chunk id starts with the hash of the
+    file it was cut from ("<hash>_<n>"), so such cards name another file version. A card without
+    source chunks (added by the learner) is kept."""
+    def versions(chunk_ids) -> set[str]:
+        return {str(value).split("_", 1)[0] for value in chunk_ids if value}
+
+    current = versions((chunk.get("metadata") or {}).get("chunk_id") for chunk in chunks)
+    return [card for card in cards
+            if not current or not card.get("source_chunk_ids") or current & versions(card["source_chunk_ids"])]
 
 
 def usable_flashcards(owner_id: str, document_id: str) -> list[dict]:

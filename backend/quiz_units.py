@@ -38,6 +38,7 @@ import math
 import re
 import unicodedata
 from collections import Counter
+from decimal import Decimal
 
 from backend.prompt_loader import load_prompt, render_prompt
 
@@ -905,13 +906,54 @@ def _bags_alike(first_option: str, second_option: str) -> bool:
     return False
 
 
+_OPERAND_LEFT = re.compile(r"(?:[\d)\]]|(?<![^\W_])[^\W\d_])$")
+_OPERAND_RIGHT = re.compile(r"[\d(\[]|\.\d|[^\W\d_](?![^\W_])")
+
+
+def _symbols(text: str) -> list[str]:
+    """Numbers, one-letter symbols (not the article "a" or a possessive/contraction ending) and the
+    operators next to them, in order when there is an operator: "2^n" / "n^2", "P(A|B)" / "P(B|A)",
+    "-5" / "5" and "x + 1" / "x - 1" differ. A hyphen or slash between words is not an operator, and
+    multiplication signs are left out ("P(A) * P(B)" is "P(A)P(B)")."""
+    text = re.sub(r"[−–]", "-", _normalize(text)).replace("⁄", "/")
+    found, formula = [], False
+    for match in re.finditer(r"\d+(?:[.,]\d+)*|[^\W\d_]+|[-+/|<>≤≥≠÷→√^!]", text):
+        token, left, right = match.group(), text[:match.start()], text[match.end():]
+        if token[0].isdigit():
+            found.append(token)
+            formula = formula or bool(re.search(r"(?<![^\W_])[^\W\d_]$", left))   # "n2" is "n^2"
+        elif token.isalpha():
+            if len(token) == 1 and (token not in "ast" or re.search(r"[-+/|<>^(*=]\s*$", left) or re.match(r"\s*[-+/|<>^)*=]", right)):
+                found.append(token)
+        else:
+            before, after = _OPERAND_LEFT.search(left.rstrip()), _OPERAND_RIGHT.match(right.lstrip())
+            if token == "-":
+                signed = re.search(r"(?:^|[\s(=])$", left) and not right[:1].isspace()
+                operator = after and (before or signed)
+            elif token == "!":
+                operator = _OPERAND_LEFT.search(left) and re.match(r"\s*[)\]+*/=-]|\s*$", right)
+            else:
+                operator = before or after
+            if operator:
+                formula = True
+                if token != "^":                        # often lost in extraction: "n^2" is printed "n2"
+                    found.append(token)
+    return found if formula else sorted(found)
+
+
 def _options_alike(first: str, second: str) -> bool:
     """One answer written twice: the same text (case and punctuation aside), nearly the same
     characters with the same words up to inflection, or the same bag of meaningful words. An
     opposite ("Increases ..." / "Decreases ...") is nearly the same characters but a different word:
-    a good distractor, not a repeat."""
+    a good distractor, not a repeat. Neither are options that differ in a number, a one-letter symbol
+    or a negation ("Layer 3" / "Layer 4", "O(log n)" / "O(n log n)", "is ordered" / "is not ordered"),
+    which the bags of words do not see."""
     left, right = _normalize(first).strip(" ."), _normalize(second).strip(" .")
-    if left == right or _bags_alike(first, second):
+    if left == right:
+        return True
+    if _symbols(first) != _symbols(second) or bool(_NEGATION.search(first)) != bool(_NEGATION.search(second)):
+        return False
+    if re.sub(r"[\s^*×·]+", "", left) == re.sub(r"[\s^*×·]+", "", right) or _bags_alike(first, second):
         return True
     same_words = {token[:4] for token in content_tokens(first, 2)} == {token[:4] for token in content_tokens(second, 2)}
     return same_words and difflib.SequenceMatcher(None, left, right).ratio() >= QUIZ_OPTION_DUPLICATE_RATIO
@@ -1201,6 +1243,14 @@ def _also_correct(option: str, correct: str, stem: str, quote: str) -> bool:
     return False
 
 
+def _states_the_answer(replacement: str, correct: str, quote: str) -> bool:
+    """A replacement the quote itself states is the correct answer in other words ("reserves resources"
+    beside "reserves the shared resources"), unless the quote states the correct answer as well and the
+    two have nothing in common (another identifier of the same sentence)."""
+    return _answer_in_quote(replacement, quote) and (
+        not _stated_in(correct, quote) or bool(_meaning_words(replacement) & _meaning_words(correct)))
+
+
 def repair_options(
     options: list[str], answer_index: int, stem: str, quote: str, units: list[dict],
     bank=None, language: str | None = None,
@@ -1218,7 +1268,7 @@ def repair_options(
     def usable(option: str, kept: list[str]) -> bool:
         if _option_problem(option) or any(_options_alike(option, other) for other in kept):
             return False
-        if _also_correct(option, correct, stem, quote):
+        if _also_correct(option, correct, stem, quote) or _also_stated(option, stem, units):
             supported.append(option)
             return False
         if language and language_mismatch("", [option], "", language):
@@ -1241,7 +1291,7 @@ def repair_options(
         for index in missing:
             for replacement in replacements:
                 replacement = _clean_inline(replacement)
-                if usable(replacement, kept):
+                if not _states_the_answer(replacement, correct, quote) and usable(replacement, kept):
                     slots[index] = replacement
                     kept.append(replacement)
                     break
@@ -1357,6 +1407,264 @@ def _answer_in_quote(answer: str, quote: str) -> bool:
     return bool(core) and re.search(rf"(?<!\w){re.escape(core)}(?!\w)", _normalize(quote)) is not None
 
 
+# ---------------------------------------------------------------------------------------------
+# Is the marked answer what the evidence says? (no LLM call)
+# ---------------------------------------------------------------------------------------------
+# The grounding above asks whether the answer's words occur in the material. That is not enough for
+# a number or an acronym (no word to anchor), for an answer whose words all occur but with the wrong
+# value ("64 bytes" / "32 bytes"), or for a fact the evidence denies.
+
+_NUMBER_TOKEN = re.compile(r"\d+(?:[.,]\d+)*")
+_NUMBER_WORDS = {
+    "1": "one|single|một", "2": "two|both|hai", "3": "three|ba", "4": "four|bốn", "5": "five|năm", "6": "six|sáu",
+    "7": "seven|bảy", "8": "eight|tám", "9": "nine|chín", "10": "ten|mười", "11": "eleven", "12": "twelve",
+    "0": "zero", "13": "thirteen", "14": "fourteen", "15": "fifteen", "16": "sixteen", "17": "seventeen", "18": "eighteen",
+    "19": "nineteen", "20": "twenty", "30": "thirty", "40": "forty", "50": "fifty", "60": "sixty", "70": "seventy",
+    "80": "eighty", "90": "ninety", "100": "hundred",
+}
+_NUMBER_VALUE = re.compile(
+    r"(?<![\w.,])(\d+(?:[.,]\d+)*|\.\d+)(?:\s*(%|percent\b|phần trăm)|\s*(thousand|million|billion|nghìn|ngàn|triệu|tỷ)\b)?")
+_MAGNITUDES = {"thousand": 10**3, "nghìn": 10**3, "ngàn": 10**3, "million": 10**6, "triệu": 10**6, "billion": 10**9, "tỷ": 10**9}
+_COUNT_STEM = re.compile(r"\bhow many\b|\bnumber of\b|\bbao nhiêu\b|\bmấy\b", re.IGNORECASE)
+_NEGATION = re.compile(r"\b(?:not|never|cannot|no longer)\b(?!\s+only)|n['’]t\b|\bkhông\b", re.IGNORECASE)
+# A question about what something lacks: its answer is rightly the thing the evidence denies.
+_LACK_WORDS = re.compile(
+    r"\b(?:not|never|no|cannot|without|lack\w*|missing|fail\w*|unable|unlike|avoid\w*|prevent\w*|un\w+ed|unreliable|"
+    r"limitations?|drawbacks?|disadvantages?)\b|n['’]t\b|không|thiếu|tránh|hạn chế|nhược điểm", re.IGNORECASE)
+_CONTRAST_BEFORE = re.compile(
+    r"(?:\b(?:not|never|no|unlike|than|instead of|without|không|khác với|thay vì)|n['’]t)\b(?:\s+\w+){0,3}\s*$", re.IGNORECASE)
+_CONTRAST = re.compile(r"\b(?:unlike|while|whereas|instead|rather|but|however|nhưng|trong khi|thay vì)\b", re.IGNORECASE)
+_CLAUSE_END = re.compile(r"[.;:!?,]|\b(?:but|however|although|nhưng)\b", re.IGNORECASE)
+
+
+def _meaning_words(text: str) -> frozenset[str]:
+    """Meaningful words (2+ letters) and whole numbers."""
+    words = frozenset(token for token in content_tokens(text, 2) if not token[0].isdigit())
+    return words | frozenset(_NUMBER_TOKEN.findall(_normalize(text)))
+
+
+def _number_stated(number: str, text: str) -> bool:
+    """The number itself (never as part of a longer one), thousands separators aside, or in words."""
+    plain = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
+    number, text = plain.sub("", number), plain.sub("", _normalize(text))
+    if re.search(rf"(?<!\d)(?<!\d[.,]){re.escape(number)}(?!\d|[.,]\d)", text):
+        return True
+    words = _NUMBER_WORDS.get(number)
+    return bool(words) and re.search(rf"(?<!\w)(?:{words})(?!\w)", text) is not None
+
+
+def _number_values(text: str) -> list[set[Decimal]]:
+    """What every number of `text` may stand for: "0.50" is 0.5, "95%" is 95 or 0.95, "1.5 million"
+    is 1.5 or 1500000. Dotted identifiers (an IP address, "1.2.3") have no value."""
+    found = []
+    for number, percent, magnitude in _NUMBER_VALUE.findall(_normalize(text)):
+        number = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", number)
+        if not re.fullmatch(r"\d*(?:[.,]\d+)?", number):
+            continue
+        value = Decimal(number.replace(",", "."))
+        found.append({value} | ({value / 100} if percent else set()) | ({value * _MAGNITUDES[magnitude]} if magnitude else set()))
+    return found
+
+
+def _numbers_stated(claim: str, text: str) -> bool:
+    """Every number of `claim` is in `text`, as written or as the same value in another notation. The
+    "^" of a power is optional on both sides: PDF extraction prints 2^10 as 210."""
+    def stated(claimed: str, source: str) -> bool:
+        if all(_number_stated(number, source) for number in _NUMBER_TOKEN.findall(_normalize(claimed))):
+            return True
+        values, known = _number_values(claimed), set().union(*_number_values(source))
+        # every number must have a value: one inside a word or a dotted identifier is compared as written
+        return len(values) == len(_NUMBER_TOKEN.findall(_normalize(claimed))) and all(value & known for value in values)
+
+    return stated(claim, text) or stated(claim.replace("^", ""), text.replace("^", ""))
+
+
+def _stated_in(option: str, text: str) -> bool:
+    """The whole option is stated in `text`: written in it (glued PDF text included), or every one of
+    its meaningful words (short inflections allowed) and numbers is."""
+    numbers = _NUMBER_TOKEN.findall(_normalize(option))
+    if not _numbers_stated(option, text):
+        return False
+    if _answer_in_quote(option, text):
+        return True
+    key, squashed = squash(option), squash(text)
+    if len(key) >= 4 and key in squashed:
+        return True
+    compact = re.sub(r"\s+", "", _normalize(option)).strip(".,;")
+    if len(compact) >= 3 and not compact.isalnum() and compact in re.sub(r"\s+", "", _normalize(text)):
+        return True                                     # a formula: O(n), x+1
+    words = [word for word in _meaning_words(option) if not word[0].isdigit()]
+    if not words:
+        return bool(numbers)
+    return all(len(squash(word)) >= 3 and squash(word)[:max(4, min(QUIZ_STEM_PREFIX_CHARS, len(squash(word)) - 1))] in squashed
+               for word in words)
+
+
+def _counted_in_quote(answer: str, stem: str, quote: str) -> bool:
+    """"How many states ...?" / "3": the quote lists that many items ("ready, running, blocked")
+    without giving the number itself."""
+    number = re.match(r"\s*(\d{1,2})\b", answer)
+    if not number or not _COUNT_STEM.search(stem):
+        return False
+    return any(len(_list_items(sentence.rsplit(":", 1)[-1])) == int(number.group(1)) >= 2
+               for sentence in _SENTENCE_BREAK.split(quote))
+
+
+def _abbreviates_quote(answer: str, quote: str) -> bool:
+    """"CPU" for a quote that only spells out "central processing unit"."""
+    if not re.fullmatch(r"[A-Z]{3,6}", answer.strip()):
+        return False
+    initials = "".join(word[0] for word in re.findall(r"[^\W\d_]+", _normalize(quote)))
+    return answer.strip().casefold() in initials
+
+
+def answer_is_stated(answer: str, units: list[dict], stem: str = "", quote: str = "") -> bool:
+    """False for an answer the material shown to the model certainly does not contain: one of its
+    numbers is nowhere in it, or it has no word long enough for context_support to judge (an
+    acronym, short words) and fewer than half of its words are. With the question and its evidence
+    quote, a count of listed items and an abbreviation of spelled-out words are stated too."""
+    text = " ".join(unit["evidence_excerpt"] for unit in units)
+    if _counted_in_quote(answer, stem, quote) or _abbreviates_quote(answer, quote):
+        return True
+    if not _numbers_stated(answer, text):
+        return False
+    words = [word for word in _meaning_words(answer) if not word[0].isdigit()]
+    if not words or content_tokens(answer, QUIZ_LINK_TOKEN_MIN_CHARS) or _stated_in(answer, text):
+        return True
+    return sum(_stated_in(word, text) for word in words) * 2 >= len(words)
+
+
+def _only_contrasted(option: str, text: str) -> bool:
+    """Every mention of the option in `text` sets it apart ("unlike UDP", "does not use FIFO")."""
+    core, text = _normalize(option).strip(" .,:;()[]\"'`"), _normalize(text)
+    found = list(re.finditer(rf"(?<!\w){re.escape(core)}(?!\w)", text))
+    return bool(found) and all(_CONTRAST_BEFORE.search(text[:match.start()]) for match in found)
+
+
+def _contradicted_by_quote(options: list[str], answer_index: int, stem: str, quote: str, explanation: str) -> bool:
+    """The evidence quote states one of the WRONG options and not the marked answer: the answer index
+    (or the answer) is wrong. Nothing is re-keyed -- the candidate is refused.
+
+    A reworded answer may share a quote with a term used as a distractor, so a worded answer is let
+    through when the explanation states it and not that distractor -- unless the two options differ by
+    a single word or value ("Increases ..." / "Decreases ...", "64 bytes" / "32 bytes")."""
+    correct = options[answer_index]
+    if _stated_in(correct, quote):
+        return False
+    own = _meaning_words(correct)
+    worded = len(own) > 1 and not any(word[0].isdigit() for word in own)
+    for position, option in enumerate(options):
+        if (position == answer_index or not _answer_in_quote(option, quote) or _answer_in_quote(option, stem)
+                or _only_contrasted(option, quote)):
+            continue
+        other = _meaning_words(option)
+        one_word_apart = bool(own & other) and len(own - other) <= 1 and len(other - own) <= 1
+        explained = _stated_in(correct, explanation) and not _answer_in_quote(option, explanation)
+        if one_word_apart or not (worded and explained):
+            return True
+    return False
+
+
+def _denied_by_quote(answer: str, stem: str, quote: str) -> bool:
+    """The evidence says the opposite: "UDP does not guarantee delivery" / answer "Guarantees
+    delivery". Only when the answer restates what directly follows the negation, states it nowhere
+    else in the quote, and neither the question nor the answer is itself about a lack."""
+    def ordered(text: str) -> list[str]:
+        meaningful = content_tokens(text)
+        return [word for word in re.findall(r"\w+", _normalize(text)) if word in meaningful]
+
+    words = ordered(answer)
+    if len(words) < 2 or _LACK_WORDS.search(f"{stem} {answer}"):
+        return False
+    for match in _NEGATION.finditer(quote):
+        clause = _CLAUSE_END.split(quote[match.end():], maxsplit=1)[0]
+        following = ordered(clause)
+        if (following and _cloze_same_word(words[0], following[0])
+                and all(any(_cloze_same_word(word, other) for other in following) for word in words)):
+            return not _stated_in(answer, quote[:match.start()] + " . " + quote[match.end() + len(clause):])
+    return False
+
+
+# "Which statement about X is true?": every true statement about X in the material answers it. Stems
+# that ask for a judgement (a benefit, a cause, the main ...) are left out: a true statement about X
+# is a fair distractor there.
+_OPEN_STEM = re.compile(
+    r"\bwhich (?:of the following|statement|one of)\b.*\b(?:true|correct|accurate|describes?|stated|about|characteristic|feature|property)\b"
+    r"|\bwhat is (?:a|an|one) (?:\w+ )?(?:characteristic|feature|property)\b|\b(?:phát biểu|câu|nhận định) nào\b.*\bđúng\b", re.IGNORECASE)
+_JUDGEMENT_STEM = re.compile(
+    r"\b(?:advantage|benefit|disadvantage|drawback|limitation|problem|cause|reason|goal|purpose|best|main|most|first|last|why|when|if)s?\b", re.IGNORECASE)
+_OPEN_STEM_FRAME = frozenset(
+    "following statement statements true correct accurate describe describes stated about characteristic feature property "
+    "accurately correctly phát biểu câu nhận định nào đúng".split())
+
+
+def _also_stated(option: str, stem: str, units: list[dict]) -> bool:
+    """An open question, and this wrong option is itself a claim (2+ meaningful words) that one
+    sentence of the material makes about the question's subject."""
+    if not _OPEN_STEM.search(stem) or _JUDGEMENT_STEM.search(stem) or len(content_tokens(option)) < 2:
+        return False
+    subject = [token for token in content_tokens(stem) if token not in _OPEN_STEM_FRAME]
+    claim = re.sub(r"^\s*(?:they|it|this|these)\s+", "", option, flags=re.IGNORECASE)
+    if not subject or _NEGATION.search(option):
+        return False
+    for unit in units:
+        text = unit["evidence_excerpt"]
+        cuts = _statement_breaks(text)
+        for start, end in zip(cuts, cuts[1:]):
+            statement = text[start:end]
+            if (len(statement) <= QUIZ_REPAIR_MAX_QUOTE_CHARS and not _NEGATION.search(statement) and not _CONTRAST.search(statement)
+                    and _stated_in(claim, statement) and all(_token_supported(token, squash(statement)) for token in subject)):
+                return True
+    return False
+
+
+# --- explanation ---------------------------------------------------------------------------------
+
+_OPTION_REFERENCE = re.compile(
+    r"\b(?:[Oo]ptions?|[Cc]hoice|[Đđ]áp án|[Pp]hương án)\s+\(?[A-D]\)?(?!\w)|\b[Aa]nswer\s+(?:is\s+)?\(?(?:[B-D]\)?(?!\w)|A\)?(?=[.,;:)]|$))")
+_EXPLANATION_FRAME = frozenset(
+    "document documents excerpt excerpts material states stated mentions explains passage quote section "
+    "according specifically explicitly indicates lecture refers means".split())
+QUIZ_EXPLANATION_MIN_WORDS = 4        # an explanation is judged by its words only when it has this many ...
+QUIZ_EXPLANATION_MIN_SUPPORT = 0.5    # ... and at least this share of them must be in the material
+
+
+def _explanation_is_unreliable(explanation: str, options: list[str], answer_index: int, stem: str, units: list[dict]) -> bool:
+    """The explanation would mislead: it names an option by letter (the letters are the backend's), argues
+    for a wrong option without stating the answer, gives a number found nowhere in the material, or is
+    mostly made of words the material does not contain."""
+    if len(explanation.split()) < 3 or _SCAFFOLDING.search(explanation) or _OPTION_REFERENCE.search(explanation):
+        return True
+    correct = options[answer_index]
+    if not _stated_in(correct, explanation) and any(
+            _answer_in_quote(option, explanation) and not _answer_in_quote(option, stem) and not _only_contrasted(option, explanation)
+            for position, option in enumerate(options) if position != answer_index):
+        return True
+    known = " ".join([stem, correct, *(unit["evidence_excerpt"] for unit in units)])
+    if not _numbers_stated(explanation, f"{known} {' '.join(options)}"):
+        return True
+    words = content_tokens(explanation, QUIZ_LINK_TOKEN_MIN_CHARS) - _EXPLANATION_FRAME
+    known_squashed = squash(known)
+    return (len(words) >= QUIZ_EXPLANATION_MIN_WORDS
+            and sum(_token_supported(word, known_squashed) for word in words) < QUIZ_EXPLANATION_MIN_SUPPORT * len(words))
+
+
+def _evidence_explanation(evidence: str, correct: str, language: str | None) -> str:
+    """The source sentence itself as the explanation; the answer alone when it is in another language."""
+    vietnamese = language == "vietnamese"
+    if language and language_mismatch("", [], evidence, language):
+        return f"{'Đáp án đúng' if vietnamese else 'The correct answer is'}: {correct}"
+    return f"{'Theo tài liệu' if vietnamese else 'From the document'}: {evidence}"
+
+
+def repeats_card(stem: str, answer: str, front: str, back: str) -> bool:
+    """A question asking what a flashcard asks: the same answer, and stems about the same thing."""
+    if not _same_target(content_tokens(answer), squash(answer), content_tokens(back), squash(back)):
+        return False
+    asked, card = _stem_prefix_bag(stem), _stem_prefix_bag(front)
+    return bool(asked and card) and (asked <= card or card <= asked or _jaccard(asked, card) >= 0.5)
+
+
 def validate_candidate(
     raw,
     units: list[dict],
@@ -1429,6 +1737,17 @@ def validate_candidate(
         options_repaired = options_repaired or changed
     unit, alignment = located
     quote_squashed = squash(quote)
+    # The whole source sentence(s) the quote was cut from: a quote that stops in the middle of a list
+    # ("... in the ready") hides that another option is also correct.
+    evidence = quote
+    quote_start = unit["_squashed"].find(quote_squashed)
+    if quote_start >= 0:
+        statement = _statement_around(unit, quote_start, quote_start + len(quote_squashed)) or ""
+        if quote_squashed in squash(statement):
+            evidence = statement
+    if len(squash(evidence)) > len(quote_squashed):
+        options, answer_index, changed = repair_options(options, answer_index, stem, evidence, units, distractor_bank, language)
+        options_repaired = options_repaired or changed
     link, answer_link = context_support(stem, correct, unit, units)
     if link is not None and link < QUIZ_MIN_LINK_SUPPORT:
         raise CandidateRejected("grounding", "The question and its answer are not supported by the context.", "question_not_supported")
@@ -1436,6 +1755,10 @@ def validate_candidate(
     # words by chance, so at least half of the answer's distinctive words must be found.
     if answer_link is not None and answer_link < QUIZ_MIN_ANSWER_ANCHOR:
         raise CandidateRejected("grounding", "The correct answer is not stated in the provided context.", "answer_not_in_context")
+    if _contradicted_by_quote(options, answer_index, stem, quote, explanation):
+        raise CandidateRejected("grounding", "The evidence states another option, not the marked answer.", "answer_contradicted")
+    if _denied_by_quote(correct, stem, quote):
+        raise CandidateRejected("grounding", "The evidence denies the marked answer.", "answer_contradicted")
     if language and language_mismatch(stem, options, explanation, language):
         raise CandidateRejected("structure", f"Question is not written in the quiz language ({language}).", "language_mismatch")
 
@@ -1492,6 +1815,9 @@ def validate_candidate(
         warnings.append("options_repaired")
     if evidence_repaired:
         warnings.append("evidence_repaired")
+    if _explanation_is_unreliable(explanation, options, answer_index, stem, units):
+        explanation = _evidence_explanation(evidence, correct, language)
+        warnings.append("explanation_replaced")
 
     normalized = {
         "id": question_id,
