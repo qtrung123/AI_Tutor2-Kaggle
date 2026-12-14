@@ -25,13 +25,13 @@ class OnDemandEndpointTests(unittest.TestCase):
     def test_flashcards_lookup_is_cache_only_and_plain_get_still_generates(self):
         with patch.object(flashcards_api, "generate_flashcards", return_value={"status": "not_generated"}) as service, \
              patch.object(flashcards_api, "prepare_generation_model") as prepare:
-            flashcards_api.flashcards_detail("doc.pdf", topic_ids=None, model_id="qwen-2.5-7b", language="auto", cache_only=True, current_user=USER)
-            service.assert_called_once_with("user-1", "doc.pdf", topic_ids=None, model_id="qwen-2.5-7b", language="auto", cache_only=True)
+            flashcards_api.flashcards_detail("doc.pdf", model_id="qwen-2.5-7b", language="auto", cache_only=True, current_user=USER)
+            service.assert_called_once_with("user-1", "doc.pdf", model_id="qwen-2.5-7b", language="auto", cache_only=True)
             prepare.assert_not_called()   # a pure existence check never prepares/pulls anything
         with patch.object(flashcards_api, "generate_flashcards", return_value={}) as service, \
              patch.object(flashcards_api, "prepare_generation_model") as prepare:
-            flashcards_api.flashcards_detail("doc.pdf", topic_ids=None, model_id="qwen-2.5-7b", language="auto", current_user=USER)
-            service.assert_called_once_with("user-1", "doc.pdf", topic_ids=None, model_id="qwen-2.5-7b", language="auto")
+            flashcards_api.flashcards_detail("doc.pdf", model_id="qwen-2.5-7b", language="auto", current_user=USER)
+            service.assert_called_once_with("user-1", "doc.pdf", model_id="qwen-2.5-7b", language="auto")
             prepare.assert_called_once_with("qwen-2.5-7b")
 
     def test_regenerate_summary_is_still_an_explicit_generation(self):
@@ -48,7 +48,7 @@ class OnDemandEndpointTests(unittest.TestCase):
         anyway with a different model."""
         for route_module, endpoint_call in (
             (summary_api, lambda: summary_api.summary_detail("doc.pdf", model_id="gemma3-12b", current_user=USER)),
-            (flashcards_api, lambda: flashcards_api.flashcards_detail("doc.pdf", topic_ids=None, model_id="gemma3-12b", language="auto", current_user=USER)),
+            (flashcards_api, lambda: flashcards_api.flashcards_detail("doc.pdf", model_id="gemma3-12b", language="auto", current_user=USER)),
         ):
             with patch.object(summary_api, "generate_document_summary", return_value={}), \
                  patch.object(flashcards_api, "generate_flashcards", return_value={}), \

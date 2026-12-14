@@ -20,6 +20,7 @@ import time
 
 from backend.llm_backend import ChatOllama
 
+from backend import flashcard_accuracy as accuracy
 from backend.document_retrieval import get_document_chunks
 from backend.flashcard_store import get_compatible_flashcards, save_flashcards
 from backend.indexed_document_store import get_indexed_document
@@ -28,6 +29,7 @@ from backend.prompt_loader import load_prompt, render_prompt
 from backend.summary_document import _inline, document_pages, repair_broken_words, split_text
 from backend.summary_noise import drop_repeated_page_edge_lines
 from backend.summary_service import SUMMARY_NUM_CTX, SUMMARY_PART_CHARS
+from backend.quiz_units import _NEGATION, squash
 # Generic (non-document-specific) text-quality helpers shared with the Quiz pipeline.
 from backend.text_safety import _FORBIDDEN_FINAL_PHRASES, _RAW_EMAIL, _RAW_MESSAGE_HEADER, _clean_inline_text
 from config import DEFAULT_GENERATION_MODEL, GENERATION_KEEP_ALIVE
@@ -64,10 +66,11 @@ MIN_GROUNDING_WORDS = 3
 STEM_CHARS = 5
 # A repeated answer: a substantial answer (at least this many content tokens) with the same words.
 MIN_DUPLICATE_BACK_TOKENS = 6
+# Two wordings of one question about the same subject are one card when their answers share this much.
+NEAR_DUPLICATE_BACK_SHARE = 0.6
 # A card records a source chunk only when they share at least this many meaningful words.
 MIN_ATTRIBUTION_WORDS = 2
 
-_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
 _WORD = re.compile(r"[^\W\d_]{4,}")
 _TOKEN = re.compile(r"\w+")
 _URL = re.compile(r"https?://|\bwww\.", re.IGNORECASE)
@@ -85,6 +88,7 @@ _VAGUE_FRONT = re.compile(
 # One reply line: a "## section" heading, or a question/answer line. Tolerates "**Q:**", "Q1:", "Question:",
 # "Front:", bullets and numbering, which a small model sometimes adds. Only a colon ends a label, so an
 # answer's own list items ("a) ...", "A. ...") stay part of the answer.
+_CHOICE_FRONT = re.compile(r"\b(?:or|hay|hoặc)\b", re.IGNORECASE)
 _HEADING_LINE = re.compile(r"^\s{0,3}#{1,6}\s+\S")
 _FIELD_LINE = re.compile(
     r"^\s*(?:[-*•]\s+|\d{1,2}[.)]\s+)?(?:\*\*)?(q|question|front|a|answer|back)\s*\d{0,2}\s*:\s*(?:\*\*)?\s*(.*)$",
@@ -99,8 +103,9 @@ _LANGUAGE_PROMPTS = {
     "auto": "flashcards/language_auto.txt",
 }
 
-_REJECTION_REASONS = ("empty", "too_long", "multiple_questions", "vague", "restates_front", "unsafe", "corrupted",
-                      "language", "unsupported_number", "ungrounded", "duplicate", "over_limit")
+_REJECTION_REASONS = ("empty", "too_long", "multiple_questions", "vague", "restates_front", "incomplete", "unsafe", "corrupted",
+                      "language", "unsupported_number", "unsupported_formula", "ungrounded", "contradicted",
+                      "missing_condition", "duplicate", "over_limit")
 
 
 class FlashcardGenerationError(ValueError):
@@ -307,17 +312,36 @@ def _words(text: str) -> set[str]:
     return {word.casefold()[:STEM_CHARS] for word in _WORD.findall(str(text or ""))}
 
 
+def _overlap(first: set[str], second: set[str]) -> float:
+    return len(first & second) / len(first | second) if first or second else 0.0
+
+
 def is_duplicate(card: dict, kept: list[dict]) -> bool:
-    """The same question (differing only in case, punctuation, word order, plurals or small words), or a
-    substantial answer another card already gives with the same words (other word forms and order allowed).
+    """The same question (differing only in case, punctuation, word order, plurals or small words), a question
+    about the same subject in other words ("What is a mutex?" / "Define a mutex.") with much the same answer, or
+    a substantial answer another card already gives with the same words (other word forms and order allowed).
     Any meaningful word of difference keeps both cards: the worst case versus the amortized cost of append,
-    search versus insert in a BST, or push versus pop with otherwise identical answers. A missed paraphrase
+    search versus insert in a BST, or push versus pop with otherwise identical answers -- and so does a symbol or
+    a direction: C versus C++, x + 1 versus x - 1, text to binary versus binary to text. A missed paraphrase
     costs one extra card; a wrong merge would lose a distinction the lecture teaches."""
-    front_key, front_tokens, back_stems = _key(card["front"]), _tokens(card["front"]), _stems(card["back"])
+    front, back = card["front"], card["back"]
+    front_key, front_tokens, back_stems = _key(front), _tokens(front), _stems(back)
+    subject = front_tokens - accuracy.REWORDING
     for other in kept:
-        if front_key == _key(other["front"]) or (front_tokens and front_tokens == _tokens(other["front"])):
-            return True
-        if len(back_stems) >= MIN_DUPLICATE_BACK_TOKENS and back_stems == _stems(other["back"]):
+        other_tokens, other_stems = _tokens(other["front"]), _stems(other["back"])
+        if accuracy.same_symbols(front, other["front"]):
+            if front_key == _key(other["front"]):
+                return True
+            alike = _overlap(back_stems, other_stems) >= NEAR_DUPLICATE_BACK_SHARE or (
+                min(len(back_stems), len(other_stems)) >= 3 and (back_stems <= other_stems or other_stems <= back_stems))
+            if front_tokens and front_tokens == other_tokens and (
+                    alike or not accuracy.opposite_direction(front, other["front"], _tokens)):
+                return True
+            if (alike and subject and subject == other_tokens - accuracy.REWORDING
+                    and accuracy.same_symbols(back, other["back"])
+                    and bool(_NEGATION.search(f"{front} {back}")) == bool(_NEGATION.search(f"{other['front']} {other['back']}"))):
+                return True
+        if len(back_stems) >= MIN_DUPLICATE_BACK_TOKENS and back_stems == other_stems and accuracy.same_symbols(back, other["back"]):
             return True
     return False
 
@@ -330,10 +354,11 @@ def card_problem(front: str, back: str, part_text: str, document_words: set[str]
         return "too_long"
     if front.count("?") > 1:
         return "multiple_questions"
-    if len(front.split()) < MIN_FRONT_WORDS or _VAGUE_FRONT.search(front):
+    if len(front.split()) < MIN_FRONT_WORDS or _VAGUE_FRONT.search(front) or accuracy.lacks_subject(front):
         return "vague"
-    # The back repeats the front, or the question already contains its whole answer (whole words only).
-    if _key(front) == _key(back) or (_key(back) and f" {_key(back)} " in f" {_key(front)} "):
+    # The back repeats the front, or the question already contains its whole answer (whole words only) without
+    # offering it as a choice ("Which is faster, quick sort or merge sort?").
+    if _key(front) == _key(back) or (_key(back) and f" {_key(back)} " in f" {_key(front)} " and not _CHOICE_FRONT.search(front)):
         return "restates_front"
     for text in (front, back):
         lowered = text.casefold()
@@ -342,6 +367,8 @@ def card_problem(front: str, back: str, part_text: str, document_words: set[str]
             return "unsafe"
         if _looks_corrupted_no_whitespace(text):
             return "corrupted"
+    if accuracy.is_incomplete(front, back):
+        return "incomplete"
     if not _is_language_consistent_card(front, back):
         return "language"
     if language != "auto":
@@ -349,11 +376,22 @@ def card_problem(front: str, back: str, part_text: str, document_words: set[str]
         if observed and observed != language:
             return "language"
     # Every number must occur in the text the model read: a small model otherwise invents counts and results.
-    if any(number not in part_text for number in _NUMBER.findall(f"{front} {back}")):
+    card = f"{front} {back}"
+    if accuracy.unsupported_number(card, part_text):
         return "unsupported_number"
-    used = _words(back)
-    if len(used) >= MIN_GROUNDING_WORDS and len(used & document_words) < MIN_BACK_WORD_SUPPORT * len(used):
+    if accuracy.unsupported_formula(card, part_text):
+        return "unsupported_formula"
+    used, squashed = _words(back), squash(part_text)
+    supported = sum(word in document_words or accuracy.spells_out(word, squashed) for word in used)
+    if len(used) >= MIN_GROUNDING_WORDS:
+        if supported < MIN_BACK_WORD_SUPPORT * len(used):
+            return "ungrounded"
+    elif accuracy.names_nothing_in(back, _stems(part_text), squashed, _stems):
         return "ungrounded"
+    if accuracy.contradicts(front, back, part_text, _stems):
+        return "contradicted"
+    if accuracy.drops_the_case(front, back, part_text, _stems):
+        return "missing_condition"
     return ""
 
 
@@ -395,6 +433,23 @@ def card_sources(card: dict, index: list[tuple[set[str], list[str]]],
     return list(best or [])
 
 
+def spread_over_text(cards: list[dict], text: str, limit: int) -> list[dict]:
+    """At most `limit` cards, in their order. A reply with too many loses cards from the passages that have the
+    most, not its last ones: the model writes in document order, so a plain cut would always lose the end."""
+    if len(cards) <= limit:
+        return cards
+    size = math.ceil(len(text) / limit)
+    index = [(_words(text[start:start + size]), [str(start)]) for start in range(0, len(text), size)]
+    weights = word_weights(index)
+    places = [(card_sources(card, index, weights) or [""])[0] for card in cards]
+    kept = list(range(len(cards)))
+    while len(kept) > limit:
+        counts = {place: sum(places[number] == place for number in kept) for place in (places[number] for number in kept)}
+        crowded = max(counts, key=counts.get)
+        kept.remove(next(number for number in reversed(kept) if places[number] == crowded))
+    return [cards[number] for number in kept]
+
+
 # ---- Generation -------------------------------------------------------------------------------------
 
 class _Generation:
@@ -424,13 +479,13 @@ class _Generation:
             problem = card_problem(front, back, part_text, self.document_words, self.language)
             if not problem and is_duplicate({"front": front, "back": back}, kept + cards):
                 problem = "duplicate"
-            if not problem and len(cards) >= limit:
-                problem = "over_limit"
             if problem:
                 rejected[problem] += 1
                 continue
             cards.append({"front": front, "back": back})
-        return cards
+        chosen = spread_over_text(cards, part_text, limit)
+        rejected["over_limit"] += len(cards) - len(chosen)
+        return chosen
 
     def part_cards(self, text: str, part: int, parts: int, target: int, kept: list[dict]) -> list[dict]:
         """Valid cards for one part. A second call is made only when the first raised, or left fewer than
