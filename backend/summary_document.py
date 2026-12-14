@@ -170,29 +170,56 @@ def _cells(line: str) -> list[str]:
     return [_inline(cell.replace("\\|", "|")) for cell in re.split(r"(?<!\\)\|", line)]
 
 
+# A bar inside `code`, or a tight |V| between spaces or operators, belongs to the cell, not to the table.
+_BAR_IN_CODE = re.compile(r"`[^`]*`")
+_TIGHT_BARS = re.compile(r"(?<=[\s(+*/=,-])\|(\w{1,3})\|(?=[\s)+*/=,-])")
+_HIDDEN_BAR = "\x00"
+
+
+def _row_cells(line: str, width: int) -> list[str]:
+    """The cells of a table row. Only a row with more cells than the table has columns is read again, with the
+    bars of formulas kept in their cell: P(A|B), |V| + |E|, `a|b`."""
+    cells = _cells(line)
+    if len(cells) <= width:
+        return cells
+    line = _BAR_IN_CODE.sub(lambda match: match.group().replace("|", _HIDDEN_BAR), line)
+    line = _TIGHT_BARS.sub(lambda match: f"{_HIDDEN_BAR}{match.group(1)}{_HIDDEN_BAR}", line)
+    joined: list[str] = []
+    for cell in _cells(line):
+        if joined and sum(map(joined[-1].count, "([{")) > sum(map(joined[-1].count, ")]}")):
+            joined[-1] = f"{joined[-1]}|{cell}"
+        else:
+            joined.append(cell)
+    return [cell.replace(_HIDDEN_BAR, "|") for cell in joined] if len(joined) >= width else cells
+
+
 def _blocks(lines: list[str]) -> list[dict]:
     """Paragraph, bullet and table blocks of a heading's body, in order."""
     blocks: list[dict] = []
-    table: list[list[str]] = []
     table_lines: list[str] = []
+    rule_width = 0   # columns of the |---|---| line, when there is one
     open_block = False   # whether the next plain line continues the last block
 
     def close_table():
-        if len(table) >= 2:
-            width = len(table[0])
-            rows = [(row + [""] * width)[:width - 1] + [" ".join(row[width - 1:]).strip()] for row in table[1:]]
-            blocks.append({"type": "table", "headers": list(table[0]), "rows": rows})
-        elif table:
-            # One line starting with a bar is prose ("|V| is the number of vertices"), not a table.
-            blocks.append({"type": "paragraph", "text": _inline(table_lines[0])})
-        table.clear()
+        nonlocal rule_width
+        if len(table_lines) >= 2 and (rule_width or any(line.rstrip().endswith("|") for line in table_lines)):
+            headers = _row_cells(table_lines[0], rule_width) if rule_width else _cells(table_lines[0])
+            width = len(headers)
+            rows = [_row_cells(line, width) for line in table_lines[1:]]
+            rows = [(row + [""] * width)[:width - 1] + [" ".join(row[width - 1:]).strip()] for row in rows]
+            blocks.append({"type": "table", "headers": headers, "rows": rows})
+        else:
+            # Lines that only start with a bar are prose ("|V| is the number of vertices"), not a table.
+            blocks.extend({"type": "paragraph", "text": _inline(line)} for line in table_lines)
+        rule_width = 0
         table_lines.clear()
 
     for line in lines:
         if line.lstrip().startswith("|"):
             if not _TABLE_RULE.match(line):
-                table.append(_cells(line))
                 table_lines.append(line)
+            elif len(table_lines) == 1:
+                rule_width = len(_cells(line))
             open_block = False
             continue
         close_table()

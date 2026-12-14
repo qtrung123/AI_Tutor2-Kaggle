@@ -186,14 +186,15 @@ class SummaryGenerationTests(unittest.TestCase):
             self.run_summary(60000, {number: REPEAT for number in range(3, 50)})
         self.assertEqual(self.cached()["status"], "not_generated")
 
-    def test_unsupported_content_is_flagged_not_hidden(self):
+    def test_unsupported_content_is_flagged_and_invented_facts_are_not_saved(self):
         reply = Response("# Document Overview\nBig picture.\n## Scheduling\nThe scheduler orders ready work.\n"
-                         "## Invented\nQuantum compilers entangle photons since 1987." + TAKEAWAYS)
+                         "## Invented\nQuantum compilers entangle photons. They exist since 1987." + TAKEAWAYS)
         result = self.run_summary(5000, {1: reply})
         good, invented = result["topic_summaries"]
         self.assertEqual(good["grounding_warnings"], [])
-        self.assertEqual(invented["grounding_warnings"], ["low_lexical_support_from_document", "numbers_not_in_document: 1987"])
-        self.assertEqual(result["metrics"]["flagged_sections"], 1)
+        self.assertEqual(invented["overview"], "Quantum compilers entangle photons.")   # other words alone are no proof
+        self.assertEqual(invented["grounding_warnings"], ["low_lexical_support_from_document"])
+        self.assertEqual((result["metrics"]["flagged_sections"], result["metrics"]["removed_reasons"]), (1, {"unsupported_number": 1}))
 
 
 if __name__ == "__main__":

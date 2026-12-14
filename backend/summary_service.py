@@ -6,7 +6,8 @@ from the finished notes.
 
 The model replies in plain Markdown, not JSON (see backend/summary_document.py for parsing). A failed or
 cut-off reply is retried for that piece of text only, then in two halves; nothing is saved unless every part
-of the document has notes.
+of the document has notes. Statements that clearly disagree with the document are removed before saving,
+without another call (backend/summary_accuracy.py).
 """
 
 import re
@@ -18,6 +19,7 @@ from backend.document_retrieval import get_document_chunks
 from backend.indexed_document_store import get_indexed_document
 from backend.model_registry import resolve_generation_model
 from backend.prompt_loader import load_prompt, render_prompt
+from backend.summary_accuracy import NotesChecker, SourceIndex, split_statements, uncovered_passages
 from backend.summary_document import (
     document_pages, heading_key, merge_sections, parse_notes, rename_repeated_headings, repair_broken_words,
     repeated_headings, section_text, split_text, stored_sections,
@@ -41,11 +43,14 @@ MIN_TAKEAWAYS, MAX_TAKEAWAYS = 3, 7
 # Earlier headings named in a later part's prompt: they must fit beside a full-size part (SUMMARY_PART_CHARS).
 MAX_USED_HEADINGS_CHARS = 500
 MAX_HEADING_LOG_CHARS = 80
+# Notes lines longer than this may be shortened sentence by sentence in the overview prompt.
+LONG_LINE_CHARS = 400
+# A takeaway taken from a section's own first statement (when too few written ones are left) is at most this long.
+MAX_DERIVED_TAKEAWAY_WORDS = 35
 # The retry changes the sampling: the same greedy decoding tends to fail the same way. Model, context
 # window and output limit never change, so Ollama does not reload the model.
 _ATTEMPT_OPTIONS = ({"temperature": 0}, {"temperature": 0.3, "repeat_penalty": 1.15})
 _WORD_RE = re.compile(r"[^\W\d_]{4,}")
-_NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)*")
 MIN_SECTION_WORD_SUPPORT = 0.3
 
 
@@ -89,12 +94,33 @@ def _notes_prompt(document_id: str, text: str, part: int, parts: int, used_headi
     )
 
 
+def _shared_notes(notes: list[tuple[str, str]], max_chars: int) -> str:
+    """All sections' notes within max_chars. Every heading is kept; the sections then take turns adding their
+    next line (of a long paragraph: its next sentence), so a short section is complete, a long one uses the
+    space the others leave, and nothing is cut inside a sentence, a bullet or a table row."""
+    texts = [f"## {heading}" for heading, _text in notes]
+    waiting = []
+    for _heading, text in notes:
+        pieces = []
+        for line in text.split("\n"):
+            first, *others = split_statements(line) if len(line) > LONG_LINE_CHARS else [line]
+            pieces += [f"\n{first}", *(f" {piece}" for piece in others)]
+        waiting.append(pieces)
+    left = max_chars - sum(map(len, texts)) - 2 * len(texts)
+    while any(waiting):
+        for number, pieces in enumerate(waiting):
+            if pieces and len(pieces[0]) <= left:
+                left -= len(pieces[0])
+                texts[number] += pieces.pop(0)
+            else:
+                pieces.clear()   # a later line without this one could lose what it refers to
+    return "\n\n".join(texts)
+
+
 def _overview_prompt(document_id: str, sections: list[dict]) -> str:
-    """Every section is represented; only when all notes together exceed one part is each one shortened."""
-    notes = [f"## {section['heading']}\n{section_text(section)}" for section in sections]
-    if sum(map(len, notes)) > SUMMARY_PART_CHARS:
-        notes = [text[:SUMMARY_PART_CHARS // len(notes)] for text in notes]
-    return render_prompt("summary/document_overview.txt", document_id=document_id, notes="\n\n".join(notes))
+    """Every section is represented; only when all notes together exceed one part are the longest shortened."""
+    notes = [(section["heading"], section_text(section)) for section in sections]
+    return render_prompt("summary/document_overview.txt", document_id=document_id, notes=_shared_notes(notes, SUMMARY_PART_CHARS))
 
 
 class _Generation:
@@ -202,20 +228,32 @@ def _has_overview(notes: dict) -> bool:
     return bool(notes["overview"]) and len(notes["takeaways"]) >= MIN_TAKEAWAYS
 
 
-def _add_grounding_warnings(stored: list[dict], sections: list[dict], text: str) -> int:
-    """Flag (never rewrite or drop) sections whose words or numbers are mostly absent from the document."""
-    words = {word.casefold() for word in _WORD_RE.findall(text)}
-    numbers = set(_NUMBER_RE.findall(text))
+def _checked_final(final: dict, sections: list[dict], checker: NotesChecker) -> dict:
+    """The overview and takeaways without wrong statements. What is missing afterwards is filled without the
+    model, only from the headings and first statements of the checked sections."""
+    overview = checker.text(final["overview"])
+    if not overview:
+        overview = "This document covers: " + "; ".join(section["heading"] for section in sections[:8]) + "."
+    takeaways = [item for item in (checker.text(item) for item in final["takeaways"][:MAX_TAKEAWAYS]) if item]
+    for section in sections:
+        if len(takeaways) >= MIN_TAKEAWAYS:
+            break
+        block = section["groups"][0][1][0]
+        if block["type"] == "table":
+            continue
+        first = split_statements(block["text"] if block["type"] == "paragraph" else block["items"][0])[0]
+        if 4 <= len(first.split()) <= MAX_DERIVED_TAKEAWAY_WORDS and first not in takeaways:
+            takeaways.append(first)
+    return {"overview": overview, "key_takeaways": takeaways}
+
+
+def _add_grounding_warnings(stored: list[dict], sections: list[dict], index: SourceIndex) -> int:
+    """Flag (never rewrite or drop) sections most of whose words are absent from the document."""
     flagged = 0
     for item, section in zip(stored, sections):
-        content = section_text(section)
-        used = {word.casefold() for word in _WORD_RE.findall(content)}
-        if used and len(used & words) < MIN_SECTION_WORD_SUPPORT * len(used):
+        used = {word.casefold() for word in _WORD_RE.findall(section_text(section))}
+        if used and sum(map(index.has_word, used)) < MIN_SECTION_WORD_SUPPORT * len(used):
             item["grounding_warnings"].append("low_lexical_support_from_document")
-        # Single digits are skipped: they are mostly step numbers and counts.
-        unknown = sorted(number for number in set(_NUMBER_RE.findall(content)) - numbers if len(number) > 1)
-        if unknown:
-            item["grounding_warnings"].append(f"numbers_not_in_document: {', '.join(unknown[:5])}")
         flagged += bool(item["grounding_warnings"])
     return flagged
 
@@ -256,18 +294,31 @@ def generate_document_summary(owner_id: str, document_id: str, model_id: str | N
                for notes in generation.part_notes(part, number, len(parts), f"part={number}/{len(parts)}")]
     sections, heading_metrics = _assembled_sections(replies)
     notes_ms = round((time.perf_counter() - notes_started) * 1000)
+    # Checked before the overview is written, so a wrong statement cannot spread into it.
+    validation_started = time.perf_counter()
+    checker = NotesChecker(text)
+    checker.judge_language(" ".join(map(section_text, sections)))
+    sections = checker.sections(sections)
+    validation_seconds = time.perf_counter() - validation_started
+    if not sections:
+        raise ValueError("Summary model did not return notes that agree with the document.")
     overview_started = time.perf_counter()
     # The single call already wrote the overview and takeaways; otherwise one short call adds them.
     final = replies[0] if len(replies) == 1 and _has_overview(replies[0]) else generation.overview(sections)
-    final_summary = {"overview": final["overview"], "key_takeaways": final["takeaways"][:MAX_TAKEAWAYS]}
     overview_ms = round((time.perf_counter() - overview_started) * 1000)
+    validation_started = time.perf_counter()
+    final_summary = _checked_final(final, sections, checker)
+    uncovered, passages = uncovered_passages(text, " ".join(
+        [final_summary["overview"], *(f"{section['heading']} {section_text(section)}" for section in sections)]))
 
     stored_notes = stored_sections(sections)
-    flagged = _add_grounding_warnings(stored_notes, sections, text)
+    flagged = _add_grounding_warnings(stored_notes, sections, checker.index)
+    validation_ms = round((validation_seconds + time.perf_counter() - validation_started) * 1000)
     metrics = {"chunk_retrieval_ms": retrieval_ms, "notes_ms": notes_ms, "overview_ms": overview_ms,
                "llm_calls": generation.calls, "llm_retries": generation.retries, "split_parts": generation.splits,
                "document_chars": len(text), "document_parts": len(parts), "page_noise_lines_removed": removed_lines,
                "broken_words_repaired": repaired_words,
+               "validation_ms": validation_ms, **checker.metrics(), "passages": passages, "passages_uncovered": uncovered,
                "flagged_sections": flagged, **heading_metrics, "usage": generation.usage}
     persistence_started = time.perf_counter()
     stored = save_summary(identity, stored_notes, final_summary, metrics)
