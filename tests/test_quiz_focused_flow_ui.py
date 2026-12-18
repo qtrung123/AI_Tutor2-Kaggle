@@ -39,7 +39,7 @@ window.fetch = async (input, init = {}) => {
     return json({quiz: window.__quizzes[attempt.quiz_id], attempt_summary: {attempts: 1, latest_score: 100, best_score: 100, average_score: 100}});
   }
   if (/^\/api\/quiz\/[^/]+\/regenerate$/.test(p) && method === "POST") {
-    return json(makeQuiz("quiz-y2", "Quiz Y", "qwen-2.5-7b", "Qwen 2.5 7B", false));
+    return json(makeQuiz("quiz-y2", "Quiz Y", "gemma3-12b", "Gemma 3 12B", false));   // Quiz Y is Gemma's
   }
   const quizMatch = p.match(/^\/api\/quiz\/([^/]+)$/);
   if (quizMatch && method === "GET" && !u.searchParams.get("quiz_id")) {   // the document's default quiz
@@ -80,6 +80,9 @@ const flowState = () => ({
   $("quiz-player-exit").click(); await sleep(300);
   out.afterExit = flowState();
 
+  // Quiz Y is Gemma's: it is in the library once Gemma is the selected model.
+  const select = $("generation-model-select");
+  select.value = "gemma3-12b"; select.dispatchEvent(new Event("change", {bubbles: true})); await sleep(400);
   buttonOn(historyCard("Quiz Y"), "Retake Quiz").click();
   await sleep(300);
   out.retakeY = flowState();

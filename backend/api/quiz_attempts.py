@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from backend import study_plan_api_service
-from backend.api.deps import require_current_user
+from backend.api.deps import model_scope, require_current_user
 from backend.flashcard_quiz_service import set_self_check_result
 from backend.quiz_attempt_service import (
     clear_quiz_progress,
@@ -72,10 +72,12 @@ class QuizSelfCheckRequest(BaseModel):
 
 
 @history_router.get("/api/quiz-history")
-def quiz_history(document_id: Optional[str] = None, difficulty: Optional[str] = None, current_user: dict = Depends(require_current_user)) -> list[dict]:
-    """List completed quiz attempts for the history UI."""
+def quiz_history(document_id: Optional[str] = None, difficulty: Optional[str] = None,
+                 current_user: dict = Depends(require_current_user), model_id: Optional[str] = None) -> list[dict]:
+    """List completed quiz attempts for the history UI (only `model_id`'s quizzes when given)."""
+    model_id = model_scope(model_id)
     try:
-        return list_completed_quiz_attempts(document_id, difficulty, current_user["id"])
+        return list_completed_quiz_attempts(document_id, difficulty, current_user["id"], model_id=model_id)
     except Exception as error:
         raise HTTPException(status_code=500, detail=f"Could not load quiz history: {error}") from error
 

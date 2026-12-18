@@ -3,7 +3,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from backend.api.deps import require_current_user
+from backend.api.deps import model_scope, require_current_user
 from backend.quiz_service import delete_quiz, list_quiz_statuses
 
 router = APIRouter()
@@ -16,8 +16,10 @@ def quizzes(model_id: Optional[str] = None, current_user: dict = Depends(require
 
     The Practice page uses this to decide whether the primary action should be
     Generate Quiz, Start Quiz, or Review Quiz. `flashcard_count` is the selected model's (`model_id`,
-    default: the quiz default model): what POST /api/quiz/generate requires for that model.
+    default: the quiz default model): what POST /api/quiz/generate requires for that model. With
+    `model_id`, each document's `variants` are that model's quizzes only.
     """
+    model_id = model_scope(model_id)
     try:
         return list_quiz_statuses(current_user["id"], model_id)
     except Exception as error:

@@ -117,18 +117,19 @@ def delete_document_summaries(owner_id: str, document_id: str) -> None:
 
 
 def get_latest_summary_info(owner_id: str, document_id: str, document_hash: str,
-                            summary_version: str) -> dict | None:
-    """Model-agnostic existence check for the Study Planner: metadata of the newest summary
-    generated from the document's CURRENT content and summary format, by any model. Never loads the
-    summary body."""
+                            summary_version: str, model_id: str | None = None) -> dict | None:
+    """Existence check: metadata of the newest summary generated from the document's CURRENT
+    content and summary format -- by `model_id` only when given, by any model otherwise (the Study
+    Planner's model-agnostic view). Never loads the summary body."""
     initialize_summary_store()
+    model_sql = " AND model_id=?" if model_id else ""
     with _connect(autocommit=True) as connection:  # one read: no BEGIN/COMMIT round trips
         row = connection.execute(
-            """
+            f"""
             SELECT summary_id, model_id, created_at FROM document_summaries
-            WHERE owner_id=? AND document_id=? AND document_hash=? AND summary_version=?
+            WHERE owner_id=? AND document_id=? AND document_hash=? AND summary_version=?{model_sql}
             ORDER BY version_number DESC LIMIT 1
             """,
-            (owner_id, document_id, document_hash, summary_version),
+            (owner_id, document_id, document_hash, summary_version, *((model_id,) if model_id else ())),
         ).fetchone()
     return dict(row) if row else None

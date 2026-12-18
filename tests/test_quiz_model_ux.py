@@ -165,14 +165,16 @@ class ModelAndSettingsTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
 class QuizzesScreenStateTests(unittest.TestCase):
-    def state(self, statuses, pending, groups=(), difficulty="all", scope="all"):
+    def state(self, statuses, pending, groups=(), difficulty="all", scope="all", model="qwen-2.5-7b"):
         setup = f"""
             var quizStatuses = {json.dumps(statuses)};
             var pendingQuizGenerations = new Map({json.dumps([[i + 1, item] for i, item in enumerate(pending)])});
             var quizDocumentSelect = {{ value: "lecture.pdf" }}, activeDocumentId = "lecture.pdf";
             var quizHistoryDifficultyFilter = {json.dumps(difficulty)}, quizHistoryScopeFilter = {json.dumps(scope)};
+            var selectedModelId = {json.dumps(model)}, DEFAULT_VIEW_MODEL_ID = "qwen-2.5-7b";
         """
-        return run_node(["quizListState"], setup, f"return quizListState({json.dumps(list(groups))});")
+        return run_node(["quizListState", "modelQuizVariants", "modelPendingQuizzes", "viewModelId"], setup,
+                        f"return quizListState({json.dumps(list(groups))});")
 
     VARIANT = {"quiz_id": "q1", "title": "Midterm", "topic_id": "document", "topic_name": "", "difficulty": "easy",
                "question_count": 12, "requested_count": 12, "status": "complete", "model_id": "qwen-2.5-7b"}
@@ -207,6 +209,23 @@ class QuizzesScreenStateTests(unittest.TestCase):
         self.assertTrue(self.state([{"document_id": "lecture.pdf", "variants": [practice]}], [], difficulty="difficult")["hasPractice"])
         group = {"quizId": "p2", "latest": {"difficulty": "easy", "topic_id": "document"}, "attempts": [{"practice": True}]}
         self.assertTrue(self.state([{"document_id": "lecture.pdf", "variants": []}], [], [group])["hasPractice"])
+
+    def test_only_the_selected_models_saved_and_pending_quizzes_are_listed(self):
+        gemma = {**self.VARIANT, "quiz_id": "g1", "model_id": "gemma3-12b"}
+        unknown = {**self.VARIANT, "quiz_id": "legacy", "model_id": None}
+        gemma_pending = {**self.PENDING, "name": "Gemma final", "modelId": "gemma3-12b"}
+        statuses = [{"document_id": "lecture.pdf", "variants": [self.VARIANT, gemma, unknown]}]
+        qwen_view = self.state(statuses, [self.PENDING, gemma_pending])
+        self.assertEqual([v["quiz_id"] for v in qwen_view["visibleSaved"]], ["q1"])
+        self.assertEqual([p["name"] for p in qwen_view["visiblePending"]], ["Final"])
+        gemma_view = self.state(statuses, [self.PENDING, gemma_pending], model="gemma3-12b")
+        self.assertEqual([v["quiz_id"] for v in gemma_view["visibleSaved"]], ["g1"])
+        self.assertEqual([p["name"] for p in gemma_view["visiblePending"]], ["Gemma final"])
+        # Before the model list loads (nothing selected yet) the view is the default model's (Qwen).
+        self.assertEqual([v["quiz_id"] for v in self.state(statuses, [], model="")["visibleSaved"]], ["q1"])
+        # Only another model's or unknown-model quizzes: this model has none yet.
+        only_others = [{"document_id": "lecture.pdf", "variants": [gemma, unknown]}]
+        self.assertEqual(self.state(only_others, [])["emptyMessage"], "No quizzes yet. Create one to get started.")
 
     def test_only_when_there_is_nothing_at_all_the_screen_says_no_quizzes_yet(self):
         self.assertEqual(self.state([], [])["emptyMessage"], "No quizzes yet. Create one to get started.")

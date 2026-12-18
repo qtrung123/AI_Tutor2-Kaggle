@@ -683,6 +683,24 @@ def practice_quiz_ids(quiz_ids: list[str], owner_id: str = LEGACY_USER_ID) -> se
     return {row["quiz_id"] for row in rows}
 
 
+def get_quiz_models(quiz_ids: list[str], owner_id: str = LEGACY_USER_ID) -> dict[str, str | None]:
+    """The recorded model_id of each of the owner's quizzes (None: unknown model), by quiz_id."""
+    unique_ids = sorted({str(quiz_id) for quiz_id in quiz_ids if quiz_id})
+    if not unique_ids:
+        return {}
+    initialize_quiz_store()
+    models: dict[str, str | None] = {}
+    with _connect(autocommit=True) as connection:
+        for start in range(0, len(unique_ids), _ANSWER_BATCH_SIZE):
+            batch = unique_ids[start:start + _ANSWER_BATCH_SIZE]
+            for row in connection.execute(
+                f"SELECT quiz_id, model_id FROM quizzes WHERE owner_id = ? AND quiz_id IN ({','.join('?' * len(batch))})",
+                (owner_id, *batch),
+            ).fetchall():
+                models[row["quiz_id"]] = row["model_id"]
+    return models
+
+
 def get_quiz_titles(quiz_ids: list[str], owner_id: str = LEGACY_USER_ID) -> dict[str, str]:
     """Batch-load quiz custom names/titles by id for history and list displays.
 
@@ -703,17 +721,25 @@ def get_quiz_titles(quiz_ids: list[str], owner_id: str = LEGACY_USER_ID) -> dict
     return {row["quiz_id"]: row["title"] for row in rows}
 
 
-def list_document_quizzes(document_id: str, owner_id: str = LEGACY_USER_ID) -> dict[str, dict]:
-    """Every saved quiz for this document (one entry per quiz_id, never deduped by slot) -- the
-    Quiz Library must show every generated quiz across every model/count/run, newest first.
-    Dict order follows SQL order (Python dicts preserve insertion order), so callers iterating
-    .values() see the same newest-first order."""
+def _model_filter(model_id: str | None, column: str = "model_id") -> tuple[str, tuple]:
+    """SQL condition + parameters keeping only `model_id`'s quizzes; none when model_id is None (every
+    model, unknown-model quizzes included: the Study Planner's model-agnostic reads)."""
+    return (f" AND {column} = ?", (model_id,)) if model_id else ("", ())
+
+
+def list_document_quizzes(document_id: str, owner_id: str = LEGACY_USER_ID,
+                          model_id: str | None = None) -> dict[str, dict]:
+    """Every saved quiz for this document (one entry per quiz_id, never deduped by slot), newest
+    first. With `model_id`, only the quizzes that model generated (unknown-model quizzes never
+    match); without it, every model's. Dict order follows SQL order (Python dicts preserve
+    insertion order), so callers iterating .values() see the same newest-first order."""
     initialize_quiz_store()
+    model_sql, model_params = _model_filter(model_id)
     with _connect() as connection:
         rows = connection.execute(
             "SELECT * FROM quizzes WHERE owner_id = ? AND document_id = ? AND is_active = 1"
-            " AND benchmark_id IS NULL ORDER BY created_at DESC",
-            (owner_id, document_id),
+            f" AND benchmark_id IS NULL{model_sql} ORDER BY created_at DESC",
+            (owner_id, document_id, *model_params),
         ).fetchall()
         return {row["quiz_id"]: _row_to_quiz(connection, row) for row in rows}
 
@@ -1224,12 +1250,17 @@ def list_quiz_history(
     difficulty: str | None = None,
     student_id: str | None = None,
     include_practice: bool = True,
+    model_id: str | None = None,
 ) -> list[dict]:
     """Completed attempts, newest first. `include_practice=False` leaves out flashcard written
-    practice attempts (assessment read models); Quiz History keeps them."""
+    practice attempts (assessment read models); Quiz History keeps them. With `model_id`, only
+    attempts on quizzes that model generated (attempts of unknown-model quizzes never match)."""
     initialize_quiz_store()
     clauses = ["completed = 1", "(quiz_id IS NULL OR quiz_id NOT IN (SELECT quiz_id FROM quizzes WHERE benchmark_id IS NOT NULL))"]
     parameters: list[str] = []
+    if model_id:
+        clauses.append("quiz_id IN (SELECT quiz_id FROM quizzes WHERE model_id = ?)")
+        parameters.append(model_id)
     if not include_practice:
         clauses.append("(quiz_id IS NULL OR quiz_id NOT IN (SELECT quiz_id FROM quizzes WHERE planner_version = ?))")
         parameters.append(FLASHCARD_WRITTEN_PLANNER_VERSION)
@@ -1379,21 +1410,23 @@ def _migrate_legacy_json(connection: db.Connection) -> None:
         )
 
 
-def get_document_quiz_activity(document_id: str, owner_id: str) -> dict:
+def get_document_quiz_activity(document_id: str, owner_id: str, model_id: str | None = None) -> dict:
     """Lightweight, read-only quiz signals for one owned document (Study Planner), without loading
     questions. `quizzes`: every active quiz artifact, newest first, each with ITS OWN latest attempt
     (same per-quiz_id rule as the Quiz Library, so sibling quizzes never share progress).
     `completed_attempts`: completed attempts, newest first, restricted to attempts whose quiz is
     an active quiz of this same owner and document. Flashcard written practice quizzes are
-    retrieval practice, not the document's assessment: they are left out of both lists."""
+    retrieval practice, not the document's assessment: they are left out of both lists. With
+    `model_id`, both lists hold only that model's quizzes (unknown-model quizzes never match)."""
     initialize_quiz_store()
+    model_sql, model_params = _model_filter(model_id)
     with _connect(autocommit=True) as connection:  # reads only: no BEGIN/COMMIT round trips
         quiz_rows = connection.execute(
-            """SELECT quiz_id, title, question_count, created_at FROM quizzes
+            f"""SELECT quiz_id, title, question_count, created_at FROM quizzes
                WHERE owner_id = ? AND document_id = ? AND is_active = 1 AND benchmark_id IS NULL
-                 AND planner_version != ?
+                 AND planner_version != ?{model_sql}
                ORDER BY created_at DESC, quiz_id DESC""",
-            (owner_id, document_id, FLASHCARD_WRITTEN_PLANNER_VERSION),
+            (owner_id, document_id, FLASHCARD_WRITTEN_PLANNER_VERSION, *model_params),
         ).fetchall()
         latest_attempts = {}
         if quiz_rows:
@@ -1413,8 +1446,9 @@ def get_document_quiz_activity(document_id: str, owner_id: str) -> dict:
                 latest_attempts[attempt.pop("quiz_id")] = attempt
         quizzes = [{**dict(row), "latest_attempt": latest_attempts.get(row["quiz_id"])} for row in quiz_rows]
         completed_attempts = connection.execute(
-            _COMPLETED_ATTEMPTS_SQL.format(extra_columns="", document_filter="a.document_id = ?"),
-            (FLASHCARD_WRITTEN_PLANNER_VERSION, owner_id, document_id),
+            _COMPLETED_ATTEMPTS_SQL.format(extra_columns="", document_filter="a.document_id = ?",
+                                           model_filter=_model_filter(model_id, "q.model_id")[0]),
+            (FLASHCARD_WRITTEN_PLANNER_VERSION, *model_params, owner_id, document_id),
         ).fetchall()
     return {"quizzes": quizzes, "completed_attempts": [dict(row) for row in completed_attempts]}
 
@@ -1425,14 +1459,16 @@ _COMPLETED_ATTEMPTS_SQL = """SELECT a.attempt_id, a.quiz_id, a.score, a.total, a
                FROM quiz_attempts a
                JOIN quizzes q ON q.quiz_id = a.quiz_id AND q.owner_id = a.student_id
                              AND q.document_id = a.document_id AND q.is_active = 1
-                             AND q.benchmark_id IS NULL AND q.planner_version != ?
+                             AND q.benchmark_id IS NULL AND q.planner_version != ?{model_filter}
                WHERE a.student_id = ? AND {document_filter} AND a.completed = 1
                ORDER BY COALESCE(a.completed_at, a.submitted_at, a.updated_at) DESC, a.attempt_id DESC"""
 
 
-def list_completed_attempts_by_document(owner_id: str, document_ids: list[str]) -> dict[str, list[dict]]:
+def list_completed_attempts_by_document(owner_id: str, document_ids: list[str],
+                                        model_id: str | None = None) -> dict[str, list[dict]]:
     """get_document_quiz_activity(...)["completed_attempts"] for several documents in ONE read,
-    keyed by document_id (same rows, same newest-first order; documents without any are absent)."""
+    keyed by document_id (same rows, same newest-first order; documents without any are absent).
+    `model_id` filters as in get_document_quiz_activity."""
     document_ids = list(dict.fromkeys(document_ids))
     if not document_ids:
         return {}
@@ -1442,8 +1478,9 @@ def list_completed_attempts_by_document(owner_id: str, document_ids: list[str]) 
             _COMPLETED_ATTEMPTS_SQL.format(
                 extra_columns=", a.document_id AS attempt_document_id",
                 document_filter=f"a.document_id IN ({','.join('?' * len(document_ids))})",
+                model_filter=_model_filter(model_id, "q.model_id")[0],
             ),
-            (FLASHCARD_WRITTEN_PLANNER_VERSION, owner_id, *document_ids),
+            (FLASHCARD_WRITTEN_PLANNER_VERSION, *_model_filter(model_id)[1], owner_id, *document_ids),
         ).fetchall()
     grouped: dict[str, list[dict]] = {}
     for row in rows:

@@ -32,7 +32,8 @@ const PROGRESS_BATCH_SIZE = 40;
 async function fetchDocumentProgressMap(documentIds) {
   const states = new Map();
   if (!documentIds.length) return states;
-  const offset = `utc_offset_minutes=${plannerUtcOffsetMinutes()}`;
+  // Learning state, quiz results and Study Pack are the selected model's (the plan block is shared).
+  const offset = `utc_offset_minutes=${plannerUtcOffsetMinutes()}&model_id=${encodeURIComponent(viewModelId())}`;
   try {
     // Chunks keep each URL short enough for proxies (nginx / Cloudflare in the Kaggle deployment).
     const chunks = [];
@@ -61,8 +62,9 @@ async function fetchDocumentProgressMap(documentIds) {
 
 async function loadHomeDocumentStates(documentIds) {
   const load = ++homeDocStatesLoad;
+  const requestModelId = viewModelId();
   const states = await fetchDocumentProgressMap(documentIds);
-  if (load !== homeDocStatesLoad) return;
+  if (load !== homeDocStatesLoad || viewModelId() !== requestModelId) return;   // a newer load, or another model
   homeDocStates = states;
   homeDocStatesReady = true;
   renderHomeContinue(dashboardData?.materials || []);
@@ -264,10 +266,15 @@ function renderHomeDocumentCards() {
 }
 
 async function loadDashboard() {
+  const requestModelId = viewModelId();
   try {
-    dashboardData = await fetchJson(DASHBOARD_API_URL);
+    // Quiz figures are the selected model's; documents and subjects are shared by every model.
+    const data = await fetchJson(`${DASHBOARD_API_URL}?${new URLSearchParams({ model_id: requestModelId })}`);
+    if (viewModelId() !== requestModelId) return;   // another model was selected meanwhile
+    dashboardData = data;
     renderDashboard();
   } catch (error) {
+    if (viewModelId() !== requestModelId) return;
     dashboardData = null;
     const continuePanel = document.getElementById("home-continue");
     if (continuePanel) continuePanel.hidden = true;

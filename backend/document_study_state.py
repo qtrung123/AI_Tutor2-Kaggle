@@ -131,8 +131,8 @@ def _latest_timestamp(*values: str | None) -> str | None:
     return max(parsed)[1] if parsed else None
 
 
-def _quiz_state(owner_id: str, document_id: str) -> QuizState:
-    activity = quiz_store.get_document_quiz_activity(document_id, owner_id)
+def _quiz_state(owner_id: str, document_id: str, model_id: str | None = None) -> QuizState:
+    activity = quiz_store.get_document_quiz_activity(document_id, owner_id, model_id)
     quizzes = activity["quizzes"]
     # A completed attempt with no gradable questions is no evidence either way -- ignore it.
     completed = [row for row in activity["completed_attempts"] if int(row["total"] or 0) > 0]
@@ -221,29 +221,35 @@ def _completed_activities(completed_sessions: list[dict], sessions: list[dict]) 
                         | {step["activity_type"] for step in _completed_steps(sessions)}))
 
 
-def get_document_study_state(owner_id: str, document_id: str, plan_id: str | None = None) -> DocumentStudyState | None:
+def get_document_study_state(owner_id: str, document_id: str, plan_id: str | None = None,
+                             model_id: str | None = None) -> DocumentStudyState | None:
     """Snapshot for one of the owner's documents, or None when the owner has no such document.
     With `plan_id`, also reads that plan's stored learning_state for the document (None when the
-    document is not a material of that owner's plan)."""
+    document is not a material of that owner's plan).
+
+    With `model_id` (a public model id) the summary, flashcards and quizzes are only that model's,
+    so the learning state follows the selected model; unknown-model quizzes never count. Without
+    it, every model's work counts -- the Study Planner's model-agnostic view, unchanged. Study
+    sessions are planner data, shared by every model."""
     document = get_indexed_document(owner_id, document_id)
     if not document:
         return None
     document_hash = str(document.get("hash") or "")
 
-    summary_row = get_latest_summary_info(owner_id, document_id, document_hash, SUMMARY_VERSION)
+    summary_row = get_latest_summary_info(owner_id, document_id, document_hash, SUMMARY_VERSION, model_id)
     summary = SummaryState(
         available=True, summary_id=summary_row["summary_id"], model_id=summary_row["model_id"],
         generated_at=summary_row["created_at"],
     ) if summary_row else SummaryState(available=False)
 
-    card_row = get_latest_flashcard_set_info(owner_id, document_id, document_hash, FLASHCARD_VERSION)
+    card_row = get_latest_flashcard_set_info(owner_id, document_id, document_hash, FLASHCARD_VERSION, model_id)
     card_count = int(card_row["card_count"]) if card_row else 0
     flashcards = FlashcardState(
         available=card_count > 0, set_id=card_row["set_id"] if card_row else None,
         card_count=card_count, generated_at=card_row["created_at"] if card_row else None,
     )
 
-    quiz = _quiz_state(owner_id, document_id)
+    quiz = _quiz_state(owner_id, document_id, model_id)
 
     sessions = study_planner_store.list_sessions(owner_id, document_id=document_id)
     completed_sessions = [session for session in sessions if session["status"] == "completed"]

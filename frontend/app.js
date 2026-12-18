@@ -561,9 +561,7 @@ async function loadGenerationModels() {
     if (!generationModels.some((model) => model.id === selectedModelId)) selectedModelId = generationModels.find((model) => model.default)?.id || generationModels[0]?.id || "";
     // Statuses read before the models were known were for another (or no) model: the quiz
     // prerequisite counts the selected model's own flashcards, so read them again.
-    if (selectedModelId !== previousModelId) {
-      loadQuizStatuses().then(() => { updateDifficultyOptions(); renderQuizFlashcardRequirement(); });
-    }
+    if (selectedModelId !== previousModelId) applyModelScope({ closeQuizPlayer: false });
     renderModelSelector();
     if (currentQuiz?.questions?.length) assessmentTitle.textContent = assessmentTitleText(currentQuiz);   // labels of the models are known now
     // The restored/default selection may not be pulled yet (e.g. a lazy model chosen last session):
@@ -688,20 +686,23 @@ async function setSelectedModel(modelId) {
   // Changing the model never generates anything: saved states are re-read and the screens
   // re-evaluated for the new model; a saved quiz keeps the model that made it.
   updateDifficultyOptions();
-  // The quiz prerequisite is the new model's own flashcards: re-read its counts (stale responses for
-  // a model no longer selected are dropped).
-  loadQuizStatuses().then(() => {
-    if (selectedModelId !== modelId) return;
-    updateDifficultyOptions();
-    renderQuizFlashcardRequirement();
-  });
-  if (currentQuiz?.questions?.length) assessmentTitle.textContent = assessmentTitleText(currentQuiz);
+  applyModelScope();
   const tab = document.body.dataset.sessionTab;
   if (tab === "summary") showSummaryState();
   if (tab === "flashcards") showFlashcardsState();
   if (tab === "overview") loadSessionOverview();
   try { await ensureSelectedModelReadyWithStatus(); showToast("Model ready"); }
   catch (error) { showToast(error.message || "Model could not be prepared."); }
+}
+
+// Every model-scoped view follows the selected model: the quiz library/history/player, the session
+// progress and Home (dashboard, document states). Responses for a model no longer selected are
+// dropped by each loader, so switching back simply reads that model's work again.
+function applyModelScope({ closeQuizPlayer = true } = {}) {
+  switchQuizModelView({ closePlayer: closeQuizPlayer });
+  homeDocStates = new Map();   // per-model progress: never shown for another model
+  if (dashboardData) loadDashboard();   // re-reads the document states too
+  if (activeDocumentId && document.body.dataset.page === "session") loadDocumentProgress(activeDocumentId);
 }
 
 // ---- Document progress (Phase 6A): learning state, quiz results, study plan -------------------

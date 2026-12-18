@@ -39,7 +39,7 @@ window.__library = () => Object.values(window.__quizzes).map((quiz) => {
   const model = quiz.generation_model || {};
   return {quiz_id: quiz.quiz_id, title: quiz.title, topic_id: "document", topic_name: "", assessment_scope: "document",
     difficulty: quiz.difficulty, question_count: quiz.questions.length, requested_count: quiz.questions.length, status: "complete",
-    model_id: model.model_id || null, model_name: model.name || null, created_at: quiz.created_at,
+    model_id: quiz.model_id || model.model_id || null, model_name: model.name || null, created_at: quiz.created_at,
     updated_at: (attempt && attempt.updated_at) || quiz.created_at,
     progress_status: completed ? "completed" : (answered > 0 ? "in_progress" : "not_started"),
     answered, total: quiz.questions.length, score: completed ? attempt.score : null, percentage: completed ? attempt.percentage : null};
@@ -66,6 +66,7 @@ window.fetch = async (input, init = {}) => {
         distractors: ["registers", "scheduler"], word_bank: ["registers", "semaphore", "scheduler", "counters"],
         answer_modes: ["word_bank"], topic_id: "t1", topic_name: "Topic 1", difficulty: "easy",
         explanation: "From your flashcard: A semaphore guards shared counters so that two threads never collide.", source_chunk_ids: []}]};
+    quiz.model_id = "qwen-2.5-7b";   // the flashcard set's model, as quizzes.model_id records it
     window.__quizzes["fc-blanks"] = quiz;
     return json(quiz);
   }
@@ -78,6 +79,7 @@ window.fetch = async (input, init = {}) => {
       questions: [{id: 1, question: "Match each card with its answer.\n" + CARDS.map((card, index) => `${index + 1}. ${card.front}`).join("\n"),
         options: [`A. ${CARDS[1].back}`, `B. ${CARDS[2].back}`, `C. ${CARDS[0].back}`], correct_answer: "C,A,B", correct_answers: ["C", "A", "B"],
         question_type: "matching", topic_id: "t1", topic_name: "Topic 1", difficulty: "easy", explanation: "Pairs from your flashcards.", source_chunk_ids: []}]};
+    quiz.model_id = "qwen-2.5-7b";   // the flashcard set's model, as quizzes.model_id records it
     window.__quizzes["fc-match"] = quiz;
     return json(quiz);
   }
@@ -90,6 +92,7 @@ window.fetch = async (input, init = {}) => {
       questions: [written(1, "short_answer", CARDS[0].front, ["The scheduler"]),
         written(2, "fill_blank", "A ____ guards shared counters.", ["semaphore"]),
         written(3, "short_answer", CARDS[2].front, [CARDS[2].back])]};
+    quiz.model_id = "qwen-2.5-7b";   // the flashcard set's model, as quizzes.model_id records it
     window.__quizzes["fc-quiz"] = quiz;
     return json(quiz);
   }

@@ -79,6 +79,15 @@ let generationModels = [];
 
 let selectedModelId = localStorage.getItem("aiTutorModelId") || "";
 
+// The model whose work every model-scoped view shows (Summary, Flashcards, Quiz Library, quiz history,
+// progress, Home): the selected model, or the default (Qwen) before the model list has loaded.
+// Another model's artifacts and unknown-model quizzes never appear in it.
+const DEFAULT_VIEW_MODEL_ID = "qwen-2.5-7b";
+
+function viewModelId() {
+  return selectedModelId || DEFAULT_VIEW_MODEL_ID;
+}
+
 // Visible "Preparing…/Ready/error" state for the selected model, shared by the selector and every
 // generation surface (Quiz, Summary, Flashcards): "unknown" | "preparing" | "ready" | "error".
 let modelReadyState = "unknown";

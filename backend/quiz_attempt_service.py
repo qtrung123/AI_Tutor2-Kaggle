@@ -16,6 +16,7 @@ from backend.quiz_store import (
     get_quiz_by_id,
     get_quiz_explanation,
     get_quiz_history_attempt,
+    get_quiz_models,
     get_quiz_titles,
     practice_quiz_ids,
     list_quiz_history as load_quiz_history,
@@ -470,10 +471,13 @@ def list_completed_quiz_attempts(
     document_id: str | None = None,
     difficulty: str | None = None,
     student_id: str = LEGACY_USER_ID,
+    model_id: str | None = None,
 ) -> list[dict]:
-    """Return compact summaries for the Quiz History UI."""
-    attempts = load_quiz_history(document_id, difficulty, student_id)
+    """Return compact summaries for the Quiz History UI; only attempts on `model_id`'s quizzes when
+    given (attempts of unknown-model quizzes are then left out). Each carries its quiz's model_id."""
+    attempts = load_quiz_history(document_id, difficulty, student_id, model_id=model_id)
     titles = get_quiz_titles([attempt.get("quiz_id") for attempt in attempts], student_id)
+    models = get_quiz_models([attempt.get("quiz_id") for attempt in attempts], student_id)
     practice_ids = practice_quiz_ids([attempt.get("quiz_id") for attempt in attempts], student_id)
     summaries = []
     for attempt in attempts:
@@ -484,6 +488,7 @@ def list_completed_quiz_attempts(
                 "attempt_id": attempt.get("attempt_id"),
                 "quiz_id": attempt.get("quiz_id"),
                 "document_id": attempt.get("document_id"),
+                "model_id": models.get(attempt.get("quiz_id")),
                 "title": titles.get(attempt.get("quiz_id")) or "Untitled Quiz",
                 "difficulty": attempt.get("difficulty", "medium"),
                 "topic_id": attempt.get("topic_id") or "document",

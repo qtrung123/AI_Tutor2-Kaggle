@@ -13,6 +13,7 @@ from backend.document_study_state import get_document_study_state
 from backend.flashcard_quiz_service import is_flashcard_quiz
 from backend.quiz_store import get_quiz_by_id
 from backend.indexed_document_store import list_indexed_documents
+from backend.model_registry import view_model_id
 from backend import study_preferences
 from backend.study_scheduler import DEFAULT_CONFIG, deadline_risks, find_next_slot, plan_schedule
 from backend.study_session_duration import SessionDurationError, validate_new_session_minutes
@@ -797,25 +798,28 @@ def apply_adaptation(owner_id: str, plan_id: str, trigger: dict, utc_offset_minu
                                           "sessions": [_saved_session(s, titles) for s in refreshed]}, utc_offset_minutes)
 
 
-def document_progress(owner_id: str, document_id: str, utc_offset_minutes: int, local_now: str | None = None) -> dict:
-    """Read-only learner progress for one owned document (Phase 6A)."""
+def document_progress(owner_id: str, document_id: str, utc_offset_minutes: int, local_now: str | None = None,
+                      model_id: str | None = None) -> dict:
+    """Read-only learner progress for one owned document (Phase 6A); `model_id`'s work only when given."""
+    model_id = view_model_id(model_id)
     now = _parse_local_now(local_now, _validate_utc_offset(utc_offset_minutes))
-    progress = study_progress.document_progress(owner_id, document_id, now)
+    progress = study_progress.document_progress(owner_id, document_id, now, model_id)
     if progress is None:
         raise PlanNotFoundError("Document not found.")
     return progress
 
 
 def document_progress_many(owner_id: str, document_ids: list[str], utc_offset_minutes: int,
-                           local_now: str | None = None) -> dict[str, dict]:
+                           local_now: str | None = None, model_id: str | None = None) -> dict[str, dict]:
     """document_progress for several owned documents in one call (Home lists every document).
 
     Documents that are not found (deleted meanwhile, or not owned) are simply left out.
     """
+    model_id = view_model_id(model_id)
     now = _parse_local_now(local_now, _validate_utc_offset(utc_offset_minutes))
     result = {}
     for document_id in dict.fromkeys(document_ids):   # de-duplicated, order kept
-        progress = study_progress.document_progress(owner_id, document_id, now)
+        progress = study_progress.document_progress(owner_id, document_id, now, model_id)
         if progress is not None:
             result[document_id] = progress
     return result

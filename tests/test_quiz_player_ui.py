@@ -51,7 +51,7 @@ function makeQuiz(quizId, title, modelId) {
 }
 window.__quizzes = {
   "quiz-a": makeQuiz("quiz-a", "Quiz A", "qwen-2.5-7b"),
-  "quiz-b": makeQuiz("quiz-b", "Quiz B", "gemma3-12b"),
+  "quiz-b": makeQuiz("quiz-b", "Quiz B", "qwen-2.5-7b"),   // a sibling in the same (selected) model's library
   "quiz-c": makeQuiz("quiz-c", "Quiz C", "qwen-2.5-7b"),
 };
 window.__attempts = {};

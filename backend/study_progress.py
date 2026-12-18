@@ -26,9 +26,9 @@ REMAINING_STATUSES = ("scheduled", "in_progress")
 TREND_THRESHOLD_POINTS = 5.0
 
 
-def _attempts(owner_id: str, document_id: str) -> list[dict]:
-    """Completed, gradable attempts, oldest first (for a trend)."""
-    rows = quiz_store.get_document_quiz_activity(document_id, owner_id)["completed_attempts"]
+def _attempts(owner_id: str, document_id: str, model_id: str | None = None) -> list[dict]:
+    """Completed, gradable attempts, oldest first (for a trend); only `model_id`'s quizzes when given."""
+    rows = quiz_store.get_document_quiz_activity(document_id, owner_id, model_id)["completed_attempts"]
     attempts = [{"attempt_id": row["attempt_id"], "quiz_id": row["quiz_id"], "score": int(row["score"] or 0),
                  "total": int(row["total"] or 0), "percentage": round(float(row["percentage"] or 0), 2),
                  "completed_at": row["completed_at"]}
@@ -62,11 +62,12 @@ def latest_quiz_percentage(owner_id: str, document_id: str) -> float | None:
     return round(result.percentage, 2) if result else None
 
 
-def latest_quiz_percentages(owner_id: str, document_ids: list[str]) -> dict[str, float | None]:
+def latest_quiz_percentages(owner_id: str, document_ids: list[str], model_id: str | None = None) -> dict[str, float | None]:
     """latest_quiz_percentage for many of the owner's documents in one read. `document_ids` must
     be documents the owner has indexed (as the dashboard's materials are): the same latest
-    completed, gradable attempt DocumentStudyState reports, or None when there is none."""
-    attempts = quiz_store.list_completed_attempts_by_document(owner_id, document_ids)
+    completed, gradable attempt DocumentStudyState reports (for `model_id`'s quizzes when given),
+    or None when there is none."""
+    attempts = quiz_store.list_completed_attempts_by_document(owner_id, document_ids, model_id)
     latest = {}
     for document_id in document_ids:
         gradable = [row for row in attempts.get(document_id, []) if int(row["total"] or 0) > 0]
@@ -108,12 +109,13 @@ def _active_plan_for(owner_id: str, document_id: str) -> tuple[dict, dict] | tup
     return None, None
 
 
-def document_progress(owner_id: str, document_id: str, now_local: datetime) -> dict | None:
-    """Progress for one of the owner's documents, or None when it is not theirs."""
-    state = get_document_study_state(owner_id, document_id)
+def document_progress(owner_id: str, document_id: str, now_local: datetime, model_id: str | None = None) -> dict | None:
+    """Progress for one of the owner's documents, or None when it is not theirs. With `model_id`, the
+    learning state, quiz results and Study Pack are that model's only; the plan block is shared."""
+    state = get_document_study_state(owner_id, document_id, model_id=model_id)
     if state is None:
         return None
-    attempts = _attempts(owner_id, document_id)
+    attempts = _attempts(owner_id, document_id, model_id)
     latest = state.quiz.latest_completed
     plan, material = _active_plan_for(owner_id, document_id)
     plan_block = None
@@ -122,7 +124,7 @@ def document_progress(owner_id: str, document_id: str, now_local: datetime) -> d
         plan_block = {"plan_id": plan["plan_id"], "plan_title": plan["title"], "deadline": material["deadline"],
                       **_session_totals(sessions, now_local.isoformat())}
     return {
-        "document_id": document_id, "title": state.title,
+        "document_id": document_id, "title": state.title, "model_id": model_id,
         "learning": {"state": state.learning_state, "label": LEARNING_LABELS[state.learning_state],
                      "explanation": state.state_reason.message},
         "quiz": {

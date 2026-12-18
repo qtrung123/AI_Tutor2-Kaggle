@@ -71,11 +71,17 @@ window.__attempts = {
   "att-x1": grade(window.__quizzes["quiz-x"], {"1": "A", "2": "C", "4": "D"}, "att-x1", 1),
   "att-y1": grade(window.__quizzes["quiz-y"], {"1": "A", "2": "B", "3": "C", "4": "D"}, "att-y1", 1),
 };
+// The quiz's recorded model (quizzes.model_id): the generating model, or for flashcard practice the
+// model of the flashcard set it was built from.
+function quizModel(quiz) {
+  return quiz.model_id || quiz.generation_model?.model_id || null;
+}
 function summary(attempt) {
   const quiz = window.__quizzes[attempt.quiz_id];
   return {attempt_id: attempt.attempt_id, quiz_id: attempt.quiz_id, document_id: "lecture.pdf", title: quiz.title,
     difficulty: "easy", topic_id: "document", topic_name: "", score: attempt.score, total: attempt.total,
-    percentage: Math.round(attempt.percentage), attempt_number: attempt.attempt_number, completed_at: attempt.completed_at};
+    percentage: Math.round(attempt.percentage), attempt_number: attempt.attempt_number, completed_at: attempt.completed_at,
+    model_id: quizModel(quiz)};
 }
 function detail(attempt) {
   const quiz = window.__quizzes[attempt.quiz_id];
@@ -97,16 +103,17 @@ window.fetch = async (input, init = {}) => {
     {id: "gemma3-12b", label: "Gemma 3 12B", default: false, ready: true}]});
   if (p.startsWith("/api/models/") && p.endsWith("/prepare")) return json({status: "ready", ready: true});
   if (p === "/api/documents") return json([{id: "lecture.pdf", title: "Lecture", chunks: 12}]);
+  const model = u.searchParams.get("model_id");
   if (p === "/api/quizzes") return json([{document_id: "lecture.pdf", title: "Lecture", chunks: 12, has_quiz: true,
-    variants: Object.values(window.__quizzes).map((quiz) => {
+    variants: Object.values(window.__quizzes).filter((quiz) => !model || quizModel(quiz) === model).map((quiz) => {
       const done = Object.values(window.__attempts).some((attempt) => attempt.quiz_id === quiz.quiz_id);
       return {quiz_id: quiz.quiz_id, title: quiz.title, topic_id: "document", topic_name: "", assessment_scope: "document",
         difficulty: "easy", question_count: 4, requested_count: 4, status: "complete",
-        model_id: quiz.generation_model.model_id, model_name: quiz.generation_model.name,
+        model_id: quizModel(quiz), model_name: quiz.generation_model?.name || null,
         created_at: quiz.created_at, updated_at: quiz.created_at,
         progress_status: done ? "completed" : "not_started", answered: 0, total: 4, score: null, percentage: null};
     })}]);
-  if (p === "/api/quiz-history") return json(Object.values(window.__attempts).map(summary));
+  if (p === "/api/quiz-history") return json(Object.values(window.__attempts).map(summary).filter((item) => !model || item.model_id === model));
   const historyMatch = p.match(/^\/api\/quiz-history\/([^/]+)$/);
   if (historyMatch) {
     const attemptId = decodeURIComponent(historyMatch[1]);
@@ -232,13 +239,22 @@ const review = () => ({
   $("quiz-results-back").click(); await sleep(300);
   out.afterBackToQuizzes = { playerOpen: playerOpen(), isLanding: pane().classList.contains("quiz-landing"), hasHistoryX: Boolean(historyCard("Quiz X")) };
 
-  // 5) Sibling isolation: Quiz Y's Results show only Quiz Y's own attempt.
+  // 5) Sibling isolation across models: Quiz Y (Gemma) is only in Gemma's library, and its Results
+  // show only Quiz Y's own attempt. Switching back while its review is open closes it.
+  const switchModel = async (id) => {
+    const select = $("generation-model-select");
+    select.value = id; select.dispatchEvent(new Event("change", {bubbles: true})); await sleep(400);
+  };
+  await switchModel("gemma3-12b");
+  out.gemmaLibrary = { hasHistoryX: Boolean(historyCard("Quiz X")), hasHistoryY: Boolean(historyCard("Quiz Y")) };
   reviewButtonFor("Quiz Y").click(); await sleep(300);
   out.resultsY = { ...results(), lastDetailRequest: window.__historyDetailRequests.at(-1) };
   $("quiz-results-review").click(); await sleep(50);
   out.reviewY1 = review();
-  $("quiz-review-back-results").click(); await sleep(50);
-  $("quiz-results-back").click(); await sleep(300);
+  await switchModel("qwen-2.5-7b");
+  out.afterSwitchWithReviewOpen = { playerOpen: playerOpen(), noQuizLoaded: currentQuiz === null && currentAttempt === null,
+    hasHistoryX: Boolean(historyCard("Quiz X")), hasHistoryY: Boolean(historyCard("Quiz Y")),
+    playerText: $("quiz-player").hidden ? "" : $("quiz-player").textContent };
 
   // 6) No fallback: an attempt whose quiz_id does not match the card's quiz is refused.
   window.__corruptNextDetail = true;
@@ -304,6 +320,7 @@ class QuizResultsUiTests(unittest.TestCase):
 
     def test_library_review_opens_results_for_the_exact_completed_attempt(self):
         self.assertTrue(self.out["libraryBefore"]["hasHistoryX"])
+        self.assertFalse(self.out["libraryBefore"]["hasHistoryY"])   # Gemma's quiz: not in Qwen's library
         res = self.out["resultsX"]
         self.assertTrue(res["playerOpen"])
         self.assertTrue(res["libraryHidden"])
@@ -393,6 +410,13 @@ class QuizResultsUiTests(unittest.TestCase):
 
     def test_back_to_quizzes_returns_to_the_library(self):
         self.assertEqual(self.out["afterBackToQuizzes"], {"playerOpen": False, "isLanding": True, "hasHistoryX": True})
+
+    def test_each_model_lists_only_its_own_completed_quizzes(self):
+        self.assertEqual(self.out["gemmaLibrary"], {"hasHistoryX": False, "hasHistoryY": True})
+
+    def test_switching_model_closes_the_open_review_and_restores_the_other_library(self):
+        self.assertEqual(self.out["afterSwitchWithReviewOpen"],
+                         {"playerOpen": False, "noQuizLoaded": True, "hasHistoryX": True, "hasHistoryY": False, "playerText": ""})
 
     def test_sibling_quiz_results_are_isolated(self):
         res = self.out["resultsY"]

@@ -77,7 +77,8 @@ const snapshot = () => ({
   await sleep(300);
   out.empty = snapshot();
 
-  // 2) Real saved state: summary, 12 flashcards, 3 quizzes (2 completed, 1 in progress).
+  // 2) Real saved state: summary, 12 flashcards, and the selected model's (Qwen's) 2 quizzes (1 completed,
+  // 1 in progress); Gemma's completed Quiz Y is not this model's work and is not counted.
   window.__quizzes = window.__allQuizzes; window.__attempts = window.__allAttempts;
   window.__summaryReady = true; window.__flashcardCount = 12; window.__inProgress = {"quiz-z": 2};
   await loadQuizStatuses();
@@ -161,7 +162,7 @@ class SessionOverviewUiTests(unittest.TestCase):
         populated = self.out["populated"]
         self.assertEqual(populated["tools"]["summary"], "Generated")
         self.assertEqual(populated["tools"]["flashcards"], "12 cards")
-        self.assertEqual(populated["tools"]["quiz"], "3 quizzes · 1 in progress · 2 completed")
+        self.assertEqual(populated["tools"]["quiz"], "2 quizzes · 1 in progress · 1 completed")   # Qwen's only
         self.assertTrue(populated["noOverflow"])
 
     def test_continue_studying_shows_the_in_progress_quiz(self):

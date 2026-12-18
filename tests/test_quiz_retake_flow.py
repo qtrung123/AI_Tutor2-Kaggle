@@ -272,7 +272,7 @@ class QuizRetakeFlowTests(unittest.TestCase):
         self.assertIn("requestQuizRegeneration", script)
         self.assertIn('backToQuizzesButton.textContent = "← Back to Quizzes"', script)
         self.assertIn('close.textContent = "← Back to Quizzes"', script)
-        self.assertIn("const groups = Object.values(quizHistory.reduce", script)
+        self.assertIn("const groups = Object.values(modelQuizHistory().reduce", script)   # the selected model's attempts
         self.assertIn('historySummary.textContent = `Attempt history (${group.attempts.length})`', script)
         self.assertIn('makeFilter("Difficulty"', script)
         self.assertNotIn('makeFilter("Scope"', script)      # quizzes are whole-document only: no Topic/Scope filter

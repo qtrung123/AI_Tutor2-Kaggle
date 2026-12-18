@@ -63,11 +63,10 @@ function takeOverviewPrefetch(kind, key) {
 }
 
 function sessionOverviewQuizState(documentId) {
-  const variants = (quizStatuses.find((item) => item.document_id === documentId)?.variants || [])
-    .filter((variant) => variant.quiz_id);
+  const variants = modelQuizVariants(documentId).filter((variant) => variant.quiz_id);
   const byRecent = (left, right) => new Date(right.updated_at || right.created_at || 0) - new Date(left.updated_at || left.created_at || 0);
   const inProgress = variants.filter((variant) => variant.progress_status === "in_progress").sort(byRecent);
-  const attempts = quizHistory.filter((attempt) => attempt.document_id === documentId)
+  const attempts = modelQuizHistory().filter((attempt) => attempt.document_id === documentId)
     .sort((left, right) => new Date(right.completed_at || 0) - new Date(left.completed_at || 0));
   const completedQuizIds = new Set(attempts.map((attempt) => attempt.quiz_id).filter(Boolean));
   // Flashcard written practice stays in history but is never the document's latest assessment score.
@@ -607,8 +606,10 @@ function renderSessionProgress(documentId) {
 async function loadDocumentProgress(documentId) {
   if (!sessionProgressState) return;
   const request = ++documentProgressRequest;
-  // Home already holds this document's progress: show it at once, then refresh it below.
-  const cached = typeof homeDocStates !== "undefined" ? homeDocStates.get(documentId) : null;
+  const requestModelId = viewModelId();
+  // Home already holds this document's progress (for this model): show it at once, then refresh it below.
+  const homeCached = typeof homeDocStates !== "undefined" ? homeDocStates.get(documentId) : null;
+  const cached = homeCached?.model_id === requestModelId ? homeCached : null;
   if (cached) renderDocumentProgress(cached);
   else {
     if (sessionProgressPlanPanel) sessionProgressPlanPanel.hidden = true;
@@ -617,8 +618,10 @@ async function loadDocumentProgress(documentId) {
     });
   }
   try {
-    const progress = await plannerRequest(`${PROGRESS_API_BASE_URL}/${encodeURIComponent(documentId)}?utc_offset_minutes=${plannerUtcOffsetMinutes()}`);
-    if (request !== documentProgressRequest || activeDocumentId !== documentId) return;   // switched document meanwhile
+    const query = new URLSearchParams({ utc_offset_minutes: plannerUtcOffsetMinutes(), model_id: requestModelId });
+    const progress = await plannerRequest(`${PROGRESS_API_BASE_URL}/${encodeURIComponent(documentId)}?${query}`);
+    // Switched document or model meanwhile: that answer is not this view's.
+    if (request !== documentProgressRequest || activeDocumentId !== documentId || viewModelId() !== requestModelId) return;
     if (progress?.learning && typeof homeDocStates !== "undefined") homeDocStates.set(documentId, progress);
     renderDocumentProgress(progress);
   } catch (error) {

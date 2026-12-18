@@ -215,20 +215,21 @@ def count_latest_flashcards(owner_id: str, model_id: str | None = None) -> dict[
 
 
 def get_latest_flashcard_set_info(owner_id: str, document_id: str, document_hash: str,
-                                  flashcard_version: str) -> dict | None:
-    """Model/language-agnostic lookup for the Study Planner: the newest flashcard set generated
-    from the document's CURRENT content and card format, with its current card count
-    (user-added and deleted cards included). Never loads card bodies."""
+                                  flashcard_version: str, model_id: str | None = None) -> dict | None:
+    """The newest flashcard set generated from the document's CURRENT content and card format, with
+    its current card count (user-added and deleted cards included) -- by `model_id` only when given,
+    by any model otherwise (the Study Planner's model-agnostic view). Never loads card bodies."""
     initialize_flashcard_store()
+    model_sql = " AND s.model_id=?" if model_id else ""
     with _connect(autocommit=True) as connection:  # one read: no BEGIN/COMMIT round trips
         row = connection.execute(
-            """
+            f"""
             SELECT s.set_id, s.model_id, s.created_at,
                    (SELECT COUNT(*) FROM flashcards c WHERE c.set_id = s.set_id AND c.owner_id = s.owner_id) AS card_count
             FROM flashcard_sets s
-            WHERE s.owner_id=? AND s.document_id=? AND s.document_hash=? AND s.flashcard_version=?
+            WHERE s.owner_id=? AND s.document_id=? AND s.document_hash=? AND s.flashcard_version=?{model_sql}
             ORDER BY s.created_at DESC, s.set_id DESC LIMIT 1
             """,
-            (owner_id, document_id, document_hash, flashcard_version),
+            (owner_id, document_id, document_hash, flashcard_version, *((model_id,) if model_id else ())),
         ).fetchone()
     return dict(row) if row else None

@@ -140,6 +140,19 @@ def resolve_generation_model(model_id: str | None) -> str:
     return spec.ollama_model
 
 
+def view_model_id(model_id: str | None) -> str | None:
+    """The public model id a model-scoped read filters by (None when not given: every model).
+
+    Any registered model is accepted, whether or not this deployment offers it for generation, so
+    work a model made earlier stays readable; an unknown id raises ValueError (HTTP 400)."""
+    selected = str(model_id or "").strip()
+    if not selected:
+        return None
+    if selected not in _registry():
+        raise ValueError("model_id is not a known generation model.")
+    return selected
+
+
 def generation_model_label(model_id: str | None) -> str:
     """Display name of a public model id ("Gemma 3 12B"); the id itself when it is not registered."""
     selected = model_id or DEFAULT_GENERATION_MODEL

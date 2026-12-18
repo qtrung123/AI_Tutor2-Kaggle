@@ -337,7 +337,7 @@ MAX_PROGRESS_BATCH_DOCUMENTS = 200
 @router.get("/api/progress/documents")
 def progress_documents(utc_offset_minutes: int, document_ids: list[str] = Query(default=[]),
                        local_now: Optional[str] = None,
-                       current_user: dict = Depends(require_current_user)) -> dict:
+                       current_user: dict = Depends(require_current_user), model_id: Optional[str] = None) -> dict:
     """Learner progress for several documents at once: {"documents": {document_id: progress}}.
 
     The same payload as /api/progress/documents/{document_id} per document; unknown or unowned
@@ -347,7 +347,7 @@ def progress_documents(utc_offset_minutes: int, document_ids: list[str] = Query(
         raise HTTPException(status_code=422, detail=f"At most {MAX_PROGRESS_BATCH_DOCUMENTS} documents per request.")
     try:
         documents = study_plan_api_service.document_progress_many(current_user["id"], document_ids,
-                                                                  utc_offset_minutes, local_now)
+                                                                  utc_offset_minutes, local_now, model_id)
     except _PLAN_V2_ERRORS as error:
         raise _plan_v2_error(error) from error
     return {"documents": documents}
@@ -355,10 +355,12 @@ def progress_documents(utc_offset_minutes: int, document_ids: list[str] = Query(
 
 @router.get("/api/progress/documents/{document_id}")
 def progress_document(document_id: str, utc_offset_minutes: int, local_now: Optional[str] = None,
-                      current_user: dict = Depends(require_current_user)) -> dict:
-    """Learner progress for one document: learning state, quiz results, study-plan figures."""
+                      current_user: dict = Depends(require_current_user), model_id: Optional[str] = None) -> dict:
+    """Learner progress for one document: learning state, quiz results, study-plan figures. With
+    `model_id` (the selected model), the learning state, quiz results and Study Pack are that model's."""
     try:
-        return study_plan_api_service.document_progress(current_user["id"], document_id, utc_offset_minutes, local_now)
+        return study_plan_api_service.document_progress(current_user["id"], document_id, utc_offset_minutes, local_now,
+                                                        model_id)
     except _PLAN_V2_ERRORS as error:
         raise _plan_v2_error(error) from error
 

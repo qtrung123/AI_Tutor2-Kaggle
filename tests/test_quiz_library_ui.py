@@ -1,7 +1,8 @@
 """Real-browser tests for the Quiz Library default view (frontend/app.js in headless Chrome
 against a mocked API). Covers only the Quiz Library redesign requested alongside the quiz
 persistence fix: the landing header/copy, the card fields for Not Started / In Progress / Completed
-quizzes, that switching the selected model never hides a quiz, and the "..." menu's Delete action.
+quizzes, that the library shows only the selected model's quizzes (switching back restores them; an
+unknown-model quiz is never shown), and the "..." menu's Delete action.
 Does not touch the quiz player or the (temporary, unchanged) creation flow.
 
 Skipped when Chrome is not installed (set CHROME_PATH to point at it). No backend, no Ollama, no
@@ -37,22 +38,34 @@ window.__variants = [
    assessment_scope: "document", created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z",
    progress_status: "not_started", answered: 0, total: 12, score: null, percentage: null},
   {quiz_id: "q2", title: "In Progress Quiz", topic_id: "document", topic_name: "", difficulty: "medium",
-   question_count: 15, requested_count: 15, status: "complete", model_id: "gemma3-12b", model_name: "Gemma 3 12B",
+   question_count: 15, requested_count: 15, status: "complete", model_id: "qwen-2.5-7b", model_name: "Qwen2.5-7B-Instruct",
    assessment_scope: "document", created_at: "2026-01-02T00:00:00Z", updated_at: "2026-01-02T01:00:00Z",
    progress_status: "in_progress", answered: 7, total: 15, score: null, percentage: null},
   {quiz_id: "p1", title: "Flashcard Practice", topic_id: "document", topic_name: "Entire document", difficulty: "medium",
-   question_count: 8, requested_count: 8, status: "complete", model_id: null, model_name: null,
+   question_count: 8, requested_count: 8, status: "complete", model_id: "qwen-2.5-7b", model_name: null,
    assessment_scope: "document", created_at: "2026-01-04T00:00:00Z", updated_at: "2026-01-04T00:00:00Z",
    progress_status: "not_started", answered: 0, total: 8, score: null, percentage: null, practice: true},
+  {quiz_id: "g1", title: "Gemma Quiz", topic_id: "document", topic_name: "", difficulty: "medium",
+   question_count: 10, requested_count: 10, status: "complete", model_id: "gemma3-12b", model_name: "Gemma 3 12B",
+   assessment_scope: "document", created_at: "2026-01-02T00:00:00Z", updated_at: "2026-01-02T01:00:00Z",
+   progress_status: "in_progress", answered: 4, total: 10, score: null, percentage: null},
+  {quiz_id: "legacy", title: "Legacy Quiz", topic_id: "document", topic_name: "", difficulty: "easy",
+   question_count: 5, requested_count: 5, status: "complete", model_id: null, model_name: null,
+   assessment_scope: "document", created_at: "2025-01-01T00:00:00Z", updated_at: "2025-01-01T00:00:00Z",
+   progress_status: "not_started", answered: 0, total: 5, score: null, percentage: null},
 ];
 window.__history = [{
   attempt_id: "a1", quiz_id: "q3", document_id: "lecture.pdf", title: "Completed Quiz", difficulty: "difficult",
   topic_id: "document", topic_name: "", score: 9, total: 12, percentage: 75, attempt_number: 1,
-  completed_at: "2026-01-03T00:00:00Z",
+  completed_at: "2026-01-03T00:00:00Z", model_id: "qwen-2.5-7b",
 }, {
   attempt_id: "a2", quiz_id: "p2", document_id: "lecture.pdf", title: "Completed Practice", difficulty: "easy",
   topic_id: "document", topic_name: "", score: 6, total: 8, percentage: 75, attempt_number: 1,
-  completed_at: "2026-01-05T00:00:00Z", practice: true,
+  completed_at: "2026-01-05T00:00:00Z", practice: true, model_id: "qwen-2.5-7b",
+}, {
+  attempt_id: "g-a1", quiz_id: "g2", document_id: "lecture.pdf", title: "Gemma Completed", difficulty: "easy",
+  topic_id: "document", topic_name: "", score: 4, total: 5, percentage: 80, attempt_number: 1,
+  completed_at: "2026-01-06T00:00:00Z", model_id: "gemma3-12b",
 }];
 window.__deleted = [];
 const json = (data, status = 200) => new Response(JSON.stringify(data), {status, headers: {"Content-Type": "application/json"}});
@@ -68,8 +81,12 @@ window.fetch = async (input, init = {}) => {
     {id: "gemma3-12b", label: "Gemma 3 12B", default: false, ready: true}]});
   if (p.startsWith("/api/models/") && p.endsWith("/prepare")) return json({status: "ready", ready: true});
   if (p === "/api/documents") return json([{id: "lecture.pdf", title: "Lecture", chunks: 12}]);
-  if (p === "/api/quizzes") return json([{document_id: "lecture.pdf", title: "Lecture", chunks: 12, has_quiz: window.__variants.length > 0, variants: window.__variants}]);
-  if (p === "/api/quiz-history") return json(window.__history);
+  const model = u.searchParams.get("model_id");
+  const ofModel = (item) => !model || item.model_id === model;
+  // A slow answer for one model (it lands after the learner switched away).
+  if (window.__slowModel && model === window.__slowModel && p === "/api/quiz-history") await new Promise((resolve) => setTimeout(resolve, 600));
+  if (p === "/api/quizzes") return json([{document_id: "lecture.pdf", title: "Lecture", chunks: 12, has_quiz: window.__variants.some(ofModel), variants: window.__variants.filter(ofModel)}]);
+  if (p === "/api/quiz-history") return json(window.__history.filter(ofModel));
   if (p === "/api/quiz/lecture.pdf" && method === "GET") return json({document_id: "lecture.pdf", difficulty: u.searchParams.get("difficulty"), topic_id: u.searchParams.get("topic_id"), quiz: null, latest_attempt: null, attempt_summary: null});
   if (p.startsWith("/api/quizzes/") && method === "DELETE") {
     const quizId = decodeURIComponent(p.split("/").pop());
@@ -155,11 +172,27 @@ const cardText = (card) => card.textContent;
   } : null;
   out.completedButtons = completed ? buttons(completed) : null;
 
-  // Switching the selected model must never hide any quiz from the library.
+  // The library is the selected model's: switching shows only that model's quizzes, switching back
+  // restores the previous model's (nothing was deleted), and an unknown-model quiz is never listed.
+  const titles = () => cards().map((c) => c.querySelector("strong")?.textContent);
   const modelSelect = document.getElementById("generation-model-select");
-  modelSelect.value = "gemma3-12b"; modelSelect.dispatchEvent(new Event("change", {bubbles: true})); await sleep(200);
-  out.afterModelSwitch = { cardCount: cards().length, titles: cards().map((c) => c.querySelector("strong")?.textContent) };
-  modelSelect.value = "qwen-2.5-7b"; modelSelect.dispatchEvent(new Event("change", {bubbles: true})); await sleep(200);
+  const callsBefore = window.__calls.length;
+  modelSelect.value = "gemma3-12b"; modelSelect.dispatchEvent(new Event("change", {bubbles: true})); await sleep(300);
+  const switchCalls = window.__calls.slice(callsBefore);
+  out.afterModelSwitch = { cardCount: cards().length, titles: titles(),
+    requests: switchCalls.filter((c) => /\/api\/(quizzes|quiz-history)\?/.test(c)),
+    dashboard: switchCalls.filter((c) => c.includes("/api/dashboard")),
+    progress: switchCalls.filter((c) => c.includes("/api/progress/documents/lecture.pdf")) };
+  modelSelect.value = "qwen-2.5-7b"; modelSelect.dispatchEvent(new Event("change", {bubbles: true})); await sleep(300);
+  out.afterSwitchBack = { cardCount: cards().length, titles: titles() };
+
+  // A Qwen answer that arrives after the switch to Gemma is dropped: Gemma's view never shows Qwen's quizzes.
+  window.__slowModel = "qwen-2.5-7b";
+  loadQuizHistory("lecture.pdf");
+  modelSelect.value = "gemma3-12b"; modelSelect.dispatchEvent(new Event("change", {bubbles: true})); await sleep(1000);
+  out.afterLateAnswer = { titles: titles() };
+  window.__slowModel = null;
+  modelSelect.value = "qwen-2.5-7b"; modelSelect.dispatchEvent(new Event("change", {bubbles: true})); await sleep(300);
 
   // Delete the "Not Started" quiz via its "..." menu; the other two must remain.
   const menu = byTitle("Not Started Quiz").querySelector(".quiz-card-menu");
@@ -279,7 +312,7 @@ class QuizLibraryUiTests(unittest.TestCase):
         self.assertIsNotNone(card)
         self.assertIn("In Progress", card["text"])
         self.assertIn("7 / 15 answered", card["text"])
-        self.assertIn("Generated by Gemma 3 12B", card["text"])
+        self.assertIn("Generated by Qwen 2.5 7B", card["text"])
         self.assertTrue(card["hasResume"])
 
     def test_completed_card_shows_score_and_a_review_action(self):
@@ -290,10 +323,23 @@ class QuizLibraryUiTests(unittest.TestCase):
         self.assertTrue(card["hasReview"])
         self.assertTrue(card["hasMenu"])
 
-    def test_switching_the_selected_model_never_hides_a_quiz(self):
-        after = self.out["afterModelSwitch"]
-        self.assertEqual(after["cardCount"], 5)
-        self.assertEqual(set(after["titles"]), {"Not Started Quiz", "In Progress Quiz", "Completed Quiz", "Flashcard Practice", "Completed Practice"})
+    def test_the_default_view_never_lists_another_models_or_unknown_model_quizzes(self):
+        titles = {title for section in self.out["sections"] for title in section["titles"]}
+        self.assertEqual(titles, {"Not Started Quiz", "In Progress Quiz", "Completed Quiz", "Flashcard Practice", "Completed Practice"})
+
+    def test_switching_models_shows_only_that_models_quizzes_and_switching_back_restores_them(self):
+        gemma = self.out["afterModelSwitch"]
+        self.assertEqual(set(gemma["titles"]), {"Gemma Quiz", "Gemma Completed"})   # no Qwen and no legacy quiz
+        self.assertTrue(gemma["requests"])
+        self.assertTrue(all("model_id=gemma3-12b" in call for call in gemma["requests"]), gemma["requests"])
+        self.assertTrue(gemma["dashboard"] and all("model_id=gemma3-12b" in call for call in gemma["dashboard"]), gemma["dashboard"])
+        self.assertTrue(gemma["progress"] and all("model_id=gemma3-12b" in call for call in gemma["progress"]), gemma["progress"])
+        back = self.out["afterSwitchBack"]
+        self.assertEqual(back["cardCount"], 5)
+        self.assertEqual(set(back["titles"]), {"Not Started Quiz", "In Progress Quiz", "Completed Quiz", "Flashcard Practice", "Completed Practice"})
+
+    def test_a_late_answer_for_the_previous_model_never_lands_in_the_new_models_view(self):
+        self.assertEqual(set(self.out["afterLateAnswer"]["titles"]), {"Gemma Quiz", "Gemma Completed"})
 
     def test_delete_via_the_menu_removes_only_that_quiz(self):
         after = self.out["afterDelete"]

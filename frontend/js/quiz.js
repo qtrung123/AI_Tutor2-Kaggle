@@ -102,18 +102,61 @@ function renderQuizDifficultySegments() {
 // flashcard_count in each status is the selected model's: a quiz needs flashcards from its own model
 // (the backend enforces the same rule), so the statuses are re-read whenever the model changes.
 async function loadQuizStatuses() {
-  const requestModelId = selectedModelId;
+  const requestModelId = viewModelId();
   try {
-    const query = requestModelId ? `?${new URLSearchParams({ model_id: requestModelId })}` : "";
-    const response = await fetch(`${QUIZZES_API_URL}${query}`);
+    const response = await fetch(`${QUIZZES_API_URL}?${new URLSearchParams({ model_id: requestModelId })}`);
     if (!response.ok) {
       throw new Error(`Quiz status API returned ${response.status}`);
     }
     const statuses = await response.json();
-    if (selectedModelId === requestModelId) quizStatuses = statuses;   // never another model's counts
+    if (viewModelId() === requestModelId) quizStatuses = statuses;   // never another model's quizzes or counts
   } catch (error) {
-    if (selectedModelId === requestModelId) quizStatuses = [];
+    if (viewModelId() === requestModelId) quizStatuses = [];
   }
+}
+
+// ---- Model scope: each list holds only the selected model's quizzes ---------------------------------
+// The backend already filters by model; these also drop anything loaded for a model that is no
+// longer selected (a response that landed during a switch), so nothing leaks between models.
+
+function modelQuizVariants(documentId) {
+  const modelId = viewModelId();
+  return (quizStatuses.find((item) => item.document_id === documentId)?.variants || [])
+    .filter((variant) => variant.model_id === modelId);
+}
+
+function modelQuizHistory() {
+  const modelId = viewModelId();
+  return quizHistory.filter((attempt) => attempt.model_id === modelId);
+}
+
+function modelPendingQuizzes(documentId) {
+  const modelId = viewModelId();
+  return [...pendingQuizGenerations.values()].filter((item) => item.documentId === documentId && item.modelId === modelId);
+}
+
+// A model switch: nothing of the previous model's quizzes stays on screen. An open quiz is saved
+// (its progress stays resumable from that model's Library) and the player, results and review are
+// closed; the history and statuses are read again for the new model. A generation still running
+// keeps going and its quiz appears when its own model is selected again. `closePlayer: false` (the
+// model list arriving at startup) keeps a quiz the learner explicitly opened, e.g. from a planned session.
+async function switchQuizModelView({ closePlayer = true } = {}) {
+  quizHistory = [];
+  quizLibraryLoadedAt = 0;
+  if (closePlayer || !quizPlayerOpen) {
+    quizDetailRequestSeq += 1;   // a still-loading quiz can no longer land
+    if (quizPlayerOpen) {
+      detachQuizAutosave();
+      setQuizPlayerVisible(false);
+    }
+    backToQuizzes();
+  }
+  const documentId = quizDocumentSelect?.value || activeDocumentId || "";
+  await Promise.all([loadQuizStatuses(), documentId ? loadQuizHistory(documentId, { background: true }) : null]);
+  updateDifficultyOptions();
+  renderQuizFlashcardRequirement();
+  renderQuizHistory();
+  if (document.body.dataset.sessionTab === "overview" && typeof renderSessionOverview === "function") renderSessionOverview();
 }
 
 async function loadIndexedDocuments() {
@@ -519,17 +562,20 @@ async function loadQuizHistory(documentId = quizDocumentSelect?.value || activeD
   }
   if (!requestDocumentId) return;
   quizLibraryLoadedAt = Date.now();
+  const requestModelId = viewModelId();
+  // Another document or model was selected while this was loading: its answer is not shown.
+  const stale = () => (quizDocumentSelect?.value || "") !== requestDocumentId || viewModelId() !== requestModelId;
   try {
-    const query = new URLSearchParams({ document_id: requestDocumentId });
+    const query = new URLSearchParams({ document_id: requestDocumentId, model_id: requestModelId });
     const response = await fetch(`${QUIZ_HISTORY_API_URL}?${query}`);
     if (!response.ok) {
       throw new Error(`Quiz history API returned ${response.status}`);
     }
     const history = await response.json();
-    if ((quizDocumentSelect?.value || "") !== requestDocumentId) return;
-    quizHistory = history.filter((attempt) => attempt.document_id === requestDocumentId);
+    if (stale()) return;
+    quizHistory = history.filter((attempt) => attempt.document_id === requestDocumentId && attempt.model_id === requestModelId);
   } catch (error) {
-    if ((quizDocumentSelect?.value || "") !== requestDocumentId) return;
+    if (stale()) return;
     quizHistory = [];
   }
   renderQuizHistory();
@@ -560,9 +606,9 @@ function quizListState(groups) {
   const passesFilters = (difficulty) => quizHistoryDifficultyFilter === "all" || difficulty === quizHistoryDifficultyFilter;
   const activeDocument = quizDocumentSelect?.value || activeDocumentId;
   const attemptedQuizIds = new Set(groups.map((group) => group.quizId));
-  const savedVariants = (quizStatuses.find((item) => item.document_id === activeDocument)?.variants || [])
+  const savedVariants = modelQuizVariants(activeDocument)
     .filter((variant) => variant.quiz_id && variant.topic_id === "document" && !attemptedQuizIds.has(variant.quiz_id));
-  const pending = [...pendingQuizGenerations.values()].filter((item) => item.documentId === activeDocument);
+  const pending = modelPendingQuizzes(activeDocument);
   const visibleGroups = groups.filter(({ latest }) => passesFilters(latest.difficulty));
   const visibleSaved = savedVariants.filter((variant) => passesFilters(variant.difficulty));
   const visiblePending = pending.filter((item) => passesFilters(item.difficulty));
@@ -578,7 +624,7 @@ function renderQuizHistory() {
     return;
   }
   quizHistoryList.innerHTML = "";
-  const groups = Object.values(quizHistory.reduce((byQuiz, attempt) => {
+  const groups = Object.values(modelQuizHistory().reduce((byQuiz, attempt) => {
     const key = attempt.quiz_id || `legacy:${attempt.document_id}:${attempt.topic_id}:${attempt.difficulty}`;
     if (!byQuiz[key]) byQuiz[key] = { quizId: key, attempts: [] };
     byQuiz[key].attempts.push(attempt);
@@ -615,9 +661,9 @@ function renderQuizHistory() {
   const libraryDocument = quizDocumentSelect?.value || activeDocumentId;
   const libraryDifficulties = new Set([
     ...groups.map((group) => group.latest.difficulty),
-    ...(quizStatuses.find((item) => item.document_id === libraryDocument)?.variants || [])
+    ...modelQuizVariants(libraryDocument)
       .filter((variant) => variant.quiz_id && variant.topic_id === "document").map((variant) => variant.difficulty),
-    ...[...pendingQuizGenerations.values()].filter((item) => item.documentId === libraryDocument).map((item) => item.difficulty),
+    ...modelPendingQuizzes(libraryDocument).map((item) => item.difficulty),
   ].filter(Boolean));
   filters.hidden = libraryDifficulties.size < 2;
   if (filters.hidden) quizHistoryDifficultyFilter = "all";
@@ -1075,9 +1121,11 @@ async function generateAssessmentQuiz() {
     // A partial result (fewer distinct grounded questions than requested) is still a success -- the
     // quiz never repeats a concept or invents material to reach the count.
     const actual = generatedQuiz.actual_count ?? generatedQuiz.question_count;
+    // The model was switched meanwhile: the quiz is listed under its own model, not the one on screen.
+    const otherModel = generationRequest.model_id !== viewModelId() ? ` for ${modelLabel(generationRequest.model_id)}` : "";
     showToast(generatedQuiz.status === "partial"
-      ? (generatedQuiz.assessment_plan?.shortfall_message || `Quiz created with ${actual} questions. Grounded quality was prioritized.`)
-      : `Quiz created with ${actual} questions`);
+      ? (generatedQuiz.assessment_plan?.shortfall_message || `Quiz created${otherModel} with ${actual} questions. Grounded quality was prioritized.`)
+      : `Quiz created${otherModel} with ${actual} questions`);
   } catch (error) {
     // Only a reconciliation that ran out of time leaves the outcome open (the quiz may still finish).
     if (!error.stillGenerating) unresolvedQuizGeneration = null;

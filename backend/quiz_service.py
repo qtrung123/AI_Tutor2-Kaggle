@@ -698,7 +698,8 @@ def _quiz_variant_status(quiz: dict, owner_id: str = LEGACY_USER_ID) -> dict:
         "question_count": actual,
         "requested_count": requested,
         "status": "complete" if actual >= requested else "partial",
-        "model_id": model.get("model_id"),
+        # The persisted quizzes.model_id is authoritative (practice quizzes record no generation model).
+        "model_id": quiz.get("model_id") or model.get("model_id"),
         "model_name": model.get("name"),
         "created_at": quiz.get("created_at"),
         "updated_at": (attempt.get("updated_at") if attempt else None) or quiz.get("created_at"),
@@ -862,14 +863,16 @@ def _generate_quiz(
 
 def list_quiz_statuses(owner_id: str = LEGACY_USER_ID, model_id: str | None = None) -> list[dict]:
     """Return quiz/status information for every indexed document. `flashcard_count` counts only the
-    flashcards `model_id` (a public model id) generated, the same set its quizzes are built from."""
+    flashcards `model_id` (a public model id) generated, the same set its quizzes are built from.
+    With `model_id`, `variants` are only that model's quizzes (unknown-model quizzes are left out);
+    without it, every model's quizzes are listed."""
     statuses = []
     # A new quiz needs the selected model's flashcards: the Quiz tab shows "Create Flashcards first" at 0.
     flashcard_counts = count_latest_flashcards(owner_id, model_id or QUIZ_DEFAULT_GENERATION_MODEL)
 
     for document in list_indexed_documents(owner_id):
         document_id = document["id"]
-        document_quizzes = list_document_quizzes(document_id, owner_id)
+        document_quizzes = list_document_quizzes(document_id, owner_id, model_id=model_id)
         variants = [_quiz_variant_status(quiz, owner_id) for quiz in document_quizzes.values()]
 
         statuses.append(
@@ -886,10 +889,12 @@ def list_quiz_statuses(owner_id: str = LEGACY_USER_ID, model_id: str | None = No
     return statuses
 
 
-def build_learning_dashboard(student_id: str = LEGACY_USER_ID) -> dict:
-    """Aggregate the indexed documents and quiz attempts for Overview."""
+def build_learning_dashboard(student_id: str = LEGACY_USER_ID, model_id: str | None = None) -> dict:
+    """Aggregate the indexed documents and quiz attempts for Overview. With `model_id`, the quiz
+    figures count only that model's quizzes (unknown-model quizzes never count); the documents
+    themselves are shared by every model."""
     documents = list_indexed_documents(student_id)
-    attempts = load_quiz_history(student_id=student_id, include_practice=False)   # assessment only
+    attempts = load_quiz_history(student_id=student_id, include_practice=False, model_id=model_id)   # assessment only
     answered_questions = sum(len(attempt.get("question_results", [])) for attempt in attempts)
     latest_attempt = attempts[0] if attempts else None
     latest_summary = None
@@ -904,6 +909,7 @@ def build_learning_dashboard(student_id: str = LEGACY_USER_ID) -> dict:
         }
     return {
         "student_id": student_id,
+        "model_id": model_id,
         "metrics": {"documents": len(documents), "answered_questions": answered_questions},
         "latest_attempt": latest_summary,
         "materials": [
