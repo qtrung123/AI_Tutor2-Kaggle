@@ -103,13 +103,25 @@ def save_flashcards(identity: dict, cards: list[dict]) -> dict:
     return {"set_id": set_id, "created_at": created_at, "cards": list_flashcards(identity["owner_id"], identity["document_id"], set_id)}
 
 
-def list_flashcards(owner_id: str, document_id: str, set_id: str | None = None) -> list[dict]:
+def list_flashcards(owner_id: str, document_id: str, set_id: str | None = None,
+                    model_id: str | None = None) -> list[dict]:
+    """The cards of one set: `set_id`, else the document's newest set. With `model_id`, only a set
+    that model generated: the newest one of that model, or `set_id` only if that model made it
+    (otherwise nothing) -- one model's quiz never reads another model's flashcards."""
     initialize_flashcard_store()
     with _connect() as connection:
         if not set_id:
+            model_filter, params = ("AND model_id=?", (owner_id, document_id, model_id)) if model_id else ("", (owner_id, document_id))
             row = connection.execute(
-                "SELECT set_id FROM flashcard_sets WHERE owner_id=? AND document_id=? ORDER BY created_at DESC LIMIT 1",
-                (owner_id, document_id),
+                f"SELECT set_id FROM flashcard_sets WHERE owner_id=? AND document_id=? {model_filter} "
+                "ORDER BY created_at DESC LIMIT 1",
+                params,
+            ).fetchone()
+            set_id = row["set_id"] if row else None
+        elif model_id:
+            row = connection.execute(
+                "SELECT set_id FROM flashcard_sets WHERE set_id=? AND owner_id=? AND document_id=? AND model_id=?",
+                (set_id, owner_id, document_id, model_id),
             ).fetchone()
             set_id = row["set_id"] if row else None
         if not set_id:
@@ -179,22 +191,25 @@ def delete_document_flashcards(owner_id: str, document_id: str) -> None:
         connection.execute("DELETE FROM flashcard_sets WHERE owner_id=? AND document_id=?", (owner_id, document_id))
 
 
-def count_latest_flashcards(owner_id: str) -> dict[str, int]:
+def count_latest_flashcards(owner_id: str, model_id: str | None = None) -> dict[str, int]:
     """document_id -> usable cards (non-empty front and back) in that document's newest set, for every
-    document of this owner that has one: the same set list_flashcards(owner, document) reads. One query."""
+    document of this owner that has one: the same set list_flashcards(owner, document, model_id=...)
+    reads. With `model_id`, the newest set THAT model generated (other models' sets never count). One query."""
     initialize_flashcard_store()
+    set_model = "AND s.model_id = ?" if model_id else ""
+    newest_model = "AND n.model_id = s.model_id" if model_id else ""
     with _connect(autocommit=True) as connection:
         rows = connection.execute(
-            """
+            f"""
             SELECT c.document_id, COUNT(*) AS card_count
             FROM flashcards c
             JOIN flashcard_sets s ON s.set_id = c.set_id AND s.owner_id = c.owner_id
-            WHERE c.owner_id=? AND TRIM(c.front) <> '' AND TRIM(c.back) <> ''
+            WHERE c.owner_id=? AND TRIM(c.front) <> '' AND TRIM(c.back) <> '' {set_model}
               AND s.created_at = (SELECT MAX(n.created_at) FROM flashcard_sets n
-                                  WHERE n.owner_id = s.owner_id AND n.document_id = s.document_id)
+                                  WHERE n.owner_id = s.owner_id AND n.document_id = s.document_id {newest_model})
             GROUP BY c.document_id
             """,
-            (owner_id,),
+            (owner_id, model_id) if model_id else (owner_id,),
         ).fetchall()
     return {row["document_id"]: int(row["card_count"]) for row in rows}
 

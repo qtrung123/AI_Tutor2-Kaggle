@@ -767,13 +767,16 @@ def current_document_cards(cards: list[dict], chunks: list[dict]) -> list[dict]:
             if not current or not card.get("source_chunk_ids") or current & versions(card["source_chunk_ids"])]
 
 
-def usable_flashcards(owner_id: str, document_id: str) -> list[dict]:
-    """The document's newest flashcard set, cards with both sides filled in (what a quiz can use)."""
-    return _usable_cards(owner_id, document_id, None)
+def usable_flashcards(owner_id: str, document_id: str, model_id: str | None) -> list[dict]:
+    """The newest flashcard set `model_id` generated for the document, cards with both sides filled
+    in (what that model's quiz can use): another model's flashcards never count. `model_id` is a
+    public model id and must be passed explicitly; None (any model's newest set) is only for callers
+    that compare models on one shared set, such as the admin Quiz model benchmark."""
+    return _usable_cards(owner_id, document_id, None, model_id)
 
 
-def _usable_cards(owner_id: str, document_id: str, set_id: str | None) -> list[dict]:
-    return [card for card in list_flashcards(owner_id, document_id, set_id or None)
+def _usable_cards(owner_id: str, document_id: str, set_id: str | None, model_id: str | None = None) -> list[dict]:
+    return [card for card in list_flashcards(owner_id, document_id, set_id or None, model_id=model_id)
             if _clean(card.get("front")) and _clean(card.get("back"))]
 
 
@@ -787,11 +790,13 @@ def create_flashcard_written_quiz(
     rng: random.Random | None = None,
     include_matching: bool = False,
     card_only_fill_blank: bool = False,
+    model_id: str | None = None,
 ) -> dict:
     """Build, persist and return a written quiz from this owner's flashcards of this document.
 
     `set_id` selects that exact set (it must belong to this owner and document); without it the
-    document's newest set is used. `question_count` counts cards (None = every usable card); a
+    document's newest set is used. With `model_id`, only that model's flashcards: its newest set, or
+    `set_id` only if that model generated it (otherwise NoFlashcardsAvailable). `question_count` counts cards (None = every usable card); a
     matching activity covers several cards, so the quiz may have fewer questions than cards.
 
     `include_matching` is set only by Flashcards -> Practice as Quiz. Without it (the Planner's
@@ -811,7 +816,7 @@ def create_flashcard_written_quiz(
     document = get_indexed_document(owner_id, document_id)
     if not document:
         raise ValueError("Document not found.")
-    cards = _usable_cards(owner_id, document_id, set_id)
+    cards = _usable_cards(owner_id, document_id, set_id, model_id)
     if not cards:
         raise NoFlashcardsAvailable(NO_FLASHCARDS_MESSAGE)
     count = len(cards) if question_count is None else int(question_count)

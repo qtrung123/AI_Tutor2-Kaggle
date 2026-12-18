@@ -1,4 +1,6 @@
 """Quiz Library routes: per-document quiz statuses and permanent quiz deletion."""
+from typing import Optional
+
 from fastapi import APIRouter, Depends, HTTPException
 
 from backend.api.deps import require_current_user
@@ -8,15 +10,16 @@ router = APIRouter()
 
 
 @router.get("/api/quizzes")
-def quizzes(current_user: dict = Depends(require_current_user)) -> list[dict]:
+def quizzes(model_id: Optional[str] = None, current_user: dict = Depends(require_current_user)) -> list[dict]:
     """
     Return quiz generation and completion status for all indexed documents.
 
     The Practice page uses this to decide whether the primary action should be
-    Generate Quiz, Start Quiz, or Review Quiz.
+    Generate Quiz, Start Quiz, or Review Quiz. `flashcard_count` is the selected model's (`model_id`,
+    default: the quiz default model): what POST /api/quiz/generate requires for that model.
     """
     try:
-        return list_quiz_statuses(current_user["id"])
+        return list_quiz_statuses(current_user["id"], model_id)
     except Exception as error:
         raise HTTPException(
             status_code=500,

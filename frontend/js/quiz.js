@@ -10,19 +10,21 @@ function currentQuizKey() {
 }
 
 // A saved quiz counts as "saved" for the current form only if it was made with the same model and
-// (for a Custom count) number of questions. (A quiz saved before models were recorded has neither:
-// it stays "saved".) AI Auto sizes every quiz from its material, so any count matches it.
+// (for a Custom count) number of questions. A quiz whose model is unknown (saved before models were
+// recorded) never matches: it is never reused for any model. AI Auto sizes every quiz from its
+// material, so any count matches it.
 function variantMatchesSettings(variant) {
-  const modelMatches = !variant.model_id && !variant.model_name || !selectedModelId || variant.model_id === selectedModelId;
+  const modelMatches = !selectedModelId || Boolean(variant.model_id) && variant.model_id === selectedModelId;
   const count = selectedQuestionCount();
   const countMatches = count === null || !variant.requested_count || variant.requested_count === count;
   return modelMatches && countMatches;
 }
 
-// A new quiz is built from the document's flashcards and its text: without flashcards the Create
-// Quiz sheet says "Create Flashcards first" and links to the Flashcards tab (nothing is generated
-// for the learner). flashcard_count comes with the quiz statuses; unknown counts as available and
-// the backend still refuses (409) when there are none.
+// A new quiz is built from the flashcards the SELECTED model generated and the document's text:
+// without them the Create Quiz sheet says "Create Flashcards first" and links to the Flashcards tab
+// (nothing is generated for the learner); another model's flashcards never count. flashcard_count
+// comes with the quiz statuses for the selected model; unknown counts as available and the backend
+// still refuses (409) when that model has none.
 function selectedDocumentHasFlashcards() {
   const count = getSelectedQuizStatus()?.flashcard_count;
   return count === undefined || count > 0;
@@ -35,7 +37,7 @@ function renderQuizFlashcardRequirement() {
     panel = document.createElement("div");
     panel.id = "quiz-flashcards-required";
     panel.className = "quiz-flashcards-required";
-    panel.innerHTML = '<p><strong>Create Flashcards first</strong><span>A quiz is built from this document’s flashcards and its text. Generate the flashcards in the Flashcards tab, then come back here.</span></p>';
+    panel.innerHTML = '<p><strong>Create Flashcards first</strong><span class="quiz-flashcards-required-detail"></span></p>';
     const go = document.createElement("button");
     go.type = "button";
     go.className = "secondary-button";
@@ -48,6 +50,10 @@ function renderQuizFlashcardRequirement() {
     panel.appendChild(go);
     generateQuizButton.before(panel);
   }
+  // Names the selected model: its own flashcards are required, whatever other models have made.
+  const model = modelLabel(selectedModelId) || "the selected model";
+  panel.querySelector(".quiz-flashcards-required-detail").textContent =
+    `A quiz is built from the flashcards ${model} generated for this document and its text. Generate them with ${model} in the Flashcards tab, then come back here.`;
   const ready = selectedDocumentHasFlashcards();
   panel.hidden = ready;
   if (!quizGenerationInFlight) generateQuizButton.disabled = !ready;
@@ -93,15 +99,20 @@ function renderQuizDifficultySegments() {
   });
 }
 
+// flashcard_count in each status is the selected model's: a quiz needs flashcards from its own model
+// (the backend enforces the same rule), so the statuses are re-read whenever the model changes.
 async function loadQuizStatuses() {
+  const requestModelId = selectedModelId;
   try {
-    const response = await fetch(QUIZZES_API_URL);
+    const query = requestModelId ? `?${new URLSearchParams({ model_id: requestModelId })}` : "";
+    const response = await fetch(`${QUIZZES_API_URL}${query}`);
     if (!response.ok) {
       throw new Error(`Quiz status API returned ${response.status}`);
     }
-    quizStatuses = await response.json();
+    const statuses = await response.json();
+    if (selectedModelId === requestModelId) quizStatuses = statuses;   // never another model's counts
   } catch (error) {
-    quizStatuses = [];
+    if (selectedModelId === requestModelId) quizStatuses = [];
   }
 }
 

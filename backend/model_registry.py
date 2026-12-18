@@ -140,6 +140,13 @@ def resolve_generation_model(model_id: str | None) -> str:
     return spec.ollama_model
 
 
+def generation_model_label(model_id: str | None) -> str:
+    """Display name of a public model id ("Gemma 3 12B"); the id itself when it is not registered."""
+    selected = model_id or DEFAULT_GENERATION_MODEL
+    spec = _registry().get(selected)
+    return spec.display_name if spec else selected
+
+
 def list_generation_models() -> list[dict]:
     registry = _registry()
     return [{"id": model_id, "label": registry[model_id].display_name, "default": model_id == DEFAULT_GENERATION_MODEL,

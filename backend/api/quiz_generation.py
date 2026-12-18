@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 
 from backend.api.deps import require_current_user
 from backend.flashcard_quiz_service import QUIZ_CUSTOM_MAX_QUESTIONS, QUIZ_CUSTOM_MIN_QUESTIONS, usable_flashcards
-from backend.model_registry import prepare_generation_model, resolve_generation_model
+from backend.model_registry import generation_model_label, prepare_generation_model, resolve_generation_model
 from backend.quiz_attempt_service import load_quiz_with_attempt
 from backend.quiz_service import QuizGenerationError, generate_quiz
 from config import QUIZ_DEFAULT_GENERATION_MODEL
@@ -21,7 +21,8 @@ router = APIRouter()
 # quiz attempt routes), keeping the app's route registration order unchanged.
 regenerate_router = APIRouter()
 
-CREATE_FLASHCARDS_FIRST = "Create Flashcards first: a quiz is built from this document's flashcards and its text."
+CREATE_FLASHCARDS_FIRST = ("Create Flashcards first with {model}: a quiz is built from the flashcards {model} "
+                           "generated for this document and its text.")
 # None = AI Auto (the quiz decides its TOTAL from the material); a number is a custom TOTAL of question
 # activities across every type (a matching activity counts once).
 QuestionCount = Optional[int]
@@ -76,10 +77,15 @@ def _generation_record(owner_id: str, client_request_id: str) -> Optional[dict]:
         return dict(entry) if entry is not None else None
 
 
-def _require_flashcards(owner_id: str, document_id: str) -> None:
-    """A new quiz needs the document's flashcards; they are never generated here."""
-    if not usable_flashcards(owner_id, document_id):
-        raise HTTPException(status_code=409, detail=CREATE_FLASHCARDS_FIRST)
+def _require_flashcards(owner_id: str, document_id: str, model_id: str) -> None:
+    """A new quiz needs flashcards the quiz's own model generated for the document; another model's
+    flashcards never count, and none are generated here. An unknown model is a 400, as before."""
+    try:
+        resolve_generation_model(model_id)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    if not usable_flashcards(owner_id, document_id, model_id):
+        raise HTTPException(status_code=409, detail=CREATE_FLASHCARDS_FIRST.format(model=generation_model_label(model_id)))
 
 
 class QuizGenerateRequest(BaseModel):
@@ -203,7 +209,7 @@ def quiz_generate(request: QuizGenerateRequest, current_user: dict = Depends(req
     if not quiz_name:
         raise HTTPException(status_code=400, detail="quiz_name must not be empty or whitespace-only.")
 
-    _require_flashcards(current_user["id"], request.document_id)
+    _require_flashcards(current_user["id"], request.document_id, request.model_id or QUIZ_DEFAULT_GENERATION_MODEL)
     owner_id, client_request_id = current_user["id"], request.client_request_id
     if not client_request_id:
         return _generate_quiz_response(request, current_user, quiz_name)
@@ -266,6 +272,7 @@ def _generate_quiz_response(request: QuizGenerateRequest, current_user: dict, qu
             question_count=request.question_count,
             owner_id=current_user["id"],
             model_id=resolve_generation_model(quiz_model_id),
+            flashcard_model_id=quiz_model_id,   # only this model's flashcards
             quiz_name=quiz_name,
             regenerate=request.regenerate,
         )
@@ -293,9 +300,9 @@ def quiz_regenerate(document_id: str, request: QuizRegenerateRequest, current_us
     Attempts for that document are reset after a successful regeneration so
     old answers are not shown against a new question set.
     """
-    _require_flashcards(current_user["id"], document_id)
+    quiz_model_id = getattr(request, "model_id", None) or QUIZ_DEFAULT_GENERATION_MODEL
+    _require_flashcards(current_user["id"], document_id, quiz_model_id)
     try:
-        quiz_model_id = getattr(request, "model_id", None) or QUIZ_DEFAULT_GENERATION_MODEL
         prepare_generation_model(quiz_model_id)
         result = generate_quiz(
             document_id=document_id,
@@ -305,6 +312,7 @@ def quiz_regenerate(document_id: str, request: QuizRegenerateRequest, current_us
             regenerate=True,
             owner_id=current_user["id"],
             model_id=resolve_generation_model(quiz_model_id),
+            flashcard_model_id=quiz_model_id,   # only this model's flashcards
             quiz_name=(request.quiz_name or "").strip() or None,
         )
         return QuizGenerateResponse(**result)

@@ -152,7 +152,8 @@ class ModelSurvivesRegenerationTests(unittest.TestCase):
         self.assertEqual(self.generate(DEEPSEEK)["quiz_id"], deepseek_quiz["quiz_id"])   # same model again: cache hit
         self.assertEqual(len(FakeModel.prompts), 0)
 
-    def test_a_quiz_saved_before_models_were_recorded_stays_reusable_for_any_model(self):
+    def test_a_quiz_saved_before_models_were_recorded_is_never_reused_for_any_model(self):
+        """Its model is unknown, so it can never stand in for a model's own quiz: a new one is made."""
         quiz = self.generate(QWEN)
         with self.store._connect() as connection:
             import json
@@ -160,8 +161,11 @@ class ModelSurvivesRegenerationTests(unittest.TestCase):
                 "SELECT assessment_plan_json FROM quizzes WHERE quiz_id = ?", (quiz["quiz_id"],)).fetchone()[0])
             plan.pop("generation_model")
             connection.execute("UPDATE quizzes SET assessment_plan_json = ? WHERE quiz_id = ?", (json.dumps(plan), quiz["quiz_id"]))
-        self.assertEqual(self.generate(DEEPSEEK)["quiz_id"], quiz["quiz_id"])
-        self.assertEqual(len(FakeModel.prompts), 0)
+        FakeModel.prompts.clear()
+        regenerated = self.generate(QWEN)   # even the model that (unrecorded) made it gets a new quiz
+        self.assertNotEqual(regenerated["quiz_id"], quiz["quiz_id"])
+        self.assertGreater(len(FakeModel.prompts), 0)
+        self.assertEqual(regenerated["generation_model"]["model_id"], "qwen-2.5-7b")
 
     def test_quiz_statuses_describe_each_saved_quiz_with_its_own_model_and_counts(self):
         quiz = self.generate(QWEN)

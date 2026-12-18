@@ -155,10 +155,12 @@ class ModelAndSettingsTests(unittest.TestCase):
             {"model": "qwen-2.5-7b", "count": 12, "quiz": QUIZ, "variant": qwen_easy_12},        # Qwen + Easy + 12: saved
             {"model": "deepseek-r1-14b", "count": 12, "quiz": QUIZ, "variant": qwen_easy_12},    # DeepSeek + Easy + 12: not saved
             {"model": "qwen-2.5-7b", "count": 15, "quiz": QUIZ, "variant": qwen_easy_12},        # Qwen + Easy + 15: not saved
-            {"model": "deepseek-r1-14b", "count": 12, "quiz": QUIZ,                              # a quiz saved before models were recorded
+            {"model": "deepseek-r1-14b", "count": 12, "quiz": QUIZ,                              # a quiz saved before models were recorded:
+             "variant": {"model_id": None, "model_name": None, "requested_count": 0, "difficulty": "easy"}},  # never saved for any model
+            {"model": "qwen-2.5-7b", "count": 12, "quiz": QUIZ,
              "variant": {"model_id": None, "model_name": None, "requested_count": 0, "difficulty": "easy"}},
         ])
-        self.assertEqual([row["saved"] for row in rows], [True, False, False, True])
+        self.assertEqual([row["saved"] for row in rows], [True, False, False, False, False])
 
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")

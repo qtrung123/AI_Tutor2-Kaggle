@@ -557,7 +557,13 @@ async function loadGenerationModels() {
   try {
     const data = await fetchJson(MODELS_API_URL);
     generationModels = data.models || [];
+    const previousModelId = selectedModelId;
     if (!generationModels.some((model) => model.id === selectedModelId)) selectedModelId = generationModels.find((model) => model.default)?.id || generationModels[0]?.id || "";
+    // Statuses read before the models were known were for another (or no) model: the quiz
+    // prerequisite counts the selected model's own flashcards, so read them again.
+    if (selectedModelId !== previousModelId) {
+      loadQuizStatuses().then(() => { updateDifficultyOptions(); renderQuizFlashcardRequirement(); });
+    }
     renderModelSelector();
     if (currentQuiz?.questions?.length) assessmentTitle.textContent = assessmentTitleText(currentQuiz);   // labels of the models are known now
     // The restored/default selection may not be pulled yet (e.g. a lazy model chosen last session):
@@ -682,6 +688,13 @@ async function setSelectedModel(modelId) {
   // Changing the model never generates anything: saved states are re-read and the screens
   // re-evaluated for the new model; a saved quiz keeps the model that made it.
   updateDifficultyOptions();
+  // The quiz prerequisite is the new model's own flashcards: re-read its counts (stale responses for
+  // a model no longer selected are dropped).
+  loadQuizStatuses().then(() => {
+    if (selectedModelId !== modelId) return;
+    updateDifficultyOptions();
+    renderQuizFlashcardRequirement();
+  });
   if (currentQuiz?.questions?.length) assessmentTitle.textContent = assessmentTitleText(currentQuiz);
   const tab = document.body.dataset.sessionTab;
   if (tab === "summary") showSummaryState();

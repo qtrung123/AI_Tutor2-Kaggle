@@ -43,7 +43,9 @@ from backend.model_registry import (
     describe_generation_model, prepare_generation_model, resolve_generation_model, warm_generation_model,
 )
 from backend.quiz_common import QUIZ_DIFFICULTIES, _document_lookup
-from backend.quiz_service import QUIZ_GENERATION_KEEP_ALIVE, QUIZ_V2_ALLOWED_QUESTION_COUNTS, generate_quiz
+from backend.quiz_service import (
+    QUIZ_GENERATION_KEEP_ALIVE, QUIZ_V2_ALLOWED_QUESTION_COUNTS, SHARED_FLASHCARD_SET, generate_quiz,
+)
 from backend.quiz_store import saving_benchmark_quizzes
 from backend.quiz_units import QUIZ_ENGINE_VERSION, QUIZ_NUM_CTX, QUIZ_PROMPT_VERSION, flashcard_hint_terms
 
@@ -306,6 +308,9 @@ def run_once(model: dict, inputs: dict, config: dict, run_number: int, owner_id:
                     regenerate=True,
                     owner_id=owner_id,
                     model_id=model_ref,
+                    # Identical inputs: every model reads the same flashcard set (see flashcard_snapshot),
+                    # unlike a learner quiz, which only uses its own model's flashcards.
+                    flashcard_model_id=SHARED_FLASHCARD_SET,
                     question_count=config["question_count"],
                     quiz_name=f"[Benchmark] {model['label']} · run {run_number}",
                 )

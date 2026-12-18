@@ -10,6 +10,7 @@ from backend.flashcard_quiz_service import NoFlashcardsAvailable, create_flashca
 from backend.flashcard_service import FlashcardGenerationError, generate_flashcards
 from backend.flashcard_store import add_flashcard, delete_flashcard, update_flashcard
 from backend.model_registry import prepare_generation_model
+from config import DEFAULT_GENERATION_MODEL
 
 router = APIRouter()
 
@@ -38,6 +39,9 @@ class FlashcardPracticeQuizRequest(BaseModel):
     question_count: Optional[int] = Field(default=None, ge=1, le=500)
     set_id: Optional[str] = None
     quiz_name: Optional[str] = Field(default=None, max_length=200)
+    # The Study Session's selected model: only flashcards it generated are practiced (default: the
+    # same default model flashcard generation uses).
+    model_id: Optional[str] = None
 
 
 @router.get("/api/flashcards/{document_id}")
@@ -121,12 +125,12 @@ def flashcard_delete(document_id: str, flashcard_id: str,
 def flashcard_practice_quiz(document_id: str, request: FlashcardPracticeQuizRequest,
                             current_user: dict = Depends(require_current_user)) -> dict:
     """Turn this owner's persisted flashcards of this document into a practice quiz (no LLM call).
-    409 when the document has no flashcards."""
+    Only the selected model's flashcards are used; 409 when that model has none for the document."""
     try:
         return create_flashcard_written_quiz(
             current_user["id"], document_id, mode=request.mode, question_count=request.question_count,
             set_id=request.set_id, quiz_name=request.quiz_name, include_matching=True,
-            card_only_fill_blank=True,
+            card_only_fill_blank=True, model_id=request.model_id or DEFAULT_GENERATION_MODEL,
         )
     except NoFlashcardsAvailable as error:
         raise HTTPException(status_code=409, detail=str(error)) from error

@@ -55,8 +55,14 @@ window.fetch = async (input, init = {}) => {
     return json({status: "ready", ready: true});
   }
   if (p === "/api/documents") return json([{id: "lecture.pdf", title: "Lecture", chunks: 12}]);
-  if (p === "/api/quizzes") return json([{document_id: "lecture.pdf", title: "Lecture", chunks: 12, has_quiz: window.__libraryVariants.length > 0,
-    flashcard_count: window.__flashcardCount ?? 10, variants: window.__libraryVariants}]);
+  if (p === "/api/quizzes") {
+    // flashcard_count is the requested model's own (window.__flashcardsByModel overrides per model).
+    const model = u.searchParams.get("model_id");
+    (window.__quizzesModelIds = window.__quizzesModelIds || []).push(model);
+    const count = (window.__flashcardsByModel || {})[model] ?? window.__flashcardCount ?? 10;
+    return json([{document_id: "lecture.pdf", title: "Lecture", chunks: 12, has_quiz: window.__libraryVariants.length > 0,
+      flashcard_count: count, variants: window.__libraryVariants}]);
+  }
   if (p === "/api/quiz-history") return json([]);
   if (p === "/api/quiz/lecture.pdf" && method === "GET") return json({document_id: "lecture.pdf", difficulty: u.searchParams.get("difficulty"), topic_id: u.searchParams.get("topic_id"), quiz: null, latest_attempt: null, attempt_summary: null});
   if (p.startsWith("/api/quiz/generation/") && method === "GET") {
@@ -137,6 +143,8 @@ const generateCalls = () => window.__calls.filter((c) => c.startsWith("POST /api
     dialogOpen: dialogOpen(), headerVisible: !document.querySelector(".quiz-landing-header")?.hidden,
     isLanding: document.querySelector('[data-session-pane="quiz"]').classList.contains("quiz-landing"),
     emptyCreateButton: Boolean(document.querySelector(".quiz-empty-create-button")),
+    // Once the models are known the statuses are (re-)read for the selected model.
+    statusModelAfterStartup: (window.__quizzesModelIds || []).slice(-1)[0],
   };
 
   // 2) "+ New Quiz" opens the sheet with the expected fields.
@@ -315,6 +323,30 @@ const generateCalls = () => window.__calls.filter((c) => c.startsWith("POST /api
   out.networkRetry = { dialogOpen: dialogOpen(), newGenerateCalls: generateCalls().length - callsBeforeNetwork };
   await setSelectedModel("qwen-2.5-7b"); await sleep(200);
 
+  // 13) Flashcards are per model: Qwen has some, Gemma has none. With Gemma selected the sheet asks
+  // for Gemma's own flashcards and sends nothing; switching back to Qwen unlocks Generate again.
+  window.__flashcardsByModel = {"gemma3-12b": 0};
+  await setSelectedModel("gemma3-12b"); await sleep(300);
+  const callsBeforeGemma = generateCalls().length;
+  document.querySelector(".quiz-landing-header button").click(); await sleep(300);
+  quizNameInput.value = "Gemma Without Cards";
+  await generateAssessmentQuiz();
+  out.gemmaWithoutCards = {
+    panelVisible: !document.getElementById("quiz-flashcards-required").hidden,
+    text: document.getElementById("quiz-flashcards-required").textContent,
+    generateDisabled: document.getElementById("generate-quiz-button").disabled,
+    newGenerateCalls: generateCalls().length - callsBeforeGemma,
+    lastStatusModel: window.__quizzesModelIds[window.__quizzesModelIds.length - 1],
+  };
+  await setSelectedModel("qwen-2.5-7b"); await sleep(300);
+  out.backToQwen = {
+    panelVisible: !document.getElementById("quiz-flashcards-required").hidden,
+    generateDisabled: document.getElementById("generate-quiz-button").disabled,
+    lastStatusModel: window.__quizzesModelIds[window.__quizzesModelIds.length - 1],
+  };
+  document.querySelector(".quiz-dialog-cancel").click(); await sleep(100);
+  window.__flashcardsByModel = {};
+
   // 9) No flashcards: "Create Flashcards first", Generate disabled, nothing sent; the button opens Flashcards.
   window.__flashcardCount = 0;
   const callsBeforeNoCards = generateCalls().length;
@@ -489,6 +521,20 @@ class CreateQuizSheetTests(unittest.TestCase):
         self.assertIn("Failed to fetch", network["technical"])
         self.assertEqual(network["newGenerateCalls"], 1)
         self.assertEqual(self.out["networkRetry"], {"dialogOpen": False, "newGenerateCalls": 2})
+
+    def test_a_quiz_needs_the_selected_models_own_flashcards(self):
+        gemma = self.out["gemmaWithoutCards"]
+        self.assertTrue(gemma["panelVisible"])
+        self.assertIn("Create Flashcards first", gemma["text"])
+        self.assertIn("Gemma 3 12B", gemma["text"])
+        self.assertTrue(gemma["generateDisabled"])
+        self.assertEqual(gemma["newGenerateCalls"], 0)
+        self.assertEqual(gemma["lastStatusModel"], "gemma3-12b")
+        qwen = self.out["backToQwen"]
+        self.assertFalse(qwen["panelVisible"])
+        self.assertFalse(qwen["generateDisabled"])
+        self.assertEqual(qwen["lastStatusModel"], "qwen-2.5-7b")
+        self.assertEqual(self.out["landing"]["statusModelAfterStartup"], "qwen-2.5-7b")
 
     def test_retry_recovers_and_closes_the_sheet(self):
         after_retry = self.out["afterRetry"]

@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 from quiz_fixtures import FakeModel, candidates, fact_sentence, make_chunks
 
+from config import CHAT_MODEL
 from backend import quiz_service, quiz_units
 from backend.quiz_units import (
     QUIZ_ENGINE_VERSION, build_generation_prompt, build_study_units, detect_quiz_language, language_mismatch,
@@ -292,6 +293,8 @@ def saved_quiz(planner_version: str) -> dict:
         "assessment_plan": {"planner_version": planner_version, "requested_count": 12,
                             "composition": quiz_service.QUIZ_COMPOSITION_VERSION, "count_mode": "custom"},
         "questions": [{"id": index + 1, "question_type": "single_choice"} for index in range(12)],
+        # Made by the model the request uses (generate_quiz's default): only it may reuse the quiz.
+        "generation_model": quiz_service.describe_generation_model(CHAT_MODEL),
     }
 
 

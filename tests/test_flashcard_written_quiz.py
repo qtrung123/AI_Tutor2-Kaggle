@@ -57,7 +57,8 @@ CONCISE_GROUNDED = 4   # document-sentence blanks: Planner written quizzes only,
 CARD_CLOZE = 5
 
 
-def save_cards(owner_id: str, document_id: str, cards=CARDS, model_id: str = "model-a") -> dict:
+def save_cards(owner_id: str, document_id: str, cards=CARDS, model_id: str = "qwen-2.5-7b") -> dict:
+    """Saved as the default model's flashcards: a quiz or practice for a model reads only its own."""
     identity = {
         "owner_id": owner_id, "document_id": document_id, "document_hash": "hash-1",
         "flashcard_version": FLASHCARD_VERSION, "model_id": model_id, "runtime_model": "runtime",

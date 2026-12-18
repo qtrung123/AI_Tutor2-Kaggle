@@ -26,6 +26,7 @@ from pydantic import ValidationError
 
 from quiz_fixtures import FakeModel, candidates, fact_sentence, make_chunks, raw_candidate
 
+from config import CHAT_MODEL
 from backend import quiz_service, quiz_units
 from backend.api.quiz_generation import QuizGenerateRequest, QuizGenerateResponse, QuizRegenerateRequest
 from backend.quiz_service import QuizGenerationError, _generate_quiz_from_units
@@ -1056,6 +1057,8 @@ class CacheAndMetadataTests(unittest.TestCase):
                                 "requested_count": requested, "actual_count": actual,
                                 "composition": quiz_service.QUIZ_COMPOSITION_VERSION, "count_mode": "custom"},
             "questions": [{"id": index} for index in range(1, actual + 1)],
+            # Made by the model these tests request (generate_quiz's default): only it may reuse the quiz.
+            "generation_model": quiz_service.describe_generation_model(CHAT_MODEL),
         }
 
     def call(self, saved, count=12, payload=None, regenerate=False, public=True):
