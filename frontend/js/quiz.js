@@ -178,32 +178,90 @@ function setAssessmentLoading(isLoading) {
   });
 }
 
+// Quiz generation is one long request, and on Kaggle/Colab it passes through Cloudflare (which ends a
+// proxied request after ~100 s with HTTP 524) and nginx (600 s). The backend keeps generating and saves
+// the quiz after the proxy gives up, so a lost response is not a failure: these statuses, a non-JSON
+// error page and a network error mean "outcome unknown", reconciled through the generation status
+// (reconcileQuizGeneration) before anything is shown. A JSON error from the backend is a real failure.
+const QUIZ_OUTCOME_UNKNOWN_STATUSES = new Set([408, 502, 503, 504, 520, 521, 522, 523, 524]);
+const QUIZ_GENERATION_IN_PROGRESS = "quiz_generation_in_progress";
+const QUIZ_GENERATION_POLL_MS = 5000;
+// Longer than the backend's own budget (model preparation plus quiz_units.QUIZ_TOTAL_DEADLINE_S).
+const QUIZ_GENERATION_RECONCILE_MS = 15 * 60 * 1000;
+
+function newClientRequestId() {
+  if (window.crypto?.randomUUID) return window.crypto.randomUUID();
+  return `q${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`;
+}
+
+function quizRequestError(message, fields = {}) {
+  return Object.assign(new Error(message), fields);
+}
+
 async function requestGeneratedQuiz(request) {
   // An explicit Generate/Create Quiz click always creates a new quiz artifact -- it must never be
   // silently answered with an older compatible quiz just because the settings match one.
   request = { ...request, regenerate: true };
-  const response = await fetch(QUIZ_GENERATE_API_URL, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify(request)
-  });
+  let response;
+  try {
+    response = await fetch(QUIZ_GENERATE_API_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify(request)
+    });
+  } catch (error) {
+    throw quizRequestError(error.message || "The quiz request was interrupted.", { outcomeUnknown: true });
+  }
 
   if (!response.ok) {
     let detail = `Quiz API returned ${response.status}`;
+    let isJson = false;
+    let code = "";
     try {
       const errorData = await response.json();
+      isJson = true;
+      code = typeof errorData.detail === "object" ? errorData.detail.code || "" : "";
       detail = typeof errorData.detail === "object"
         ? errorData.detail.message || JSON.stringify(errorData.detail)
         : errorData.detail || detail;
     } catch (error) {
       // Keep the status message if the backend does not return JSON.
     }
-    throw new Error(detail);
+    const outcomeUnknown = code === QUIZ_GENERATION_IN_PROGRESS
+      || QUIZ_OUTCOME_UNKNOWN_STATUSES.has(response.status) || !isJson;
+    throw quizRequestError(detail, { status: response.status, outcomeUnknown });
   }
 
   return response.json();
+}
+
+// After a lost response: poll the backend's record of this click's generation until it completes
+// (returns the same body the POST would have), fails (throws its real error) or is unknown/too long
+// (throws `lostError`). The Generating… state stays on meanwhile; nothing is ever re-POSTed.
+async function reconcileQuizGeneration(clientRequestId, lostError) {
+  const deadline = Date.now() + QUIZ_GENERATION_RECONCILE_MS;
+  const url = `${QUIZ_API_BASE_URL}/generation/${encodeURIComponent(clientRequestId)}`;
+  while (Date.now() < deadline) {
+    let status = null;
+    try {
+      const response = await fetch(url);
+      if (response.ok) status = await response.json();
+    } catch (error) {
+      // A poll can be lost the same way; keep trying until the deadline.
+    }
+    if (status?.status === "completed" && status.quiz) return status.quiz;
+    if (status?.status === "failed") {
+      const detail = status.detail;
+      throw quizRequestError(typeof detail === "object" ? detail?.message || JSON.stringify(detail) : detail || lostError.message,
+        { status: status.status_code });
+    }
+    if (status?.status === "unknown") throw lostError;
+    await new Promise((resolve) => setTimeout(resolve, QUIZ_GENERATION_POLL_MS));
+  }
+  throw quizRequestError(`The quiz was still generating after ${Math.round(QUIZ_GENERATION_RECONCILE_MS / 60000)} minutes. `
+    + "It will appear in the Quiz Library if it finishes.", { stillGenerating: true });
 }
 
 // With quizId, the backend loads exactly that quiz artifact -- never a different (e.g. newer)
@@ -980,11 +1038,27 @@ async function generateAssessmentQuiz() {
     return;
   }
 
+  // One id per click; a Retry of a click whose outcome is still unresolved (the backend may still be
+  // generating it) reuses that id, so the backend answers with its result instead of a second quiz.
+  const requestKey = JSON.stringify(generationRequest);
+  const clientRequestId = unresolvedQuizGeneration?.requestKey === requestKey
+    ? unresolvedQuizGeneration.clientRequestId : newClientRequestId();
+  unresolvedQuizGeneration = null;
   const pendingId = registerPendingQuiz(generationRequest);
   setAssessmentLoading(true);
 
   try {
-    const generatedQuiz = await requestGeneratedQuiz(generationRequest);
+    let generatedQuiz;
+    try {
+      generatedQuiz = await requestGeneratedQuiz({ ...generationRequest, client_request_id: clientRequestId });
+    } catch (error) {
+      if (!error.outcomeUnknown) throw error;
+      // The response was lost (proxy timeout, network) or the quiz is still being generated: keep the
+      // Generating… state and ask the backend for this click's outcome before showing anything.
+      unresolvedQuizGeneration = { requestKey, clientRequestId };
+      generatedQuiz = await reconcileQuizGeneration(clientRequestId, error);
+    }
+    unresolvedQuizGeneration = null;
     if (quizNameInput) quizNameInput.value = "";
     closeQuizCreateDialog({ force: true });
     // A partial result (fewer distinct grounded questions than requested) is still a success -- the
@@ -994,6 +1068,8 @@ async function generateAssessmentQuiz() {
       ? (generatedQuiz.assessment_plan?.shortfall_message || `Quiz created with ${actual} questions. Grounded quality was prioritized.`)
       : `Quiz created with ${actual} questions`);
   } catch (error) {
+    // Only a reconciliation that ran out of time leaves the outcome open (the quiz may still finish).
+    if (!error.stillGenerating) unresolvedQuizGeneration = null;
     showQuizSheetError(error.message || "Assessment Agent could not generate a quiz.");
   } finally {
     setQuizSheetGenerating(false);

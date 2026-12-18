@@ -2,6 +2,8 @@
 
 Quiz attempt routes (progress, submit, explain, history) and the Quiz Library stay separate.
 """
+import threading
+import time
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -26,6 +28,54 @@ QuestionCount = Optional[int]
 QUESTION_COUNT_FIELD = Field(default=None, ge=QUIZ_CUSTOM_MIN_QUESTIONS, le=QUIZ_CUSTOM_MAX_QUESTIONS)
 
 
+# ---- Generation tracking -------------------------------------------------------------------------
+# Quiz generation is one synchronous request that can run for minutes (a lazily-pulled model, its load,
+# then up to quiz_units.QUIZ_TOTAL_DEADLINE_S of generation). On Kaggle/Colab it passes through
+# Cloudflare (Worker + quick tunnel), which ends a proxied request after ~100 s with HTTP 524, and nginx
+# (600 s). This route keeps running after the proxy gives up and saves the quiz, so the browser must not
+# read the lost response as a failure: each Create Quiz click sends a client_request_id, the outcome is
+# recorded here under it, and the frontend polls GET /api/quiz/generation/{id} when the response is lost.
+# A POST repeating an id never starts a second generation: it gets the recorded result (or 409 while it
+# runs). In-process memory is shared by every request because the app runs one uvicorn worker
+# (deployment/start_kaggle.sh); outcomes are kept for GENERATION_TRACKING_TTL_S after they finish.
+GENERATION_TRACKING_TTL_S = 3600
+GENERATION_IN_PROGRESS = "quiz_generation_in_progress"
+_generation_lock = threading.Lock()
+_generations: dict[tuple[str, str], dict] = {}
+
+
+def _prune_generations(now: float) -> None:
+    expired = [key for key, entry in _generations.items()
+               if entry.get("finished_at") is not None and now - entry["finished_at"] > GENERATION_TRACKING_TTL_S]
+    for key in expired:
+        del _generations[key]
+
+
+def _claim_generation(owner_id: str, client_request_id: str) -> Optional[dict]:
+    """Record a new running generation and return None, or return a copy of the existing record."""
+    now = time.time()
+    with _generation_lock:
+        _prune_generations(now)
+        existing = _generations.get((owner_id, client_request_id))
+        if existing is not None:
+            return dict(existing)
+        _generations[(owner_id, client_request_id)] = {"status": "running", "started_at": now, "finished_at": None}
+        return None
+
+
+def _finish_generation(owner_id: str, client_request_id: str, **outcome) -> None:
+    with _generation_lock:
+        entry = _generations.setdefault((owner_id, client_request_id), {"started_at": time.time()})
+        entry.update(outcome, finished_at=time.time())
+
+
+def _generation_record(owner_id: str, client_request_id: str) -> Optional[dict]:
+    with _generation_lock:
+        _prune_generations(time.time())
+        entry = _generations.get((owner_id, client_request_id))
+        return dict(entry) if entry is not None else None
+
+
 def _require_flashcards(owner_id: str, document_id: str) -> None:
     """A new quiz needs the document's flashcards; they are never generated here."""
     if not usable_flashcards(owner_id, document_id):
@@ -46,6 +96,9 @@ class QuizGenerateRequest(BaseModel):
     # backend/quiz_service._generate_quiz's cache-hit branch). Defaults False only so any other,
     # non-generation caller of this same route keeps the old reuse-if-compatible behavior.
     regenerate: bool = False
+    # One id per Create Quiz click (see the generation tracking below): lets the frontend recover the
+    # outcome when a proxy drops the long response, and makes a repeated POST never generate twice.
+    client_request_id: Optional[str] = Field(default=None, min_length=8, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
 
 
 class QuizRegenerateRequest(BaseModel):
@@ -151,6 +204,51 @@ def quiz_generate(request: QuizGenerateRequest, current_user: dict = Depends(req
         raise HTTPException(status_code=400, detail="quiz_name must not be empty or whitespace-only.")
 
     _require_flashcards(current_user["id"], request.document_id)
+    owner_id, client_request_id = current_user["id"], request.client_request_id
+    if not client_request_id:
+        return _generate_quiz_response(request, current_user, quiz_name)
+    existing = _claim_generation(owner_id, client_request_id)
+    if existing is not None:   # a repeated POST: never a second generation
+        if existing["status"] == "completed":
+            return QuizGenerateResponse(**existing["result"])
+        if existing["status"] == "failed":
+            raise HTTPException(status_code=existing["status_code"], detail=existing["detail"])
+        raise HTTPException(status_code=409, detail={
+            "code": GENERATION_IN_PROGRESS, "message": "This quiz is still being generated."})
+    try:
+        response = _generate_quiz_response(request, current_user, quiz_name)
+    except HTTPException as error:
+        _finish_generation(owner_id, client_request_id, status="failed",
+                           status_code=error.status_code, detail=error.detail)
+        raise
+    except BaseException as error:
+        _finish_generation(owner_id, client_request_id, status="failed", status_code=500,
+                           detail=f"Assessment Agent failed to generate the quiz. Original error: {error}")
+        raise
+    _finish_generation(owner_id, client_request_id, status="completed", result=response.model_dump())
+    return response
+
+
+@router.get("/api/quiz/generation/{client_request_id}")
+def quiz_generation_status(client_request_id: str, current_user: dict = Depends(require_current_user)) -> dict:
+    """Outcome of the Create Quiz request sent with this client_request_id (only the caller's own).
+
+    "running" while it generates, "completed" with the same body the POST returns, "failed" with the
+    POST's error status and detail, or "unknown" (never seen, expired, or lost in a server restart).
+    """
+    entry = _generation_record(current_user["id"], client_request_id)
+    if entry is None:
+        return {"client_request_id": client_request_id, "status": "unknown"}
+    status = {"client_request_id": client_request_id, "status": entry["status"]}
+    if entry["status"] == "completed":
+        status["quiz"] = entry["result"]
+    elif entry["status"] == "failed":
+        status.update(status_code=entry["status_code"], detail=entry["detail"])
+    return status
+
+
+def _generate_quiz_response(request: QuizGenerateRequest, current_user: dict, quiz_name: str) -> QuizGenerateResponse:
+    """The generation itself, unchanged: service errors become HTTP errors."""
     try:
         print(
             f"[quiz-api] document_id={request.document_id}, "

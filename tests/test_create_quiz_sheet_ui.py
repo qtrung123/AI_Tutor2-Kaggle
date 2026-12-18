@@ -33,7 +33,10 @@ window.APP_CONFIG = { API_BASE_URL: "" };
 window.__calls = [];
 window.__prepareHold = null;      // when set, /api/models/*/prepare waits for it
 window.__generateHold = null;     // when set, POST /api/quiz/generate waits for it
-window.__generateStatus = "complete";   // "complete" | "partial" | "fail"
+window.__generateStatus = "complete";   // "complete" | "partial" | "fail" | "lost" | "network"
+window.__lostOutcome = "completed";     // with "lost": what the backend's generation record ends as
+window.__generationRecords = {};        // client_request_id -> {polls, final}, read by GET /api/quiz/generation/{id}
+window.__statusPolls = 0;
 window.__libraryVariants = [];    // stateful: reflects what "success closes sheet, refreshes Library,
                                    // new quiz appears at the top" actually needs to observe
 const json = (data, status = 200) => new Response(JSON.stringify(data), {status, headers: {"Content-Type": "application/json"}});
@@ -56,12 +59,27 @@ window.fetch = async (input, init = {}) => {
     flashcard_count: window.__flashcardCount ?? 10, variants: window.__libraryVariants}]);
   if (p === "/api/quiz-history") return json([]);
   if (p === "/api/quiz/lecture.pdf" && method === "GET") return json({document_id: "lecture.pdf", difficulty: u.searchParams.get("difficulty"), topic_id: u.searchParams.get("topic_id"), quiz: null, latest_attempt: null, attempt_summary: null});
+  if (p.startsWith("/api/quiz/generation/") && method === "GET") {
+    const id = decodeURIComponent(p.split("/").pop());
+    const record = window.__generationRecords[id];
+    window.__statusPolls += 1;
+    if (!record) return json({client_request_id: id, status: "unknown"});
+    if (record.polls++ === 0) return json({client_request_id: id, status: "running"});   // still generating at first
+    return json({client_request_id: id, ...record.final});
+  }
   if (p === "/api/quiz/generate" && method === "POST") {
     if (window.__generateHold) await window.__generateHold;
     const body = JSON.parse(init.body);
     window.__lastGenerateBody = body;
     if (window.__generateStatus === "fail") {
       return json({detail: "prediction aborted, token repeat limit reached (raw ollama text)"}, 500);
+    }
+    if (window.__generateStatus === "network") throw new TypeError("Failed to fetch");   // never reached the backend
+    if (window.__generateStatus === "lost" && window.__lostOutcome === "failed") {
+      // The backend failed for real after Cloudflare had already given up on the request.
+      window.__generationRecords[body.client_request_id] = {polls: 0, final: {status: "failed", status_code: 422,
+        detail: {code: "quiz_v2_generation_failed", message: "Only 3 grounded questions could be written."}}};
+      return new Response("<html>error code: 524</html>", {status: 524, headers: {"Content-Type": "text/html"}});
     }
     const total = window.__generateStatus === "partial" ? 8 : (body.question_count ?? 18);   // null = AI Auto
     const quizId = "q-" + window.__calls.length;
@@ -73,7 +91,7 @@ window.fetch = async (input, init = {}) => {
       created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z",
       progress_status: "not_started", answered: 0, total: total, score: null, percentage: null,
     });
-    return json({
+    const saved = {
       document_id: body.document_id, quiz_id: quizId, document_hash: "h", title: body.quiz_name,
       question_count: total, requested_count: body.question_count, actual_count: total,
       status: window.__generateStatus === "partial" ? "partial" : "complete",
@@ -83,7 +101,13 @@ window.fetch = async (input, init = {}) => {
       questions: Array.from({length: total}, (_, i) => ({id: i + 1, question: "Q" + (i + 1), options: ["A. a", "B. b", "C. c", "D. d"],
         correct_answer: "A", question_type: "single_choice", topic_id: "document", topic_name: "", difficulty: body.difficulty,
         explanation: "e", source_chunk_ids: []})),
-    });
+    };
+    if (window.__generateStatus === "lost") {
+      // Saved by the backend, but Cloudflare ended the proxied request first (HTTP 524, HTML body).
+      window.__generationRecords[body.client_request_id] = {polls: 0, final: {status: "completed", quiz: saved}};
+      return new Response("<html>error code: 524</html>", {status: 524, headers: {"Content-Type": "text/html"}});
+    }
+    return json(saved);
   }
   if (p.startsWith("/api/summary/lecture.pdf")) return json({status: "not_generated"});
   if (p.startsWith("/api/flashcards/lecture.pdf")) return json({status: "not_generated", cards: []});
@@ -237,6 +261,60 @@ const generateCalls = () => window.__calls.filter((c) => c.startsWith("POST /api
   await sleep(300);
   out.autoRequest = { questionCount: window.__lastGenerateBody.question_count, toast: document.getElementById("toast").textContent };
 
+  // 10) A lost response (Cloudflare 524 after ~100 s) while the backend keeps generating and saves the
+  // quiz: the sheet stays in its Generating state, asks the backend for the outcome, and then succeeds
+  // exactly as a normal response would -- one POST, never a duplicate, never an error. Gemma here.
+  await setSelectedModel("gemma3-12b"); await sleep(200);
+  window.__generateStatus = "lost"; window.__lostOutcome = "completed";
+  document.querySelector(".quiz-landing-header button").click(); await sleep(100);
+  quizNameInput.value = "Gemma Quiz";
+  const callsBeforeLost = generateCalls().length;
+  const variantsBeforeLost = window.__libraryVariants.length;
+  const pollsBeforeLost = window.__statusPolls;
+  document.getElementById("generate-quiz-button").click();
+  await sleep(300);
+  out.lostPending = {
+    dialogOpen: dialogOpen(), generatingVisible: !document.getElementById("quiz-sheet-generating").hidden,
+    errorVisible: !document.getElementById("quiz-sheet-error").hidden, polls: window.__statusPolls - pollsBeforeLost,
+  };
+  await sleep(6000);
+  out.lostRecovered = {
+    dialogOpen: dialogOpen(), errorVisible: !document.getElementById("quiz-sheet-error").hidden,
+    toast: document.getElementById("toast").textContent, modelId: window.__lastGenerateBody.model_id,
+    clientRequestId: window.__lastGenerateBody.client_request_id,
+    newGenerateCalls: generateCalls().length - callsBeforeLost,
+    newSavedQuizzes: window.__libraryVariants.length - variantsBeforeLost,
+    generatingVisible: !document.getElementById("quiz-sheet-generating").hidden,
+  };
+
+  // 11) Lost response, but the backend's generation then failed for real: its own message is shown.
+  window.__lostOutcome = "failed";
+  document.querySelector(".quiz-landing-header button").click(); await sleep(100);
+  quizNameInput.value = "Lost Failing Quiz";
+  document.getElementById("generate-quiz-button").click();
+  await sleep(6500);
+  out.lostFailed = {
+    dialogOpen: dialogOpen(), errorVisible: !document.getElementById("quiz-sheet-error").hidden,
+    message: document.getElementById("quiz-sheet-error-message").textContent,
+    technical: document.getElementById("quiz-sheet-error-technical").textContent,
+  };
+
+  // 12) A network error the backend never saw (its record is unknown) is a failure; Retry sends a new request.
+  window.__generateStatus = "network";
+  const callsBeforeNetwork = generateCalls().length;
+  document.getElementById("quiz-sheet-retry-button").click();
+  await sleep(500);
+  out.networkFailure = {
+    dialogOpen: dialogOpen(), errorVisible: !document.getElementById("quiz-sheet-error").hidden,
+    technical: document.getElementById("quiz-sheet-error-technical").textContent,
+    newGenerateCalls: generateCalls().length - callsBeforeNetwork,
+  };
+  window.__generateStatus = "complete";
+  document.getElementById("quiz-sheet-retry-button").click();
+  await sleep(300);
+  out.networkRetry = { dialogOpen: dialogOpen(), newGenerateCalls: generateCalls().length - callsBeforeNetwork };
+  await setSelectedModel("qwen-2.5-7b"); await sleep(200);
+
   // 9) No flashcards: "Create Flashcards first", Generate disabled, nothing sent; the button opens Flashcards.
   window.__flashcardCount = 0;
   const callsBeforeNoCards = generateCalls().length;
@@ -272,7 +350,7 @@ class CreateQuizSheetTests(unittest.TestCase):
             '<script src="app.js"></script>', '<script src="app.js"></script><script src="driver.js"></script>')
         (work / "index.html").write_text(page, encoding="utf-8")
         result = subprocess.run(
-            [find_chrome(), "--headless=new", "--disable-gpu", "--no-sandbox", "--virtual-time-budget=40000", "--dump-dom",
+            [find_chrome(), "--headless=new", "--disable-gpu", "--no-sandbox", "--virtual-time-budget=80000", "--dump-dom",
              f"--user-data-dir={work / 'profile'}", (work / "index.html").as_uri()],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180,
         )
@@ -378,6 +456,39 @@ class CreateQuizSheetTests(unittest.TestCase):
         self.assertTrue(no_cards["generateDisabled"])
         self.assertEqual(no_cards["newGenerateCalls"], 0)
         self.assertEqual(self.out["wentToFlashcards"], {"dialogOpen": False, "flashcardsPaneVisible": True})
+
+    def test_every_generate_request_carries_a_client_request_id(self):
+        self.assertRegex(self.out["afterSuccess"]["requestBody"]["client_request_id"], r"^[A-Za-z0-9_-]{8,64}$")
+
+    def test_a_lost_response_keeps_generating_then_shows_the_saved_quiz_without_a_duplicate(self):
+        pending = self.out["lostPending"]
+        self.assertTrue(pending["dialogOpen"])
+        self.assertTrue(pending["generatingVisible"])   # still the progress state, never the error
+        self.assertFalse(pending["errorVisible"])
+        self.assertGreaterEqual(pending["polls"], 1)
+        recovered = self.out["lostRecovered"]
+        self.assertFalse(recovered["dialogOpen"])
+        self.assertFalse(recovered["errorVisible"])
+        self.assertFalse(recovered["generatingVisible"])
+        self.assertEqual(recovered["toast"], "Quiz created with 18 questions")
+        self.assertEqual(recovered["modelId"], "gemma3-12b")
+        self.assertEqual(recovered["newGenerateCalls"], 1)   # reconciled by polling, never re-POSTed
+        self.assertEqual(recovered["newSavedQuizzes"], 1)
+
+    def test_a_lost_response_whose_generation_really_failed_shows_that_failure(self):
+        failed = self.out["lostFailed"]
+        self.assertTrue(failed["dialogOpen"])
+        self.assertTrue(failed["errorVisible"])
+        self.assertIn("try again or switch models", failed["message"].lower())
+        self.assertEqual(failed["technical"], "Only 3 grounded questions could be written.")
+
+    def test_a_request_the_backend_never_saw_is_a_failure_and_retry_sends_a_new_one(self):
+        network = self.out["networkFailure"]
+        self.assertTrue(network["dialogOpen"])
+        self.assertTrue(network["errorVisible"])
+        self.assertIn("Failed to fetch", network["technical"])
+        self.assertEqual(network["newGenerateCalls"], 1)
+        self.assertEqual(self.out["networkRetry"], {"dialogOpen": False, "newGenerateCalls": 2})
 
     def test_retry_recovers_and_closes_the_sheet(self):
         after_retry = self.out["afterRetry"]

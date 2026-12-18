@@ -26,6 +26,10 @@ const pendingQuizGenerations = new Map();
 
 let pendingQuizSequence = 0;
 
+// The Create Quiz click whose outcome is still open after its response was lost ({requestKey,
+// clientRequestId}): a Retry with the same settings reuses its id, so it can never create a duplicate.
+let unresolvedQuizGeneration = null;
+
 let quizHistoryDifficultyFilter = "all";
 
 let quizQuestionIndex = 0;
