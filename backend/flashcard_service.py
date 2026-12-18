@@ -600,7 +600,9 @@ def generate_flashcards(owner_id: str, document_id: str, model_id: str | None = 
     index = chunk_index(chunks)
     weights = word_weights(index)
     sourced = [{**card, "source_chunk_ids": card_sources(card, index, weights)} for card in cards]
-    saved = save_flashcards(identity, sourced)
+    # Stored with the set (evaluation exports): everything up to persistence, retrieval included.
+    metrics["generation_total_ms"] = round((time.perf_counter() - total_started) * 1000)
+    saved = save_flashcards(identity, sourced, metrics)
     metrics["total_ms"] = round((time.perf_counter() - total_started) * 1000)
     print(f"[flashcards] owner={owner_id} document={document_id} model={public_model} "
           + " ".join(f"{key}={value}" for key, value in metrics.items()))

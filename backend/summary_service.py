@@ -320,6 +320,8 @@ def generate_document_summary(owner_id: str, document_id: str, model_id: str | N
                "broken_words_repaired": repaired_words,
                "validation_ms": validation_ms, **checker.metrics(), "passages": passages, "passages_uncovered": uncovered,
                "flagged_sections": flagged, **heading_metrics, "usage": generation.usage}
+    # Stored with the summary (evaluation exports): everything up to persistence, retrieval included.
+    metrics["generation_total_ms"] = round((time.perf_counter() - total_started) * 1000)
     persistence_started = time.perf_counter()
     stored = save_summary(identity, stored_notes, final_summary, metrics)
     metrics["persistence_ms"] = round((time.perf_counter() - persistence_started) * 1000)

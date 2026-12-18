@@ -47,6 +47,9 @@ def _initialize_schema(connection: db.Connection) -> None:
     # Additive migration: flashcard_language distinguishes cached sets by requested study
     # language (Auto/English/Vietnamese) so one language's cache is never served for another.
     db.add_column(connection, "flashcard_sets", "flashcard_language", "TEXT NOT NULL DEFAULT 'auto'")
+    # Additive migration: the generation metrics of the set (timings, LLM calls), for evaluation
+    # exports. '{}' = not recorded (every set saved before this existed).
+    db.add_column(connection, "flashcard_sets", "metrics_json", "TEXT NOT NULL DEFAULT '{}'")
 
 
 def _card(row) -> dict:
@@ -79,17 +82,17 @@ def get_compatible_flashcards(identity: dict) -> dict | None:
     return {"set_id": target["set_id"], "created_at": target["created_at"], "cards": [_card(row) for row in cards]}
 
 
-def save_flashcards(identity: dict, cards: list[dict]) -> dict:
+def save_flashcards(identity: dict, cards: list[dict], metrics: dict | None = None) -> dict:
     initialize_flashcard_store()
     set_id, created_at = str(uuid4()), datetime.now(timezone.utc).isoformat()
     with _connect() as connection:
         connection.execute(
             """INSERT INTO flashcard_sets (set_id, owner_id, document_id, document_hash,
-               flashcard_version, model_id, runtime_model, created_at, flashcard_language)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               flashcard_version, model_id, runtime_model, created_at, flashcard_language, metrics_json)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (set_id, identity["owner_id"], identity["document_id"], identity["document_hash"],
              identity["flashcard_version"], identity["model_id"], identity["runtime_model"], created_at,
-             identity.get("flashcard_language") or "auto"),
+             identity.get("flashcard_language") or "auto", json.dumps(metrics or {}, default=str)),
         )
         for position, card in enumerate(cards):
             card_id = card.get("flashcard_id") or str(uuid4())

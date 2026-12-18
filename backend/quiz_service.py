@@ -622,6 +622,9 @@ def _generate_quiz_from_units(
     }
     # Regenerating creates a brand-new quiz artifact (its own quiz_id) alongside the previous one --
     # it never replaces it, so the previous quiz's own attempts/progress are left untouched here.
+    # Stored with the quiz (evaluation exports): the timings so far plus everything up to persistence.
+    quiz["assessment_plan"]["generation_timings_ms"] = {
+        **timings, "generation_total_ms": round((time.perf_counter() - total_started) * 1000)}
     persistence_started = time.perf_counter()
     saved = save_quiz(document["id"], saved_difficulty, quiz, owner_id)
     timings["persistence_ms"] = round((time.perf_counter() - persistence_started) * 1000)
