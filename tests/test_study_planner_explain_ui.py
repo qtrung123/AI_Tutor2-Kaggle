@@ -131,7 +131,7 @@ class ExplainAssertions:
         self.assertEqual(len(first), 1)
         self.assertEqual({k: first[0][k] for k in ("title", "pill", "pack")}, {"title": "Marketing", "pill": "New", "pack": "Summary · 18 cards · Quiz"})
         self.assertEqual(first[0]["due"], "Due Oct 1")   # English dates, whatever the browser language
-        self.assertEqual(self.out["railAfter"][1], {"title": "Statistics", "pill": "Needs review", "due": "Flexible", "pack": "Summary · Quiz"})
+        self.assertEqual(self.out["railAfter"][1], {"title": "Statistics", "pill": "Needs review", "due": "No deadline", "pack": "Summary · Quiz"})
 
     def test_add_materials_shows_learning_state_study_pack_and_quiz_honestly(self):
         sheet = {row["title"]: row for row in self.out["sheet"]}

@@ -273,10 +273,10 @@ let flashcardManager = null;
 const plannerView = document.getElementById("planner-view");
 if (plannerView) {
   plannerView.innerHTML = `<div class="planner-shell" hidden>
-  <div class="planner-toolbar"><div><p class="eyebrow">Study Planner</p><h2>Plan your study time</h2><p class="planner-lead">Choose documents, add a deadline if there is one, and mark when you could study. We’ll suggest a balanced plan.</p></div><div class="planner-gcal-cta" id="planner-gcal-cta" hidden></div></div>
+  <div class="planner-toolbar"><div><p class="eyebrow">Study Planner</p><h2>Plan your study time</h2><p class="planner-lead">Choose documents and mark when you could study.</p></div><div class="planner-gcal-cta" id="planner-gcal-cta" hidden></div></div>
   <ol class="planner-steps" aria-label="Planner steps"><li data-step-indicator="materials"><span>1</span>Materials</li><li data-step-indicator="availability"><span>2</span>Availability</li><li data-step-indicator="preview"><span>3</span>Preview</li><li data-step-indicator="plan"><span>4</span>Plan</li></ol>
   <section class="panel planner-step" data-planner-step="materials">
-    <div class="planner-step-heading"><p class="eyebrow">Step 1</p><h3>What do you want to study?</h3><p class="planner-hint">Pick documents and, if there is one, a deadline for each.</p></div>
+    <div class="planner-step-heading"><p class="eyebrow">Step 1</p><h3>What do you want to study?</h3></div>
     <div id="planner-material-list" class="planner-material-list"></div>
     <p id="planner-material-empty" class="empty-state" hidden>Upload a document first, then come back to plan study time for it.</p>
     <div class="planner-step-actions"><p class="planner-material-count" id="planner-material-count" aria-live="polite" hidden></p><button class="primary-button" id="planner-to-availability" type="button">Next: availability</button></div>

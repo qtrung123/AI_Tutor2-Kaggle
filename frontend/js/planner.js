@@ -276,7 +276,7 @@ function renderPlannerMaterials() {
   plannerToAvailabilityButton.disabled = plannerMaterials.length === 0;
 }
 
-// One document of the Materials step: its checkbox and, once chosen, its learning goal.
+// One document of the Materials step: its checkbox and, once chosen, its deadline.
 function plannerMaterialRow(doc, today) {
   const material = plannerMaterialFor(doc.id);
   const row = document.createElement("div");
@@ -303,17 +303,9 @@ function plannerMaterialRow(doc, today) {
     const save = document.createElement("button");
     save.type = "button";
     save.className = "secondary-button planner-goal-save";
-    save.textContent = "Save goal";
+    save.textContent = "Save";
     save.addEventListener("click", () => plannerSaveStepGoal(material, read(), save));
     goal.append(summary, form, save);
-    if (plannerMaterialHasGoal(material)) {
-      const remove = document.createElement("button");
-      remove.type = "button";
-      remove.className = "text-button planner-goal-remove";
-      remove.textContent = "Remove goal";
-      remove.addEventListener("click", () => plannerSaveStepGoal(material, PLANNER_NO_GOAL, remove));
-      goal.appendChild(remove);
-    }
     row.appendChild(goal);
   }
   return row;
@@ -405,7 +397,7 @@ async function plannerToggleMaterialGroup(group, checkbox) {
   const changing = group.documents.map((doc) => doc.id).filter((id) => Boolean(plannerMaterialFor(id)) !== selected);
   if (!selected && changing.length > 1 && !(await confirmAction({
     title: `Remove ${changing.length} documents of ${group.name} from this plan?`,
-    message: "Their learning goals are removed too. The documents themselves are kept.", confirmLabel: "Remove from plan" }))) {
+    message: "Their deadlines are removed too. The documents themselves are kept.", confirmLabel: "Remove from plan" }))) {
     renderPlannerMaterials();
     return;
   }
@@ -426,29 +418,26 @@ async function plannerSaveStepGoal(material, values, button) {
     plannerPreview = null;
   } catch (error) {
     button.disabled = false;
-    showToast(error.message || "Could not save the learning goal");
+    showToast(error.message || "Could not save the deadline");
     return;
   }
   renderPlannerMaterials();
 }
 
-// ---- Study goals (one per material) -------------------------------------------
-// "deadline" = finish by a required date; "flexible" = no deadline, sessions may spread over the
-// available days. The target completion date is optional and only a preference (never after the
-// deadline). A material saved before goals existed has goal_type null: it reads as a deadline goal
-// when it already had a deadline, otherwise as "No goal set" -- nothing is invented for it.
-// Saving a goal never changes accepted sessions; see plannerSuggestAdaptation.
+// ---- Deadline (one per material) ----------------------------------------------
+// Two choices: "Has deadline" (goal_type "deadline", a required date) or "No deadline" (goal_type
+// "flexible": sessions spread over the available days). The scheduler only reads the deadline, so a
+// material saved before goals existed (goal_type null) and without a deadline reads as "No deadline";
+// opening the planner writes nothing for it. There is no target completion date setting any more:
+// a target saved earlier is left untouched (the scheduler still honours it) until that material's
+// deadline is next saved, which clears it -- so it can never block a new, earlier deadline.
+// Saving never changes accepted sessions; see plannerSuggestAdaptation.
 
-const PLANNER_GOAL_LABELS = { deadline: "Has deadline", flexible: "Flexible learning" };
-const PLANNER_NO_GOAL = { goal_type: null, deadline: null, target_date: null };
+const PLANNER_GOAL_LABELS = { deadline: "Has deadline", flexible: "No deadline" };
 let plannerGoalFormCount = 0;
 
 function plannerMaterialGoal(material) {
   return material?.goal_type || (material?.deadline ? "deadline" : null);
-}
-
-function plannerMaterialHasGoal(material) {
-  return Boolean(material.goal_type || material.deadline || material.target_date);
 }
 
 function plannerGoalValues(material) {
@@ -460,20 +449,18 @@ function plannerShortDate(key) {
 }
 
 function plannerGoalSummary(material) {
-  const goal = plannerMaterialGoal(material);
-  const parts = [goal === "deadline" ? `Due ${plannerShortDate(material.deadline)}` : goal === "flexible" ? "Flexible" : "No goal set"];
-  if (material.target_date) parts.push(`Target ${plannerShortDate(material.target_date)}`);
-  return parts.join(" · ");
+  return plannerMaterialGoal(material) === "deadline" && material.deadline ? `Due ${plannerShortDate(material.deadline)}` : "No deadline";
 }
 
 function plannerGoalForm(values, { today, title, onChange = null }) {
-  // The goal choice plus its two dates. `read()` validates and returns the POST/PATCH fields (or
-  // null, with the problem shown inline); `values()` returns the raw, unvalidated state.
+  // Has deadline / No deadline, plus the date (shown only for Has deadline). `read()` validates and
+  // returns the POST/PATCH fields (or null, with the problem shown inline); `values()` returns the
+  // raw, unvalidated state. An unconfigured material starts on "No deadline", what it already means.
   const name = `planner-goal-${++plannerGoalFormCount}`;
   const form = document.createElement("fieldset");
   form.className = "planner-goal-form";
   const legend = document.createElement("legend");
-  legend.textContent = "Learning goal";
+  legend.textContent = "Deadline";
   const choices = document.createElement("div");
   choices.className = "planner-goal-choices";
   const radios = {};
@@ -484,7 +471,7 @@ function plannerGoalForm(values, { today, title, onChange = null }) {
     radio.type = "radio";
     radio.name = name;
     radio.value = value;
-    radio.checked = values.goal_type === value;
+    radio.checked = (values.goal_type || "flexible") === value;
     radio.setAttribute("aria-label", `${label} for ${title}`);
     const text = document.createElement("span");
     text.textContent = label;
@@ -504,14 +491,14 @@ function plannerGoalForm(values, { today, title, onChange = null }) {
     field.append(text, input);
     return { field, input };
   };
-  const deadline = dateField("Deadline", values.deadline, "planner-goal-deadline");
-  const target = dateField("Target completion (optional)", values.target_date, "planner-goal-target");
+  const deadline = dateField("Date", values.deadline, "planner-goal-deadline");
+  deadline.input.setAttribute("aria-label", `Deadline for ${title}`);
   const error = document.createElement("p");
   error.className = "planner-goal-error";
   error.setAttribute("role", "alert");
   error.hidden = true;
   const goal = () => Object.keys(radios).find((key) => radios[key].checked) || null;
-  const raw = () => ({ goal_type: goal(), deadline: deadline.input.value || null, target_date: target.input.value || null });
+  const raw = () => ({ goal_type: goal(), deadline: deadline.input.value || null, target_date: null });
   const sync = () => {
     const hasDeadline = goal() === "deadline";
     deadline.field.hidden = !hasDeadline;
@@ -519,23 +506,19 @@ function plannerGoalForm(values, { today, title, onChange = null }) {
     // The picker suggests today on; a past deadline is reported by the preview (deadline_passed).
     if (!deadline.input.value || deadline.input.value >= today) deadline.input.min = today;
     else deadline.input.removeAttribute("min");
-    if (hasDeadline && deadline.input.value) target.input.max = deadline.input.value;
-    else target.input.removeAttribute("max");
   };
-  [...Object.values(radios), deadline.input, target.input].forEach((control) => control.addEventListener("change", () => {
+  [...Object.values(radios), deadline.input].forEach((control) => control.addEventListener("change", () => {
     sync();
     error.hidden = true;
     onChange?.(raw());
   }));
   sync();
-  form.append(legend, choices, deadline.field, target.field, error);
+  form.append(legend, choices, deadline.field, error);
   const read = () => {
-    const { goal_type: goalType, deadline: due, target_date: targetDate } = raw();
-    const result = { goal_type: goalType, deadline: goalType === "deadline" ? due : null, target_date: targetDate };
+    const { goal_type: goalType, deadline: due } = raw();
+    const result = { goal_type: goalType, deadline: goalType === "deadline" ? due : null, target_date: null };
     let message = "";
-    if (!goalType) message = "Choose a learning goal.";
-    else if (goalType === "deadline" && !due) message = "Pick the deadline date.";
-    else if (result.deadline && targetDate && targetDate > result.deadline) message = "The target completion date can’t be after the deadline.";
+    if (goalType === "deadline" && !due) message = "Pick the deadline date.";
     error.textContent = message;
     error.hidden = !message;
     return message ? null : result;
@@ -1878,7 +1861,7 @@ async function pcalSaveGoal(material, values, button) {
     await plannerPatchGoal(material, values);
   } catch (error) {
     button.disabled = false;
-    showToast(error.message || "Could not save the learning goal");
+    showToast(error.message || "Could not save the deadline");
     return;
   }
   pcalGoalEditor = null;
@@ -2039,9 +2022,9 @@ function pcalRenderMaterials() {
     const summary = pcalEl("span", `pcal-goal pcal-goal--${goal || "none"}`, plannerGoalSummary(material));
     summary.classList.toggle("is-past", Boolean(material.deadline && material.deadline < today));
     const editing = pcalGoalEditor?.materialId === material.material_id;
-    const edit = pcalEl("button", "pcal-goal-edit", goal ? "Edit goal" : "Set goal");
+    const edit = pcalEl("button", "pcal-goal-edit", "Edit");
     edit.type = "button";
-    edit.setAttribute("aria-label", `${goal ? "Edit" : "Set"} learning goal for ${title}`);
+    edit.setAttribute("aria-label", `Edit deadline for ${title}`);
     edit.setAttribute("aria-expanded", String(editing));
     edit.addEventListener("click", () => {
       pcalGoalEditor = editing ? null : { materialId: material.material_id, values: plannerGoalValues(material) };
@@ -2124,12 +2107,6 @@ function pcalGoalEditorFor(material, title, today) {
     pcalRenderMaterials();
   });
   actions.append(save, cancel);
-  if (plannerMaterialHasGoal(material)) {
-    const remove = pcalEl("button", "pcal-text-action pcal-danger pcal-goal-remove", "Remove goal");
-    remove.type = "button";
-    remove.addEventListener("click", () => pcalSaveGoal(material, PLANNER_NO_GOAL, remove));
-    actions.appendChild(remove);
-  }
   box.append(form, actions);
   return box;
 }
@@ -3082,7 +3059,7 @@ function pcalRenderSheet() {
 
 // "Add all" of a subject in the sheet, offered only before a plan is accepted: there adding a
 // document just re-runs the debounced preview, so adding several is the same as adding them one by
-// one. Each document keeps the goal chosen on its row (Flexible learning unless changed).
+// one. Each document keeps the deadline choice on its row (No deadline unless changed).
 async function pcalAddMaterialGroup(entries, button) {
   if (plannerHasLivePlan()) return;
   const goals = entries.map(({ doc, read }) => [doc.id, read()]);
@@ -3112,8 +3089,7 @@ function pcalSheetRow(doc, today) {
       pcalEl("span", "pcal-sheet-quiz", pcalQuizText(doc.id)));
     facts.append(line, pcalEl("span", "pcal-sheet-pack", pcalStudyPackText(doc.id)));
   }
-  // Every new material starts with a goal choice; "Flexible learning" is preselected because it is
-  // what a material without a deadline already means.
+  // Every new material starts on "No deadline": what a material without a deadline already means.
   const draft = pcalSheetGoals.get(doc.id) || { goal_type: "flexible", deadline: null, target_date: null };
   const { form, read } = plannerGoalForm(draft, { today, title: doc.title, onChange: (values) => pcalSheetGoals.set(doc.id, values) });
   const add = pcalEl("button", "pcal-button pcal-sheet-add", "Add");

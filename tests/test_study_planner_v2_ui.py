@@ -111,7 +111,7 @@ const noOverflow = () => document.documentElement.scrollWidth <= window.innerWid
 const recordOverflow = (label) => { out.overflow[label] = noOverflow(); };
 const materialRow = (title) => [...view().querySelectorAll(".planner-material-row")].find((row) => row.textContent.includes(title));
 const setDeadline = async (title, value) => {
-  // The learning goal form: a date means "Has deadline", no date means "Flexible learning"; then Save goal.
+  // The deadline form: a date means "Has deadline", no date means "No deadline"; then Save.
   const row = materialRow(title);
   const radio = row.querySelector(`.planner-goal-choice input[value="${value ? "deadline" : "flexible"}"]`);
   radio.checked = true; radio.dispatchEvent(new Event("change", {bubbles: true}));
