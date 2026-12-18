@@ -64,6 +64,17 @@ esac
 """
 
 
+# Three samples, then a long wait like the real `vmstat -n 5`: the startup must stop it, not wait for it.
+FAKE_VMSTAT = """#!/usr/bin/env bash
+echo "procs -----------memory---------- ---swap-- -----io---- -system-- -------cpu-------"
+echo " r  b   swpd   free   buff  cache   si   so    bi    bo   in   cs us sy id wa st gu"
+echo " 1  0      0 800000  10000 5000000    0    0   500   100  200  300 10  5 80  5  0  0"
+echo " 2  1      0 400000  10000 5000000    0    0 90000   100  200  300 60 20  0 20  0  0"
+echo " 2  0      0 300000  10000 5000000    0    0 30000   100  200  300 40 10 30 20  0  0"
+sleep 30
+"""
+
+
 def warmup_harness() -> str:
     """The script's helpers and warmup functions, then the same call order as the script."""
     helpers = STARTUP[STARTUP.index("log() {"):STARTUP.index('stage_started="$(now)"')]
@@ -85,7 +96,7 @@ class OverlappedModelWarmupTests(unittest.TestCase):
         bin_dir = self.tmp / "bin"
         bin_dir.mkdir()
         for name, body in {"curl": FAKE_CURL, "ollama": "#!/usr/bin/env bash\necho NAME\n",
-                           "nvidia-smi": "#!/usr/bin/env bash\necho gpu\n"}.items():
+                           "nvidia-smi": "#!/usr/bin/env bash\necho gpu\n", "vmstat": FAKE_VMSTAT}.items():
             (bin_dir / name).write_text(body, encoding="utf-8", newline="\n")
             (bin_dir / name).chmod(0o755)
         (self.tmp / "logs").mkdir()
@@ -137,6 +148,9 @@ class OverlappedModelWarmupTests(unittest.TestCase):
         self.assertEqual(request, {"model": QWEN, "prompt": "Reply with OK.", "stream": False, "keep_alive": "30m",
                                    "options": {"num_ctx": 16384}})
         self.assertEqual(len(self.markers()), 1)
+        # Normal startup sends exactly one chat request: the diagnostic repeat is opt-in.
+        self.assertEqual(len([c for c in self.calls() if c.startswith("generate-start")]), 1)
+        self.assertNotIn("repeat chat request", out)
 
     def test_second_run_in_the_same_runtime_skips_the_warmup(self):
         self.assertEqual(self.run_harness()[0].returncode, 0)
@@ -172,7 +186,102 @@ class OverlappedModelWarmupTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("skipping the Ollama chat warmup", result.stdout)
         self.assertFalse(any(c.startswith("generate-start") for c in self.calls()))
+        self.assertNotIn("repeat chat request", result.stdout)
         self.assertEqual(len(self.markers()), 1)
+
+    def test_warmup_diagnostics_are_logged_and_the_samplers_are_stopped(self):
+        result, elapsed = self.run_harness(AI_TUTOR_WARMUP_REPEAT_PROBE="1")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        out = result.stdout
+        self.assertLess(elapsed, 20)   # the 30 s vmstat sampler was stopped, not awaited
+        for line in ("Warmup host: cpus=", "CUDA JIT cache before warmup:", "CUDA JIT cache after warmup:",
+                     "Ollama load lines"):
+            self.assertIn(line, out)
+        # The vmstat samples taken during the warmup, without the since-boot first line.
+        self.assertIn("Host during warmup (2 samples, 5s): cpu user=50% system=15% idle=15% iowait=20% "
+                      "runnable=2.0 max disk read=90000 KB/s min free=292 MB swap in+out=0", out)
+        # One repeat of the identical chat request after the warmup, timed on its own.
+        starts = [c for c in self.calls() if c.startswith("generate-start")]
+        self.assertEqual(len(starts), 2)
+        self.assertEqual(json.loads((self.tmp / "generate-request.json").read_text()),
+                         {"model": QWEN, "prompt": "Reply with OK.", "stream": False, "keep_alive": "30m",
+                          "options": {"num_ctx": 16384}})
+        self.assertIn("[timing] repeat chat request (warm):", out)
+        self.assertIn("Ollama chat repeat warmup: load_duration=9.0s", out)
+        # The diagnostics follow the measured wait, so they never count as warmup time.
+        self.assertLess(out.index("[timing] model warmup (total):"), out.index("CUDA JIT cache after warmup:"))
+
+    def test_a_failed_repeat_request_never_fails_startup(self):
+        # The second /api/generate call fails; the warmup itself succeeded.
+        curl = self.bin_dir / "curl"
+        curl.write_text(FAKE_CURL.replace(
+            'echo "generate-start $(date +%s.%N)" >>"$FAKE_DIR/calls"',
+            'echo "generate-start $(date +%s.%N)" >>"$FAKE_DIR/calls"\n'
+            '    [[ $(grep -c generate-start "$FAKE_DIR/calls") -lt 2 ]] || exit 22'), encoding="utf-8", newline="\n")
+        result, _ = self.run_harness(AI_TUTOR_WARMUP_REPEAT_PROBE="true")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("warm repeat of the chat request failed (diagnostic only)", result.stdout)
+        self.assertIn("HARNESS_DONE", result.stdout)
+        self.assertEqual(len(self.markers()), 1)
+
+
+@unittest.skipUnless(BASH, "bash is required")
+class VisionPullOverlapTests(unittest.TestCase):
+    """start_vision_pull / finish_vision_pull from the real script around a stand-in for the chat pull."""
+
+    def run_startup(self, pull_seconds="1", pull_exit=0, between="sleep 1; echo \"CHAT_PULL_DONE $(date +%s.%N)\""):
+        functions = "\n".join(re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", STARTUP, re.S | re.M).group(0)
+                              for name in ("stop_vision_pull", "ollama_has_model", "prepare_vision_model",
+                                           "start_vision_pull", "finish_vision_pull"))
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        (root / "ollama").write_text(
+            '#!/usr/bin/env bash\n'
+            'if [[ "$1" == list ]]; then echo NAME; cat "$FAKE_DIR/installed" 2>/dev/null; exit 0; fi\n'
+            'echo "VISION_PULL_START $(date +%s.%N)" >>"$FAKE_DIR/events"\n'
+            'sleep "$PULL_SECONDS"\n'
+            '[[ "$PULL_EXIT" == 0 ]] && echo "$2" >>"$FAKE_DIR/installed"\n'
+            'exit "$PULL_EXIT"\n', newline="\n")
+        (root / "nvidia-smi").write_text('#!/usr/bin/env bash\necho "GPU 0: Tesla T4"\n', newline="\n")
+        for tool in ("ollama", "nvidia-smi"):
+            (root / tool).chmod(0o755)
+        script = root / "run.sh"
+        script.write_text(
+            'set -Eeuo pipefail\nlog() { echo "[ai-tutor] $*"; }\nnow() { date +%s.%N; }\n'
+            'log_timing() { echo "[timing] $1"; }\nVISION_PULL_PID=""\n'
+            f'VISION_PULL_OUTPUT="{(root / "vision.out").as_posix()}"\n{functions}\n'
+            f'start_vision_pull\n{between}\nfinish_vision_pull\necho reached-the-backend\n', newline="\n")
+        env = {**os.environ, "PATH": f"{root}{os.pathsep}{os.environ['PATH']}", "FAKE_DIR": str(root),
+               "PULL_EXIT": str(pull_exit), "PULL_SECONDS": pull_seconds, "LOG_DIR": str(root),
+               "AI_TUTOR_VISION": "auto", "AI_TUTOR_VISION_MODEL": "qwen2.5vl:3b"}
+        started = time.time()
+        result = subprocess.run([BASH, str(script)], capture_output=True, text=True, env=env, timeout=60)
+        events = (root / "events").read_text() if (root / "events").exists() else ""
+        return result, time.time() - started, events
+
+    def test_the_vision_pull_overlaps_the_chat_pull_and_is_awaited(self):
+        result, elapsed, events = self.run_startup()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        out = result.stdout
+        vision_started = float(events.split()[1])
+        chat_done = float(next(line for line in out.splitlines() if line.startswith("CHAT_PULL_DONE")).split()[1])
+        self.assertLess(vision_started, chat_done)            # it ran during the chat pull, not after it
+        self.assertLess(elapsed, 3)                           # 1 s + 1 s in parallel, not one after the other
+        # Its messages are printed when it is awaited, and the backend comes after it.
+        self.assertLess(out.index("Vision: pulling qwen2.5vl:3b"), out.index("reached-the-backend"))
+        self.assertIn("[timing] wait for vision pull", out)
+
+    def test_a_failed_vision_pull_never_fails_startup(self):
+        result, _, _ = self.run_startup(pull_exit=1)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("WARNING: could not pull qwen2.5vl:3b", result.stdout)
+        self.assertIn("reached-the-backend", result.stdout)
+
+    def test_a_failure_path_stops_the_background_pull(self):
+        # What fail()/on_error do: stop it, so a failed startup returns at once instead of after the pull.
+        result, elapsed, _ = self.run_startup(pull_seconds="30", between="sleep 0.5; stop_vision_pull; exit 1")
+        self.assertEqual(result.returncode, 1)
+        self.assertLess(elapsed, 20)
 
 
 @unittest.skipUnless(BASH, "bash is required")
@@ -241,9 +350,16 @@ class VisionModelSetupTests(unittest.TestCase):
 
 class VisionStartupConfigTests(unittest.TestCase):
     def test_the_model_is_prepared_before_the_backend_starts(self):
-        call = STARTUP.index("\nprepare_vision_model\n")
-        self.assertLess(call, STARTUP.index("backend.main:app"))
-        self.assertGreater(call, STARTUP.index("ollama serve"))
+        # Started with the other pulls (after Ollama is up), awaited before the warmup and the backend.
+        start = STARTUP.index("\nstart_vision_pull\n")
+        finish = STARTUP.index("\nfinish_vision_pull\n")
+        self.assertGreater(start, STARTUP.index("ollama serve >"))
+        self.assertLess(start, STARTUP.index('pull_model "$OLLAMA_CHAT_MODEL" "$LOG_DIR/ollama-pull-chat.log" &'))
+        self.assertLess(STARTUP.index('pull_model "$OLLAMA_EMBEDDING_MODEL"\n'), finish)
+        self.assertLess(finish, STARTUP.index('log_timing "model pulls (total)"'))
+        self.assertLess(finish, STARTUP.index("\nstart_model_warmup\n"))
+        self.assertLess(finish, STARTUP.index("backend.main:app"))
+        self.assertIn("( trap - ERR; prepare_vision_model )", STARTUP)
 
     def test_vllm_turns_auto_off_because_it_reserves_the_gpu(self):
         self.assertRegex(STARTUP, r'LLM_BACKEND" == "vllm" && "\$AI_TUTOR_VISION" == "auto".*\n\s+AI_TUTOR_VISION="off"')
@@ -272,9 +388,25 @@ class StartupScriptOrderTests(unittest.TestCase):
         self.assertLess(finish, STARTUP.index('log "All services are running"'))
 
     def test_every_failure_path_stops_the_background_warmup(self):
-        self.assertIn("stop_chat_warmup; exit 1; }", STARTUP)
+        self.assertIn("stop_vision_pull; stop_warmup_samplers; stop_chat_warmup; exit 1; }", STARTUP)
         on_error = STARTUP[STARTUP.index("on_error() {"):STARTUP.index("trap 'on_error $LINENO' ERR")]
-        self.assertIn("stop_chat_warmup", on_error)
+        for stop in ("stop_vision_pull", "stop_warmup_samplers", "stop_chat_warmup"):
+            self.assertIn(stop, on_error)
+
+    def test_the_instance_id_is_configured_before_nginx_and_published_after_it_is_verified(self):
+        written = STARTUP.index('>"$RUNTIME_DIR/nginx-instance.conf"')
+        nginx_start = STARTUP.index('nginx -c "$NGINX_CONF" >')
+        verified = STARTUP.index('*"x-ai-tutor-instance: ${AI_TUTOR_INSTANCE_ID}"*')
+        published = STARTUP.index('printf \'%s\\n\' "$AI_TUTOR_INSTANCE_ID" >"$RUNTIME_DIR/instance-id"')
+        self.assertLess(STARTUP.index('rm -f "$RUNTIME_DIR/instance-id"'), nginx_start)
+        self.assertLess(written, nginx_start)
+        self.assertLess(STARTUP.index('assert_health_models "http://127.0.0.1:$PUBLIC_PORT/api/health"'), verified)
+        self.assertLess(verified, published)
+        self.assertLess(published, STARTUP.index("\nfinish_model_warmup\n"))
+        # nginx sends it on every /api/ response; the glob lets nginx start without the file.
+        conf = (ROOT / "deployment" / "nginx.kaggle.conf").read_text(encoding="utf-8")
+        api = conf[conf.index("location /api/ {"):conf.index("location / {")]
+        self.assertIn("include /kaggle/working/ai-tutor-runtime/nginx-instance*.conf;", api)
 
 
 # ---------------------------------------------------------------- notebook cells

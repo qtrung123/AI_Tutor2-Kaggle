@@ -90,7 +90,22 @@ stop_chat_warmup() {
   kill "$CHAT_WARMUP_PID" 2>/dev/null || true
   CHAT_WARMUP_PID=""
 }
-fail() { log "ERROR: $1"; [[ $# -lt 2 ]] || tail_log "$2"; stop_chat_warmup; exit 1; }
+# PID of the background Vision pull (see start_vision_pull) and of the warmup samplers (see
+# start_warmup_diagnostics): stopped on every failure path too, so nothing outlives a failed startup.
+VISION_PULL_PID=""
+stop_vision_pull() {
+  [[ -n "$VISION_PULL_PID" ]] || return 0
+  pkill -TERM -P "$VISION_PULL_PID" 2>/dev/null || true
+  kill "$VISION_PULL_PID" 2>/dev/null || true
+  VISION_PULL_PID=""
+}
+WARMUP_SAMPLER_PIDS=""
+stop_warmup_samplers() {
+  local pid
+  for pid in $WARMUP_SAMPLER_PIDS; do kill "$pid" 2>/dev/null || true; done
+  WARMUP_SAMPLER_PIDS=""
+}
+fail() { log "ERROR: $1"; [[ $# -lt 2 ]] || tail_log "$2"; stop_vision_pull; stop_warmup_samplers; stop_chat_warmup; exit 1; }
 # "[timing] <stage>: <seconds>s" lines are parsed by the notebook into its startup timing table.
 now() { date +%s.%N; }
 log_timing() { awk -v stage="$1" -v start="$2" -v end="$(now)" 'BEGIN { printf "[timing] %s: %.1fs\n", stage, end - start }'; }
@@ -151,6 +166,8 @@ on_error() {
   local exit_code=$?
   log "Command failed at line $1 (exit $exit_code)."
   for file in ollama vllm backend frontend nginx; do tail_log "$LOG_DIR/$file.log"; done
+  stop_vision_pull
+  stop_warmup_samplers
   stop_chat_warmup
   exit "$exit_code"
 }
@@ -248,6 +265,27 @@ prepare_vision_model() {
   fi
 }
 
+# prepare_vision_model runs in the background while the chat and embedding models are pulled (they come
+# from Hugging Face and the Ollama registry; the ~3 GB Vision model used to download only after them).
+# Its messages go to their own file, so it never holds the notebook's output pipe; finish_vision_pull
+# awaits it where it used to run - before the warmup and the backend start - and prints them. Like
+# prepare_vision_model itself, it never fails startup.
+VISION_PULL_OUTPUT="$RUNTIME_DIR/vision-pull-output.log"
+start_vision_pull() {
+  ( trap - ERR; prepare_vision_model ) >"$VISION_PULL_OUTPUT" 2>&1 &
+  VISION_PULL_PID=$!
+}
+finish_vision_pull() {
+  [[ -n "$VISION_PULL_PID" ]] || return 0
+  local started status=0
+  started="$(now)"
+  wait "$VISION_PULL_PID" || status=$?
+  VISION_PULL_PID=""
+  cat "$VISION_PULL_OUTPUT" 2>/dev/null || true
+  (( status == 0 )) || log "WARNING: Vision model preparation stopped (exit $status); PDF figures use OCR only"
+  log_timing "wait for vision pull" "$started"
+}
+
 prepare_kaggle_chroma() {
   local chroma_path="$AI_TUTOR_VECTORSTORE_DIR" marker current_model timestamp backup_path
   if [[ -n "${DATABASE_URL:-}" ]]; then
@@ -319,6 +357,89 @@ print(f"[ai-tutor] Ollama {label} warmup: {' '.join(parts)}")
 PY
 }
 
+# Warmup diagnostics: log only, they never fail startup and change no model setting. On a Colab T4 the
+# Qwen warmup takes minutes although its 4.7 GB of weights end up 100% on the GPU, so the log records
+# what the host did meanwhile: CPUs, memory, the Ollama and driver versions and the CUDA library Ollama
+# picked; the CUDA JIT cache size before and after (growth means GPU kernels were compiled during the
+# load); 5-second vmstat and GPU samples during the warmup (CPU-bound, disk-bound or memory pressure);
+# Ollama's own load lines. Opt-in with AI_TUTOR_WARMUP_REPEAT_PROBE=1 (off in normal startup, because it
+# adds a request to the critical path): one repeat of the identical chat request once Qwen is loaded
+# (same model, num_ctx and keep_alive, so no reload); if the repeat is fast, the warmup cost was one-time.
+AI_TUTOR_WARMUP_REPEAT_PROBE="${AI_TUTOR_WARMUP_REPEAT_PROBE:-0}"
+CUDA_JIT_CACHE_DIR="${CUDA_CACHE_PATH:-$HOME/.nv/ComputeCache}"
+WARMUP_VMSTAT_LOG="$LOG_DIR/warmup-vmstat.log"
+WARMUP_GPU_LOG="$LOG_DIR/warmup-gpu.log"
+JIT_CACHE_MB_BEFORE=""
+
+jit_cache_mb() { du -sm "$CUDA_JIT_CACHE_DIR" 2>/dev/null | awk '{print $1}' || true; }
+
+start_warmup_diagnostics() {
+  log "Warmup host: cpus=$(nproc 2>/dev/null || echo unknown) $(ollama -v 2>/dev/null | tail -n 1 || true)"
+  free -m 2>/dev/null | sed 's/^/[ai-tutor] memory: /' || true
+  nvidia-smi --query-gpu=name,driver_version,pstate,clocks.sm,clocks.max.sm,temperature.gpu --format=csv,noheader 2>/dev/null |
+    sed 's/^/[ai-tutor] gpu: /' || true
+  grep -E 'inference compute' "$LOG_DIR/ollama.log" 2>/dev/null | tail -n 2 | sed 's/^/[ai-tutor] ollama: /' || true
+  JIT_CACHE_MB_BEFORE="$(jit_cache_mb)"
+  log "CUDA JIT cache before warmup: ${JIT_CACHE_MB_BEFORE:-0} MB ($CUDA_JIT_CACHE_DIR)"
+  if command -v vmstat >/dev/null 2>&1; then
+    vmstat -n 5 >"$WARMUP_VMSTAT_LOG" 2>&1 &
+    WARMUP_SAMPLER_PIDS+=" $!"
+  fi
+  if command -v nvidia-smi >/dev/null 2>&1; then
+    nvidia-smi --query-gpu=timestamp,memory.used,utilization.gpu,pstate,clocks.sm --format=csv,noheader -l 5 \
+      >"$WARMUP_GPU_LOG" 2>&1 &
+    WARMUP_SAMPLER_PIDS+=" $!"
+  fi
+}
+
+summarize_warmup_samples() {
+  # vmstat: the first sample averages since boot and is skipped; free is in KB, bi in 1 KB blocks/s.
+  [[ -s "$WARMUP_VMSTAT_LOG" ]] && awk '
+    $0 ~ /us +sy +id/ { for (i = 1; i <= NF; i++) col[$i] = i; next }
+    !("us" in col) || $1 !~ /^[0-9]+$/ { next }
+    ++row == 1 { next }
+    { n++; us += $col["us"]; sy += $col["sy"]; id += $col["id"]; wa += $col["wa"]; run += $col["r"]
+      if ($col["bi"] > bi) bi = $col["bi"]
+      if (minfree == "" || $col["free"] < minfree) minfree = $col["free"]
+      swap += $col["si"] + $col["so"] }
+    END { if (n) printf "[ai-tutor] Host during warmup (%d samples, 5s): cpu user=%.0f%% system=%.0f%% idle=%.0f%% iowait=%.0f%% runnable=%.1f max disk read=%d KB/s min free=%d MB swap in+out=%d\n", n, us / n, sy / n, id / n, wa / n, run / n, bi, minfree / 1024, swap }
+  ' "$WARMUP_VMSTAT_LOG" || true
+  [[ -s "$WARMUP_GPU_LOG" ]] && awk -F', *' '
+    NF >= 5 && $2 ~ /MiB/ { n++; m = $2 + 0; u = $3 + 0; c = $5 + 0
+      if (n == 1) first = m
+      last = m; if (m > maxm) maxm = m; util += u; if (u > maxu) maxu = u
+      if (minc == "" || c < minc) minc = c; if (c > maxc) maxc = c }
+    END { if (n) printf "[ai-tutor] GPU during warmup (%d samples, 5s): memory %d -> %d MiB (max %d), utilization avg %.0f%% max %d%%, SM clock %d-%d MHz\n", n, first, last, maxm, util / n, maxu, minc, maxc }
+  ' "$WARMUP_GPU_LOG" || true
+}
+
+finish_warmup_diagnostics() {
+  local after
+  stop_warmup_samplers
+  after="$(jit_cache_mb)"
+  log "CUDA JIT cache after warmup: ${after:-0} MB (before: ${JIT_CACHE_MB_BEFORE:-0} MB; growth means GPU kernels were compiled during the load)"
+  summarize_warmup_samples
+  log "Ollama load lines (full log: $LOG_DIR/ollama.log; samples: $WARMUP_VMSTAT_LOG, $WARMUP_GPU_LOG):"
+  grep -E 'runner started in|offloaded [0-9]+/[0-9]+ layers|"model weights"|"kv cache"|"compute graph"|"total memory"' \
+    "$LOG_DIR/ollama.log" 2>/dev/null | tail -n 12 | sed 's/^/[ai-tutor] ollama: /' || true
+  free -m 2>/dev/null | sed 's/^/[ai-tutor] memory: /' || true
+}
+
+repeat_warm_chat_request() {
+  case "${AI_TUTOR_WARMUP_REPEAT_PROBE,,}" in 1|true|yes|on) ;; *) return 0 ;; esac
+  [[ -n "$CHAT_WARMUP_REQUEST" ]] || return 0
+  local started
+  started="$(now)"
+  if curl --fail --silent --show-error --max-time 120 -o "$RUNTIME_DIR/warmup-chat-repeat.json" \
+      -H 'Content-Type: application/json' "$OLLAMA_HOST/api/generate" -d "$CHAT_WARMUP_REQUEST"; then
+    log_timing "repeat chat request (warm)" "$started"
+    log_ollama_durations "chat repeat" "$RUNTIME_DIR/warmup-chat-repeat.json"
+  else
+    log "WARNING: the warm repeat of the chat request failed (diagnostic only); startup continues"
+  fi
+}
+
+CHAT_WARMUP_REQUEST=""
 CHAT_WARMUP_LOG="$LOG_DIR/warmup-chat.log"
 CHAT_WARMUP_RESPONSE="$RUNTIME_DIR/warmup-chat.json"
 MODELS_WARMED_MARKER=""
@@ -341,6 +462,7 @@ start_model_warmup() {
     MODELS_WARMED_MARKER=""
     return
   fi
+  start_warmup_diagnostics
   WARMUP_STARTED="$(now)"
   embedding_request="$(python -c 'import json, os; print(json.dumps({"model": os.environ["OLLAMA_EMBEDDING_MODEL"], "input": "AI Tutor embedding health check.", "keep_alive": os.environ["AI_TUTOR_GENERATION_KEEP_ALIVE"]}))')"
   log "Warming embedding model"
@@ -354,6 +476,7 @@ start_model_warmup() {
     log "Chat model is served by vLLM (loaded at its startup); skipping the Ollama chat warmup"
   else
     chat_request="$(python -c 'import json, os; print(json.dumps({"model": os.environ["OLLAMA_CHAT_MODEL"], "prompt": "Reply with OK.", "stream": False, "keep_alive": os.environ["AI_TUTOR_GENERATION_KEEP_ALIVE"], "options": {"num_ctx": int(os.environ["AI_TUTOR_CHAT_NUM_CTX"])}}))')"
+    CHAT_WARMUP_REQUEST="$chat_request"
     log "Warming chat model in the background (num_ctx=$AI_TUTOR_CHAT_NUM_CTX keep_alive=$AI_TUTOR_GENERATION_KEEP_ALIVE; log: $CHAT_WARMUP_LOG)"
     # Own log, not the notebook's pipe; no ERR trap inside (its status is checked by finish_model_warmup).
     (
@@ -389,6 +512,8 @@ finish_model_warmup() {
   fi
   log_timing "wait for chat warmup" "$started"
   log_timing "model warmup (total)" "$WARMUP_STARTED"
+  finish_warmup_diagnostics
+  repeat_warm_chat_request
   # Evidence for the log: the chat model (Ollama backend) and the embedding model stay resident;
   # `ollama ps` shows their size, CONTEXT and GPU/CPU split, and nvidia-smi the VRAM actually used.
   log "Models resident after warmup (expected: $OLLAMA_CHAT_MODEL with context $AI_TUTOR_CHAT_NUM_CTX, and $OLLAMA_EMBEDDING_MODEL):"
@@ -414,6 +539,7 @@ wait_http "Ollama" "$OLLAMA_HOST/api/tags" 120 "$LOG_DIR/ollama.log"
 log_timing "ollama serve ready" "$stage_started"
 
 models_started="$(now)"
+start_vision_pull
 if [[ "$LLM_BACKEND" != "vllm" && "$OLLAMA_CHAT_MODEL" == hf.co/* ]] && ! ollama_has_model "$OLLAMA_CHAT_MODEL" &&
    ! ollama_has_model "$OLLAMA_EMBEDDING_MODEL"; then
   # Both required models are missing: pull them concurrently, each into its own log. Both pulls are
@@ -465,7 +591,7 @@ if ! ollama_has_model "$OLLAMA_EMBEDDING_MODEL"; then
 else
   log "Embedding model already exists: $OLLAMA_EMBEDDING_MODEL"
 fi
-prepare_vision_model
+finish_vision_pull
 log_timing "model pulls (total)" "$models_started"
 
 start_model_warmup
@@ -502,6 +628,12 @@ log_timing "frontend ready" "$stage_started"
 
 log "Starting Nginx"
 stage_started="$(now)"
+# A new id per start, sent by nginx on every /api/ response as X-AI-Tutor-Instance (nginx.kaggle.conf
+# includes this file). The notebook compares it through the permanent Cloudflare gateway: an older
+# deployment that is still healthy answers /api/health with the same payload, never with this id.
+AI_TUTOR_INSTANCE_ID="$(python -c 'import secrets; print(secrets.token_hex(8))')"
+printf 'add_header X-AI-Tutor-Instance "%s" always;\n' "$AI_TUTOR_INSTANCE_ID" >"$RUNTIME_DIR/nginx-instance.conf"
+rm -f "$RUNTIME_DIR/instance-id"
 nginx -c "$NGINX_CONF" >"$LOG_DIR/nginx.log" 2>&1
 # The config names its own pid file; keep a copy where stop_pid looks when the two differ.
 nginx_pid_file="$(awk '$1 == "pid" { sub(/;$/, "", $2); print $2; exit }' "$NGINX_CONF")"
@@ -512,6 +644,15 @@ wait_http "Public gateway" "http://127.0.0.1:$PUBLIC_PORT/" 30 "$LOG_DIR/nginx.l
 wait_http "Proxied health endpoint" "http://127.0.0.1:$PUBLIC_PORT/api/health" 30 "$LOG_DIR/nginx.log"
 log "Proxied health:"
 assert_health_models "http://127.0.0.1:$PUBLIC_PORT/api/health"
+# Published for the notebook only once nginx really sends it (a config without the include would not);
+# without the file the notebook keeps its payload-only gateway check.
+proxied_headers="$(curl --fail --silent --max-time 5 -D - -o /dev/null "http://127.0.0.1:$PUBLIC_PORT/api/health" || true)"
+if [[ "${proxied_headers,,}" == *"x-ai-tutor-instance: ${AI_TUTOR_INSTANCE_ID}"* ]]; then
+  printf '%s\n' "$AI_TUTOR_INSTANCE_ID" >"$RUNTIME_DIR/instance-id"
+  log "Instance id is sent by nginx (X-AI-Tutor-Instance)"
+else
+  log "WARNING: nginx does not send X-AI-Tutor-Instance; the gateway check can only compare the health payload"
+fi
 log_timing "nginx ready" "$stage_started"
 
 # Startup is only reported successful once the background Qwen warmup has finished.
