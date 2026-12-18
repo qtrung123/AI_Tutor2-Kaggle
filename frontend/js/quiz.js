@@ -150,7 +150,7 @@ async function loadIndexedDocuments() {
       const status = quizStatuses.find((item) => item.document_id === documentItem.id);
       const levels = [...new Set((status?.variants || []).filter((variant) => !variant.practice).map((variant) => variant.difficulty))];
       const quizLabel = levels.length ? `saved: ${levels.join(", ")}` : "no quiz yet";
-      option.textContent = `${documentItem.title} (${documentItem.chunks} chunks, ${quizLabel})`;
+      option.textContent = `${documentItem.title} (${quizLabel})`;
       quizDocumentSelect.appendChild(option);
     });
 

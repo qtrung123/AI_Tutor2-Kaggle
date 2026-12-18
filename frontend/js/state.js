@@ -120,7 +120,11 @@ let flashcardFlipped = false;
 
 let loadedFlashcardKey = "";
 
-let flashcardLanguage = localStorage.getItem("aiTutorFlashcardLanguage") || "auto";
+// Fixed: there is no language setting in the UI. "auto" is the backend default
+// (DEFAULT_FLASHCARD_LANGUAGE): cards are written in the document's language, i.e. English for
+// the English study material TutorFlow supports, as Summary and Quiz already are. Any value left
+// in localStorage by the removed selector is ignored, and cached "auto" sets keep matching.
+const flashcardLanguage = "auto";
 
 let plannerAvailability = [];
 

@@ -138,15 +138,16 @@ class FlashcardLayoutCssTests(unittest.TestCase):
 
 
 class FlashcardFrontendWiringTests(unittest.TestCase):
-    def test_shuffle_manage_cards_and_language_select_remain_wired(self):
+    def test_shuffle_and_manage_cards_remain_wired_without_a_language_select(self):
         script = frontend_script_text()
         self.assertIn('document.getElementById("shuffle-flashcards")?.addEventListener("click"', script)
         self.assertIn(
             'document.getElementById("manage-flashcards")?.addEventListener("click", openFlashcardManager)',
             script,
         )
-        self.assertIn("flashcard-language-select", script)
-        self.assertIn('flashcardLanguageSelect?.addEventListener("change"', script)
+        # The language setting was removed (Task 7): requests always send the backend default.
+        self.assertNotIn("flashcard-language-select", script)
+        self.assertIn('const flashcardLanguage = "auto";', script)
 
 
 if __name__ == "__main__":

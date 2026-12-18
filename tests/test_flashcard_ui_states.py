@@ -102,12 +102,13 @@ const flashcardCalls = () => window.__calls.filter((c) => c.includes("/api/flash
   await openStudySession("lecture.pdf", "flashcards");
   await sleep(300);
 
-  // 1) Empty state: no flashcards yet, selected model + language shown, Generate button present.
+  // 1) Empty state: no flashcards yet, selected model shown (no language), Generate button present.
   out.empty = {
     generatePromptVisible: visible(flashcardsGenerate), stageVisible: visible(flashcardsStage),
     errorVisible: visible(flashcardsError), loadingVisible: visible(flashcardsLoading),
     modelNote: document.querySelector("#flashcards-generate .generate-model-note")?.textContent,
-    languageNote: document.getElementById("flashcards-empty-language")?.textContent,
+    languageNote: document.getElementById("flashcards-empty-language")?.textContent ?? null,
+    emptyText: document.getElementById("flashcards-generate")?.textContent,
     hasGenerateButton: Boolean(generateFlashcardsButton),
   };
 
@@ -250,13 +251,14 @@ class FlashcardUiStateTests(unittest.TestCase):
         self.assertNotIn("fatal", self.out)
         self.assertEqual(self.out["errors"], [])
 
-    def test_empty_state_shows_selected_model_language_and_generate_button(self):
+    def test_empty_state_shows_selected_model_and_generate_button(self):
         empty = self.out["empty"]
         self.assertTrue(empty["generatePromptVisible"])
         self.assertFalse(empty["stageVisible"]); self.assertFalse(empty["errorVisible"]); self.assertFalse(empty["loadingVisible"])
         self.assertTrue(empty["hasGenerateButton"])
-        self.assertEqual(empty["modelNote"], "Model: Qwen 2.5 7B (change it in the Model selector above)")
-        self.assertEqual(empty["languageNote"], "Auto")
+        self.assertEqual(empty["modelNote"], "Model: Qwen 2.5 7B")
+        self.assertIsNone(empty["languageNote"])                       # no language label
+        self.assertNotIn("selector", empty["emptyText"])               # no "change the model" instructions
 
     def test_preparing_then_generating_are_distinct_and_disable_generate(self):
         preparing, generating = self.out["preparing"], self.out["generating"]

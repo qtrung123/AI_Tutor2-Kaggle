@@ -411,11 +411,11 @@ class CreateQuizSheetTests(unittest.TestCase):
         self.assertEqual(opened["visibleLabels"], ["Quiz name"])
         self.assertTrue(opened["flashcardsRequiredHidden"])
         self.assertEqual(opened["noSecondModelSelect"], 0)
-        # The model is one compact row (label, name, state); how to change it is its tooltip.
+        # The model is one compact row (label, name, state), with no "how to change it" hint.
         self.assertEqual(opened["modelName"], "Qwen 2.5 7B")
         self.assertEqual(opened["modelRowParagraphs"], 0)
         self.assertLess(opened["modelRowHeight"], 48)
-        self.assertIn("Study Session selector", opened["modelHint"])
+        self.assertFalse(opened["modelHint"])
 
     def test_cancel_closes_the_sheet_with_no_side_effects(self):
         after_cancel = self.out["afterCancel"]

@@ -243,9 +243,8 @@ function renderConversationSources() {
     checkbox.value = source.title;
     checkbox.checked = selected.has(source.title);
     const text = document.createElement("span");
-    text.innerHTML = `<strong></strong><small></small><span class="source-citation-details"></span>`;
+    text.innerHTML = `<strong></strong><span class="source-citation-details"></span>`;
     text.querySelector("strong").textContent = source.title;
-    text.querySelector("small").textContent = `${source.chunks} chunks`;
     const details = text.querySelector(".source-citation-details");
     const citations = citationsByTitle.get(source.title) || [];
     const unique = [...new Set(citations.map((citation) => {

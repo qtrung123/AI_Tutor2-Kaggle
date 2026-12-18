@@ -342,7 +342,7 @@ class SummaryAndFlashcardsWaitForGenerateTests(unittest.TestCase):
         self.assertEqual(result["back"], {"prompt": False, "shown": 1})
 
     FLASHCARD_FUNCTIONS = ["flashcardsKey", "flashcardsUrl", "applyFlashcardSet", "showFlashcardsState", "loadDocumentFlashcards",
-                           "setFlashcardsBusy", "showFlashcardsError", "updateFlashcardsEmptyLanguageNote", "modelLabel",
+                           "setFlashcardsBusy", "showFlashcardsError", "modelLabel",
                            "resetRegenerateButton", "showRegenerateError"] + MODEL_READY_FUNCTIONS
     FLASHCARD_SETUP = MODELS + MODEL_READY_DOM_STUBS + """
         var activeDocumentId = "doc.pdf", selectedModelId = "qwen-2.5-7b", flashcardLanguage = "auto", loadedFlashcardKey = "";
@@ -369,18 +369,19 @@ class SummaryAndFlashcardsWaitForGenerateTests(unittest.TestCase):
         self.assertEqual(result["calls"][1], "/api/flashcards/doc.pdf?model_id=qwen-2.5-7b&language=auto")
         self.assertEqual((result["prompt"], result["cards"], result["key"]), (False, 2, "doc.pdf:qwen-2.5-7b:auto"))
 
-    def test_changing_model_or_language_never_generates_flashcards(self):
+    def test_changing_model_never_generates_flashcards(self):
+        # There is no language setting (Task 7): every request sends the backend default, language=auto.
         result = run_node(self.FLASHCARD_FUNCTIONS, self.FLASHCARD_SETUP, """
-            saved["qwen-2.5-7b:auto"] = { cards: [{ front: "kept" }], model_id: "qwen-2.5-7b" };   // saved for language=auto only
+            saved["qwen-2.5-7b:auto"] = { cards: [{ front: "kept" }], model_id: "qwen-2.5-7b" };
             await showFlashcardsState();
             selectedModelId = "deepseek-r1-14b"; await showFlashcardsState();
             const deepseek = { prompt: !flashcardsGenerate.hidden, cards: flashcards.length };
-            selectedModelId = "qwen-2.5-7b"; flashcardLanguage = "vietnamese"; loadedFlashcardKey = ""; await showFlashcardsState();
-            return { calls, deepseek, vietnamese: { prompt: !flashcardsGenerate.hidden, cards: flashcards.length } };
+            selectedModelId = "qwen-2.5-7b"; await showFlashcardsState();
+            return { calls, deepseek, back: { prompt: !flashcardsGenerate.hidden, cards: flashcards.length } };
         """)
-        self.assertTrue(all("cache_only=true" in url for url in result["calls"]), result["calls"])
+        self.assertTrue(all("cache_only=true" in url and "language=auto" in url for url in result["calls"]), result["calls"])
         self.assertEqual(result["deepseek"], {"prompt": True, "cards": 0})
-        self.assertEqual(result["vietnamese"], {"prompt": True, "cards": 0})   # Qwen's saved set is for language=auto only
+        self.assertEqual(result["back"], {"prompt": False, "cards": 1})   # Qwen's own saved set again
 
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
@@ -497,7 +498,7 @@ class WiringTests(unittest.TestCase):
         self.assertIn("showSummaryState()", body)
         self.assertIn("showFlashcardsState()", body)
 
-    def test_tabs_and_language_only_look_for_saved_content(self):
+    def test_tabs_only_look_for_saved_content(self):
         tab = self.body("setSessionTab")
         self.assertIn("showSummaryState()", tab)
         self.assertIn("showFlashcardsState()", tab)
@@ -505,9 +506,7 @@ class WiringTests(unittest.TestCase):
         self.assertNotIn("loadDocumentFlashcards", tab)
         self.assertIn("generateSummaryButton?.addEventListener(\"click\", () => loadDocumentSummary())", SOURCE)
         self.assertIn("generateFlashcardsButton?.addEventListener(\"click\", () => loadDocumentFlashcards())", SOURCE)
-        language = SOURCE[SOURCE.index("flashcardLanguageSelect?.addEventListener"):]
-        self.assertIn("showFlashcardsState();", language[:language.index("});")])
-        self.assertNotIn("loadDocumentFlashcards", language[:language.index("});")])
+        self.assertNotIn("flashcardLanguageSelect", SOURCE)   # no language setting to change (Task 7)
 
     def test_generation_registers_a_pending_quiz_so_it_stays_visible_when_the_user_goes_back(self):
         for name in ("generateAssessmentQuiz", "regenerateAssessmentQuiz"):

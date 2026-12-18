@@ -40,14 +40,14 @@ const press = (key, target = document.body) => {
   out.alignment = ["shuffle-flashcards"].map((id) => $(id)).concat(more().querySelector("summary"))
     .map((el) => { const r = el.getBoundingClientRect(); return {center: Math.round(r.top + r.height / 2), height: Math.round(r.height)}; });
   out.closed = {filter: Boolean($("flashcard-topic-filter")), shuffle: shown($("shuffle-flashcards")), more: shown(more().querySelector("summary")),
-    language: shown($("flashcard-language-select")), regenerate: shown($("regenerate-flashcards-button")), manage: shown($("manage-flashcards"))};
+    language: Boolean($("flashcard-language-select")), regenerate: shown($("regenerate-flashcards-button")), manage: shown($("manage-flashcards"))};
   more().querySelector("summary").click(); await sleep(50);
-  out.opened = {open: more().open, language: shown($("flashcard-language-select")), regenerate: shown($("regenerate-flashcards-button")),
+  out.opened = {open: more().open, language: Boolean($("flashcard-language-select")), regenerate: shown($("regenerate-flashcards-button")),
     manage: shown($("manage-flashcards")), overflow: document.documentElement.scrollWidth > innerWidth + 1};
   press("ArrowRight");   // the menu is open: no card change
   out.keysWhileMenuOpen = card();
-  $("flashcard-language-select").focus();
-  press("Escape", $("flashcard-language-select"));
+  $("manage-flashcards").focus();
+  press("Escape", $("manage-flashcards"));
   out.escape = {open: more().open, focusOnToggle: document.activeElement === more().querySelector("summary")};
   more().querySelector("summary").click(); await sleep(50);
   document.querySelector(".flashcards-panel h2").click(); await sleep(50);
@@ -114,7 +114,8 @@ class FlashcardToolbarTests(unittest.TestCase):
     def test_secondary_actions_are_grouped_under_more(self):
         self.assertEqual(self.out["closed"], {"filter": False, "shuffle": True, "more": True,   # no topic filter
                                               "language": False, "regenerate": False, "manage": False})
-        self.assertEqual(self.out["opened"], {"open": True, "language": True, "regenerate": True, "manage": True, "overflow": False})
+        # No language setting anywhere (Task 7): the menu holds only Regenerate and Manage Cards.
+        self.assertEqual(self.out["opened"], {"open": True, "language": False, "regenerate": True, "manage": True, "overflow": False})
 
     def test_more_menu_closes_on_escape_and_outside_click(self):
         self.assertEqual(self.out["keysWhileMenuOpen"], {"position": "1 / 3", "side": "Front"})

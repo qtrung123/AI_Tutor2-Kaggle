@@ -225,11 +225,6 @@ function showRegenerateError(message) {
   flashcardsRegenerateError.hidden = false;
 }
 
-function updateFlashcardsEmptyLanguageNote() {
-  const note = document.getElementById("flashcards-empty-language");
-  if (note) note.textContent = FLASHCARD_LANGUAGE_LABELS[flashcardLanguage] || flashcardLanguage;
-}
-
 function applyFlashcardSet(set, key) {
   flashcardSet = set; flashcards = set.cards || []; flashcardIndex = 0; flashcardFlipped = false; loadedFlashcardKey = key;
   flashcardsGenerate.hidden = true;
@@ -240,11 +235,10 @@ function applyFlashcardSet(set, key) {
   renderCurrentFlashcard();
 }
 
-// Opening the tab (or changing model/language) only LOOKS for saved cards; nothing is generated.
+// Opening the tab (or changing model) only LOOKS for saved cards; nothing is generated.
 async function showFlashcardsState() {
   if (!activeDocumentId || !flashcardsPane) return;
   const requestDocumentId = activeDocumentId, key = flashcardsKey();
-  updateFlashcardsEmptyLanguageNote();
   flashcardsLoading.hidden = flashcardsInFlightKey !== key;   // a generation of these very cards may still be running
   if (loadedFlashcardKey === key && flashcards.length) { flashcardsGenerate.hidden = true; renderCurrentFlashcard(); return; }
   flashcards = []; flashcardSet = null; loadedFlashcardKey = "";
@@ -563,8 +557,9 @@ async function openStudySession(documentId, tab = "overview", { quizTarget } = {
   const sessionBreadcrumb = document.getElementById("session-home-button");
   if (sessionBreadcrumb) sessionBreadcrumb.textContent = "← Home";
   sessionDocumentName.textContent = documentItem.title;
-  const chunkCount = Number(documentItem.chunks || 0);
-  sessionDocumentStatus.textContent = `${chunkCount} indexed passage${chunkCount === 1 ? "" : "s"}`;
+  // No chunk count here: an indexing detail, not something the learner acts on.
+  sessionDocumentStatus.textContent = "";
+  sessionDocumentStatus.hidden = true;
   const contentUrl = apiUrl(`/api/sources/${encodeURIComponent(documentId)}/content`);
   originalContentFileName.textContent = documentItem.title;
   originalContentOpen.href = contentUrl;

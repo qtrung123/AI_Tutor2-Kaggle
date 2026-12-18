@@ -600,15 +600,9 @@ input {
   accent-color: var(--navy-2);
 }
 
-.conversation-source-option strong,
-.conversation-source-option small {
+.conversation-source-option strong {
   display: block;
   overflow-wrap: anywhere;
-}
-
-.conversation-source-option small {
-  margin-top: 4px;
-  color: var(--muted);
 }
 
 .panel {
@@ -1799,7 +1793,6 @@ body[data-page="session"] .session-pane.active[data-session-pane="material"] #or
    rules further down this file) so Summary's identical-looking states are never affected. */
 .flashcards-panel .flashcards-empty-state{padding:48px 24px;border-style:solid;border-color:var(--line);border-radius:var(--ds-radius-lg);background:var(--card);box-shadow:0 8px 24px rgba(17,24,39,.05)}
 .flashcards-empty-icon{font-size:var(--ds-text-display)}
-.flashcards-language-note{color:var(--ds-text-2);font-size:var(--ds-text-xs);font-weight:var(--ds-weight-semibold);margin-top:-6px}
 
 .flashcards-panel .flashcards-loading-state{display:grid;justify-items:center;gap:16px;padding:40px 20px;border:1px solid var(--line);border-radius:var(--ds-radius-lg);background:var(--card)}
 .flashcards-skeleton-card{width:min(640px,100%);min-height:200px;box-sizing:border-box;border-radius:var(--ds-radius-lg);background:linear-gradient(90deg,var(--ds-border) 25%,var(--ds-bg) 37%,var(--ds-border) 63%);background-size:400% 100%;animation:flashcardsShimmer 1.4s ease infinite;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px}
@@ -1964,7 +1957,6 @@ body[data-page="session"] .persistent-tutor .sources-drawer-header h2 { font-siz
 body[data-page="session"] .persistent-tutor .sources-close-button { width: 25px; height: 25px; border-radius: var(--ds-radius); font-size: var(--ds-text-lg); }
 body[data-page="session"] .persistent-tutor .conversation-source-list { gap: 6px; margin: 8px 0; }
 body[data-page="session"] .persistent-tutor .conversation-source-option { gap: 8px; padding: 8px; border-radius: var(--ds-radius); font-size: var(--ds-text-2xs); }
-body[data-page="session"] .persistent-tutor .conversation-source-option small { margin-top: 2px; }
 body[data-page="session"] .persistent-tutor .source-citation-details { display: block; margin-top: 3px; color: var(--ds-text-3); font-size: var(--ds-text-2xs); line-height: 1.35; }
 body[data-page="session"] .persistent-tutor #apply-conversation-sources-button { min-height: 30px; padding: 6px 10px; font-size: var(--ds-text-2xs); }
 body[data-page="session"] .persistent-tutor .sources-drawer-backdrop { display: none; }

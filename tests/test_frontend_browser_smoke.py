@@ -203,7 +203,7 @@ class BrowserSmokeTests(unittest.TestCase):
         self.assertFalse(self.out["quizForm"]["topicField"])                                         # no Topic in the quiz
         self.assertEqual(self.out["summaryOpened"]["selectsInSummary"], 0)                           # no selector on Summary ...
         self.assertEqual(self.out["flashcardsOpened"]["selectsInFlashcards"], 0)                     # ... nor on Flashcards
-        self.assertEqual(self.out["summaryOpened"]["note"], "Model: Qwen 2.5 7B (change it in the Model selector above)")
+        self.assertEqual(self.out["summaryOpened"]["note"], "Model: Qwen 2.5 7B")
 
     def test_summary_waits_for_generate_and_a_model_change_generates_nothing(self):
         opened, generated, switched = self.out["summaryOpened"], self.out["summaryGenerated"], self.out["afterModelChange"]
