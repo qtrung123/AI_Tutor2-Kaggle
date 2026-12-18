@@ -407,7 +407,7 @@ class QuizPlayerUiTests(unittest.TestCase):
         self.assertTrue(opened["libraryHidden"])
         self.assertTrue(opened["createHeaderHidden"])   # "+ New Quiz" is hidden while taking a quiz
         self.assertEqual(opened["title"], "Quiz A")
-        self.assertEqual(opened["difficulty"], "easy")
+        self.assertEqual(opened["difficulty"], "")    # no difficulty badge (the quiz keeps its stored value)
         self.assertIn("Qwen 2.5 7B", opened["model"])
         self.assertEqual(opened["position"], "Question 1 of 3")
         self.assertEqual(opened["answeredCount"], "0 answered")

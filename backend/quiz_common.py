@@ -8,7 +8,22 @@ from backend.auth_store import LEGACY_USER_ID
 from backend.indexed_document_store import list_indexed_documents as load_owned_documents
 
 
+# The difficulty values a quiz is STORED with (its slot; the quizzes table CHECKs them). Quizzes saved
+# before the balanced strategy keep their own value, and the admin benchmark still names one.
 QUIZ_DIFFICULTIES = {"easy", "medium", "difficult"}
+
+# The one generation level learners get, shared by every model: a balanced easy-to-medium mix (see
+# prompts/quiz/single_choice_difficulty_balanced.txt). It is not a stored value: a balanced quiz is
+# saved in the "medium" slot and marked with QUIZ_GENERATION_STRATEGY in its assessment_plan.
+QUIZ_BALANCED_LEVEL = "balanced"
+QUIZ_GENERATION_STRATEGY = "balanced_easy_medium"
+QUIZ_BALANCED_STORED_DIFFICULTY = "medium"
+QUIZ_GENERATION_LEVELS = QUIZ_DIFFICULTIES | {QUIZ_BALANCED_LEVEL}
+
+
+def stored_difficulty(level: str) -> str:
+    """The difficulty a quiz generated at `level` is saved with (always one of QUIZ_DIFFICULTIES)."""
+    return QUIZ_BALANCED_STORED_DIFFICULTY if level == QUIZ_BALANCED_LEVEL else level
 
 
 def _load_indexed_files(owner_id: str) -> dict:

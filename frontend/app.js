@@ -17,8 +17,11 @@ const sourceFileInput = document.getElementById("source-file-input");
 const uploadSourceButton = document.getElementById("upload-source-button");
 const uploadStatus = document.getElementById("upload-status");
 // Create Quiz sheet: replaces the old always-editable inline form's markup with an iOS-style sheet
-// layout (segmented Difficulty/Question-count controls, a read-only Model summary, and in-sheet
-// Generating/Error states). Element ids are unchanged on purpose -- every id-based binding below,
+// layout (the quiz name, a one-row read-only Model summary, and in-sheet Generating/Error states).
+// There is no difficulty or question-count choice: every quiz is written at one balanced
+// easy-to-medium level, shared by every model, with an automatic number of questions. The hidden
+// #quiz-difficulty-select only holds the slot of the quiz on screen ("medium" for new quizzes; an
+// older quiz's own value), which loading, progress and retakes send back to the backend. Element ids are unchanged on purpose -- every id-based binding below,
 // and every other function that reads these controls, keeps working against the new markup.
 (() => {
   const panel = document.querySelector('[data-session-pane="quiz"] .assessment-control');
@@ -26,9 +29,9 @@ const uploadStatus = document.getElementById("upload-status");
   panel.innerHTML = `<div class="assessment-form quiz-sheet-form">
     <label class="quiz-sheet-field quiz-sheet-field--name"><span>Quiz name</span><input id="quiz-name-input" type="text" maxlength="200" placeholder="e.g. Midterm Embedded Systems"></label>
     <label class="quiz-sheet-field quiz-sheet-field--scope" hidden><span>Scope</span><select id="quiz-scope-select" class="quiz-sheet-scope-select" disabled><option value="document" selected>Entire document</option></select></label>
-    <label class="quiz-sheet-field quiz-sheet-field--difficulty"><span>Difficulty</span><select id="quiz-difficulty-select" class="visually-hidden"><option value="easy">Easy</option><option value="medium">Medium</option><option value="difficult">Difficult</option></select><div class="quiz-segmented" id="quiz-difficulty-segmented" role="radiogroup" aria-label="Difficulty"></div></label>
+    <select id="quiz-difficulty-select" class="visually-hidden" hidden tabindex="-1" aria-hidden="true"><option value="easy">Easy</option><option value="medium" selected>Medium</option><option value="difficult">Difficult</option></select>
     <select id="quiz-document-select" class="visually-hidden"></select>
-    <div class="quiz-sheet-model-summary"><div class="quiz-sheet-model-row"><span class="quiz-sheet-model-label">Model</span><span class="generate-model-name quiz-sheet-model-name"></span><span class="quiz-sheet-model-badge" id="quiz-sheet-model-badge" hidden></span></div><p class="quiz-sheet-model-hint">Change the model using the Study Session selector above.</p></div>
+    <div class="quiz-sheet-model-summary quiz-sheet-model-row" title="Change the model using the Study Session selector above."><span class="quiz-sheet-model-label">Model</span><span class="generate-model-name quiz-sheet-model-name"></span><span class="quiz-sheet-model-badge" id="quiz-sheet-model-badge" hidden></span></div>
     <div class="quiz-sheet-generating" id="quiz-sheet-generating" hidden><span class="quiz-sheet-spinner" aria-hidden="true"></span><p>Generating quiz…</p></div>
     <div class="quiz-sheet-error" id="quiz-sheet-error" hidden><p id="quiz-sheet-error-message"></p><button class="secondary-button" id="quiz-sheet-retry-button" type="button">Retry</button><details class="quiz-sheet-error-details"><summary>Technical details</summary><p id="quiz-sheet-error-technical"></p></details></div>
     <button class="primary-button" id="generate-quiz-button" type="button">Generate Quiz</button>
@@ -172,12 +175,6 @@ const quizNameInput = document.getElementById("quiz-name-input");
 const quizDocumentSelect = document.getElementById("quiz-document-select");
 const quizScopeSelect = document.getElementById("quiz-scope-select");
 const quizDifficultySelect = document.getElementById("quiz-difficulty-select");
-let quizQuestionCountSelect = document.getElementById("quiz-question-count-select");
-let quizQuestionCountField = document.getElementById("quiz-question-count-field");
-let quizQuestionCountInput = document.getElementById("quiz-question-count-input");
-// A Custom quiz size is a TOTAL of question activities; the backend enforces the same range.
-const QUIZ_CUSTOM_MIN_QUESTIONS = 5;
-const QUIZ_CUSTOM_MAX_QUESTIONS = 40;
 const generateQuizButton = document.getElementById("generate-quiz-button");
 const resetQuizButton = document.getElementById("reset-quiz-button");
 resetQuizButton.textContent = "Retake Quiz";
@@ -586,7 +583,7 @@ function singleModelMode() {
 // Says which model a Generate button will use (the Generate screens have no selector of their own).
 function updateGenerateModelNotes() {
   document.querySelectorAll(".generate-model-name").forEach((element) => { element.textContent = modelLabel(selectedModelId); });
-  document.querySelectorAll(".generate-model-note, .quiz-sheet-model-hint").forEach((element) => { element.hidden = singleModelMode(); });
+  document.querySelectorAll(".generate-model-note").forEach((element) => { element.hidden = singleModelMode(); });
 }
 
 function renderModelSelector() {
@@ -743,16 +740,14 @@ function getSelectedQuizStatus() {
   return quizStatuses.find((item) => item.document_id === documentId);
 }
 
+// The stored slot of the quiz being loaded (new balanced quizzes are saved as "medium").
 function selectedDifficulty() {
-  return quizDifficultySelect?.value || "easy";
+  return quizDifficultySelect?.value || "medium";
 }
 
-// null = AI Auto (the backend sizes the quiz from the material); a number = the Custom TOTAL.
+// Always null: the backend sizes every quiz from its material (automatic question count only).
 function selectedQuestionCount() {
-  if ((quizQuestionCountSelect?.value || "auto") !== "custom") return null;
-  const value = Math.round(Number(quizQuestionCountInput?.value));
-  if (!Number.isFinite(value)) return QUIZ_CUSTOM_MIN_QUESTIONS;
-  return Math.min(QUIZ_CUSTOM_MAX_QUESTIONS, Math.max(QUIZ_CUSTOM_MIN_QUESTIONS, value));
+  return null;
 }
 
 // A quiz always covers the whole document (there is no topic to choose); "document" is the id of that slot.
@@ -764,21 +759,20 @@ function selectedQuizName() {
   return (quizNameInput?.value || "").trim();
 }
 
+// No difficulty and no question count: the backend writes every quiz at its one balanced level and
+// sizes it automatically.
 function selectedQuizGenerationRequest() {
   const assessmentScope = selectedAssessmentScope();
   return {
     document_id: quizDocumentSelect?.value || "",
     assessment_scope: assessmentScope,
-    difficulty: selectedDifficulty(),
-    question_count: selectedQuestionCount(),
     quiz_name: selectedQuizName(),
     model_id: selectedModelId || "qwen-2.5-7b"
   };
 }
 
 function quizGenerationRequestKey(request) {
-  return [request.document_id, request.assessment_scope,
-    request.difficulty, request.question_count, request.model_id].join("::");
+  return [request.document_id, request.assessment_scope, request.model_id].join("::");
 }
 
 function getActiveStudySessionDocument() {

@@ -58,7 +58,10 @@ from backend.quiz_units import (
 from backend.model_registry import describe_generation_model
 from backend import quiz_diagnostics
 from backend.auth_store import LEGACY_USER_ID
-from backend.quiz_common import QUIZ_DIFFICULTIES, _document_lookup, list_indexed_documents
+from backend.quiz_common import (
+    QUIZ_BALANCED_LEVEL, QUIZ_GENERATION_LEVELS, QUIZ_GENERATION_STRATEGY, _document_lookup, list_indexed_documents,
+    stored_difficulty,
+)
 from backend.document_retrieval import get_document_chunks
 from backend.flashcard_store import count_latest_flashcards
 from backend.flashcard_quiz_service import (
@@ -550,7 +553,15 @@ def _generate_quiz_from_units(
     choices = select_questions(accepted, choice_target)
     selected, question_evidence = finalize_questions(choices)
     selected, question_evidence = _mix_question_types(selected, alternate_types(mixed_questions), question_evidence)
+    # Saved with a stored difficulty (the slot; the balanced level is saved as "medium"), its
+    # questions too, so attempts and analytics keep the easy/medium/difficult values they know.
+    saved_difficulty = stored_difficulty(difficulty)
+    for question in selected:
+        if question.get("difficulty") == difficulty:
+            question["difficulty"] = saved_difficulty
     actual_count = len(selected)
+    # requested/missing/partial stay recorded for benchmarking and diagnostics only; the learner is
+    # shown the questions the quiz actually has.
     missing_count = max(0, question_count - actual_count)
     status = "complete" if actual_count >= question_count else "partial"
     shown_chars = sum(units_by_id[uid]["char_count"] for uid in shown_ids)
@@ -562,7 +573,7 @@ def _generate_quiz_from_units(
         "document_id": document["id"],
         "document_hash": document.get("hash", ""),
         "title": quiz_title or document.get("title", document["id"]),
-        "difficulty": difficulty,
+        "difficulty": saved_difficulty,
         "topic_id": DOCUMENT_SCOPE_ID,
         "topic_name": DOCUMENT_SCOPE_NAME,
         "assessment_scope": "document",
@@ -587,6 +598,9 @@ def _generate_quiz_from_units(
             "partial": status == "partial",
             "composition": QUIZ_COMPOSITION_VERSION,
             "count_mode": count_mode,
+            # The level the questions were written at; QUIZ_GENERATION_STRATEGY marks a balanced quiz.
+            "difficulty_level": difficulty,
+            "generation_strategy": QUIZ_GENERATION_STRATEGY if difficulty == QUIZ_BALANCED_LEVEL else None,
             "shortfall_message": (f"Only {actual_count} of the {question_count} requested questions could be made from "
                                   "this document's distinct content." if status == "partial" else ""),
             "type_distribution": dict(Counter(question["question_type"] for question in selected)),
@@ -609,7 +623,7 @@ def _generate_quiz_from_units(
     # Regenerating creates a brand-new quiz artifact (its own quiz_id) alongside the previous one --
     # it never replaces it, so the previous quiz's own attempts/progress are left untouched here.
     persistence_started = time.perf_counter()
-    saved = save_quiz(document["id"], difficulty, quiz, owner_id)
+    saved = save_quiz(document["id"], saved_difficulty, quiz, owner_id)
     timings["persistence_ms"] = round((time.perf_counter() - persistence_started) * 1000)
     timings["total_ms"] = round((time.perf_counter() - total_started) * 1000)
     timings["total_request_ms"] = timings["total_ms"]
@@ -798,9 +812,11 @@ def _generate_quiz(
     if document_id not in known_documents:
         raise ValueError("document_id was not found in indexed documents.")
     difficulty = difficulty.lower().strip()
-    if difficulty not in QUIZ_DIFFICULTIES:
-        raise ValueError("difficulty must be easy, medium, or difficult.")
+    if difficulty not in QUIZ_GENERATION_LEVELS:
+        raise ValueError("difficulty must be balanced, easy, medium, or difficult.")
     print(f"[quiz-service] difficulty={difficulty}")
+    slot_difficulty = stored_difficulty(difficulty)
+    strategy = QUIZ_GENERATION_STRATEGY if difficulty == QUIZ_BALANCED_LEVEL else None
     document = known_documents[document_id]
     assessment_scope = str(assessment_scope).lower().strip()
     if assessment_scope != "document":
@@ -808,8 +824,8 @@ def _generate_quiz(
     if question_count is not None and not QUIZ_CUSTOM_MIN_QUESTIONS <= int(question_count) <= QUIZ_CUSTOM_MAX_QUESTIONS:
         raise ValueError(f"question_count must be between {QUIZ_CUSTOM_MIN_QUESTIONS} and {QUIZ_CUSTOM_MAX_QUESTIONS}.")
     cache_lookup_started = time.perf_counter()
-    cache_key = quiz_cache_key(document_id, difficulty, DOCUMENT_SCOPE_ID, owner_id)
-    saved_quiz = get_quiz(document_id, difficulty, DOCUMENT_SCOPE_ID, owner_id)
+    cache_key = quiz_cache_key(document_id, slot_difficulty, DOCUMENT_SCOPE_ID, owner_id)
+    saved_quiz = get_quiz(document_id, slot_difficulty, DOCUMENT_SCOPE_ID, owner_id)
     diag.set_stage_ms("cache_lookup_ms", (time.perf_counter() - cache_lookup_started) * 1000)
 
     if not regenerate:
@@ -822,6 +838,7 @@ def _generate_quiz(
                          else saved_plan.get("count_mode") == "custom" and saved_requested == question_count)
         if (
             saved_quiz and saved_questions and count_matches and saved_planner == QUIZ_ENGINE_VERSION
+            and saved_plan.get("generation_strategy") == strategy
             and saved_plan.get("composition") == QUIZ_COMPOSITION_VERSION and _saved_quiz_uses_model(saved_quiz, model_id)
         ):
             print(f"[quiz-cache] key={cache_key} HIT")

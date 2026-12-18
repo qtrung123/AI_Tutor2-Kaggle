@@ -129,23 +129,19 @@ const summaryCalls = () => window.__calls.filter((c) => c.includes("/api/summary
     note: document.querySelector("#flashcards-generate .generate-model-note").textContent, calls: window.__calls.filter((c) => c.includes("/api/flashcards/"))};
   generateFlashcardsButton.click(); await sleep(300);
   out.flashcardsGenerated = {prompt: visible(flashcardsGenerate), stage: visible(flashcardsStage), calls: window.__calls.filter((c) => c.includes("/api/flashcards/")).length};
-  // Quiz: saved marks follow model + count
+  // Quiz: a saved quiz belongs to its model (no difficulty or count choice any more)
   header.value = "qwen-2.5-7b"; header.dispatchEvent(new Event("change", {bubbles: true})); await sleep(300);
   setSessionTab("quiz"); await sleep(300);
-  const easy = () => [...quizDifficultySelect.options].find((o) => o.value === "easy").textContent;
+  const easy = () => [...document.querySelectorAll(".quiz-dialog-fields .quiz-segmented-option")].length;
   out.quizSaved = {qwen12: null, quizOnScreen: Boolean(currentQuiz), title: assessmentTitle.textContent};
   // Opening the Quiz tab shows the Library and never auto-loads a quiz: open the saved one by its quiz_id.
-  quizScopeSelect.value = "document"; await loadSelectedQuiz("q1"); await sleep(200);
+  // Like a card's Start: an older "easy" quiz is opened with its own stored difficulty.
+  await selectHistoryQuizVariant({document_id: "lecture.pdf", difficulty: "easy", quiz_id: "q1"}); await sleep(200);
   out.quizSaved.qwen12 = easy(); out.quizSaved.title = assessmentTitle.textContent;
   header.value = "deepseek-r1-14b"; header.dispatchEvent(new Event("change", {bubbles: true})); await sleep(300);
   out.quizSaved.deepseek12 = easy(); out.quizSaved.titleAfterSwitch = assessmentTitle.textContent;
   out.quizSaved.quizAfterSwitch = currentQuiz?.quiz_id || null;
   header.value = "qwen-2.5-7b"; header.dispatchEvent(new Event("change", {bubbles: true})); await sleep(200);
-  quizQuestionCountSelect.value = "custom"; quizQuestionCountInput.value = "15"; quizQuestionCountSelect.dispatchEvent(new Event("change")); await sleep(100);
-  out.quizSaved.qwen15 = easy();
-  quizQuestionCountInput.value = "12"; quizQuestionCountInput.dispatchEvent(new Event("change")); await sleep(100);
-  out.quizSaved.qwenCustom12 = easy();
-  quizQuestionCountSelect.value = "auto"; quizQuestionCountSelect.dispatchEvent(new Event("change"));
   out.quizForm = {labels: [...document.querySelectorAll(".assessment-form label span")].map((s) => s.textContent),
                   selects: [...document.querySelectorAll(".assessment-form select")].map((s) => s.id),
                   scopeOptions: [...quizScopeSelect.options].map((o) => o.textContent),
@@ -154,7 +150,7 @@ const summaryCalls = () => window.__calls.filter((c) => c.includes("/api/summary
   backToQuizzes(); await sleep(100);
   out.landingSaved = quizHistoryList.textContent;
   let release; window.__hold = new Promise((resolve) => { release = resolve; });
-  quizDifficultySelect.value = "medium"; quizNameInput.value = "Benchmark quiz";
+  quizNameInput.value = "Benchmark quiz";
   currentQuiz = null; renderAssessmentQuiz();
   const pending = generateAssessmentQuiz(); await sleep(200);
   backToQuizzes(); setSessionTab("summary"); setSessionTab("quiz"); await sleep(100);
@@ -200,8 +196,9 @@ class BrowserSmokeTests(unittest.TestCase):
         self.assertEqual(self.out["bootstrap"]["modelSelectors"], ["generation-model-select"])       # exactly one, in the header
         self.assertEqual(self.out["bootstrap"]["headerOptions"], ["Qwen 2.5 7B", "DeepSeek R1 Distill Qwen 14B"])
         self.assertEqual(self.out["bootstrap"]["selected"], "qwen-2.5-7b")
-        self.assertEqual(self.out["quizForm"]["labels"], ["Quiz name", "Scope", "Difficulty", "Number of questions"])
-        self.assertEqual(self.out["quizForm"]["selects"], ["quiz-scope-select", "quiz-difficulty-select", "quiz-document-select", "quiz-question-count-select"])
+        # No Difficulty and no Number of questions: one balanced level, sized automatically.
+        self.assertEqual(self.out["quizForm"]["labels"], ["Quiz name", "Scope"])
+        self.assertNotIn("quiz-question-count-select", self.out["quizForm"]["selects"])
         self.assertEqual(self.out["quizForm"]["scopeOptions"], ["Entire document"])
         self.assertFalse(self.out["quizForm"]["topicField"])                                         # no Topic in the quiz
         self.assertEqual(self.out["summaryOpened"]["selectsInSummary"], 0)                           # no selector on Summary ...
@@ -231,24 +228,24 @@ class BrowserSmokeTests(unittest.TestCase):
         self.assertEqual(generated["calls"], 2)
         self.assertFalse(generated["prompt"]); self.assertTrue(generated["stage"])
 
-    def test_saved_follows_model_and_count_and_a_switch_closes_the_other_models_quiz(self):
+    def test_no_difficulty_choice_and_a_switch_closes_the_other_models_quiz(self):
         saved = self.out["quizSaved"]
-        self.assertEqual(saved["qwen12"], "Easy (saved)")
-        self.assertEqual(saved["deepseek12"], "Easy")            # DeepSeek + Easy + 12 is not saved
-        self.assertEqual(saved["qwen15"], "Easy")                # Qwen + Easy + Custom 15 is not saved
-        self.assertEqual(saved["qwenCustom12"], "Easy (saved)")  # ... Custom 12 is
+        self.assertEqual(saved["qwen12"], 0)       # no difficulty/count buttons to mark "(saved)"
+        self.assertEqual(saved["deepseek12"], 0)
         self.assertIn("Generated by Qwen 2.5 7B", saved["title"])
         # Switching the model closes Qwen's open quiz: nothing of it stays on screen under DeepSeek.
         self.assertIsNone(saved["quizAfterSwitch"])
         self.assertNotIn("Generated by", saved["titleAfterSwitch"])
 
-    def test_a_generating_quiz_stays_visible_and_a_partial_quiz_is_listed_when_done(self):
+    def test_a_generating_quiz_stays_visible_and_a_shorter_quiz_shows_only_its_count(self):
         self.assertIn("Not Started", self.out["landingSaved"])
         during = self.out["whileGenerating"]
         self.assertFalse(during["noCompletedMsg"])
-        self.assertIn("Generating quiz (AI Auto)", during["history"])   # AI Auto is the default
+        self.assertIn("Generating quiz", during["history"])
         after = self.out["afterGenerated"]
-        self.assertIn("9/12 questions (partial)", after["history"])
+        self.assertIn("9 questions", after["history"])
+        self.assertNotIn("9/12", after["history"])
+        self.assertNotIn("partial", after["history"])
         self.assertNotIn("Generating", after["history"])
         self.assertEqual(after["pendingLeft"], 0)
 

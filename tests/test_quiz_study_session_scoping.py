@@ -153,9 +153,10 @@ class QuizStudySessionScopingTests(unittest.TestCase):
         catch_index = generation_body.index("} catch (error) {")
         self.assertIn("showQuizSheetError(", generation_body[catch_index:])
         self.assertIn("setQuizSheetGenerating(false)", generation_body[catch_index:])
-        # A partial result is still a success -- never routed through the error path.
-        self.assertIn('generatedQuiz.status === "partial"', generation_body)
-        self.assertIn("Grounded quality was prioritized", generation_body)
+        # A shorter-than-targeted quiz is a plain success: its actual count, no shortfall warning.
+        self.assertIn("showToast(`Quiz created${otherModel} with ${actual} questions`)", generation_body)
+        self.assertNotIn('generatedQuiz.status === "partial"', generation_body)
+        self.assertNotIn("Grounded quality was prioritized", generation_body)
 
     def test_generation_and_regeneration_send_one_immutable_ui_configuration(self):
         selection_body = function_body("selectedQuizGenerationRequest")
@@ -164,8 +165,10 @@ class QuizStudySessionScopingTests(unittest.TestCase):
         regeneration_body = function_body("regenerateAssessmentQuiz")
         regenerate_request_body = function_body("requestQuizRegeneration")
 
-        for field in ("document_id", "assessment_scope", "difficulty", "question_count", "model_id"):
+        for field in ("document_id", "assessment_scope", "model_id"):
             self.assertIn(field, selection_body)
+        for field in ("difficulty", "question_count"):   # one balanced level, sized automatically
+            self.assertNotIn(field, selection_body)
         self.assertNotIn("topic_id", selection_body)
         self.assertIn("body: JSON.stringify(request)", request_body)
         self.assertIn("const generationRequest = selectedQuizGenerationRequest()", generation_body)
@@ -173,8 +176,10 @@ class QuizStudySessionScopingTests(unittest.TestCase):
         self.assertIn("await requestGeneratedQuiz({ ...generationRequest, client_request_id: clientRequestId })", generation_body)
         self.assertIn("const generationRequest = selectedQuizGenerationRequest()", regeneration_body)
         self.assertIn("quizGenerationRequestKey(generationRequest)", regeneration_body)   # regenerate still touches currentQuiz directly, so it still needs staleness protection
-        for field in ("difficulty", "assessment_scope", "question_count", "model_id"):
+        for field in ("assessment_scope", "model_id"):
             self.assertIn(f"{field}: request.{field}", regenerate_request_body)
+        for field in ("difficulty", "question_count"):
+            self.assertNotIn(f"{field}: request.{field}", regenerate_request_body)
         self.assertNotIn("topic_id: request.topic_id", regenerate_request_body)
         self.assertNotIn("selectedDifficulty()", request_body)
         self.assertNotIn("selectedQuestionCount()", request_body)

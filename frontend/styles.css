@@ -2088,7 +2088,6 @@ body[data-page="session"] [data-session-pane="quiz"].quiz-landing .quiz-history-
 .quiz-sheet-model-badge--ready { background:var(--ds-success-soft); color:var(--ds-accent-text); }
 .quiz-sheet-model-badge--preparing { background:var(--ds-warning-soft); color:var(--ds-warning); }
 .quiz-sheet-model-badge--error { background:var(--ds-danger-soft); color:var(--ds-danger); }
-.quiz-sheet-model-hint { margin:0; color:var(--muted); font-size:var(--ds-text-xs); }
 
 .quiz-sheet-generating { order:6; display:flex; align-items:center; gap:10px; padding:12px 16px; border-radius:var(--ds-radius-lg); background:var(--session-wash,var(--ds-accent-soft)); color:var(--session-accent,var(--navy-2)); font-weight:var(--ds-weight-semibold); font-size:var(--ds-text-sm); }
 .quiz-sheet-generating p { margin:0; }
@@ -3753,6 +3752,8 @@ body[data-page="session"] .quiz-landing-header p { color: var(--ds-text-3); }
 .quiz-segmented-option:hover { background: var(--ds-surface-3); }
 .quiz-segmented-option.active { color: var(--ds-text); box-shadow: var(--ds-shadow-sm), 0 0 0 1px var(--ds-border); }
 .quiz-sheet-model-summary { border: 1px solid var(--ds-border); background: var(--ds-surface-2); }
+/* One compact row: Model · name · state (no second line). */
+.quiz-sheet-model-summary.quiz-sheet-model-row { display: flex; align-items: center; gap: 8px; padding: 8px 12px; }
 .quiz-sheet-model-label { text-transform: none; letter-spacing: 0; font-weight: var(--ds-weight-medium); color: var(--ds-text-3); }
 
 /* -- Control edges (WCAG 1.4.11): text fields and selects keep a 3:1 boundary in every state.

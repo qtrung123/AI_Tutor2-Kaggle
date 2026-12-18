@@ -7,7 +7,7 @@ from frontend_source import frontend_script_text
 
 
 class QuizCountAndContentPolicyTests(unittest.TestCase):
-    def test_ai_auto_by_default_or_a_custom_total_and_the_frontend_defaults_to_auto(self):
+    def test_older_pages_count_is_still_validated_and_the_frontend_sends_none(self):
         for model in (QuizGenerateRequest, QuizRegenerateRequest):
             required = {"difficulty": "easy", "assessment_scope": "document"}
             if model is QuizGenerateRequest:
@@ -19,10 +19,10 @@ class QuizCountAndContentPolicyTests(unittest.TestCase):
             for count in (0, 4, 41):
                 with self.assertRaises(ValidationError):
                     model(**required, question_count=count)
+        # The learner routes ignore any count (always AI Auto); the page has no count control.
         frontend = frontend_script_text()
-        self.assertIn('option.selected = value === "auto";', frontend)
-        self.assertIn("const QUIZ_CUSTOM_MIN_QUESTIONS = 5;", frontend)
-        self.assertIn("const QUIZ_CUSTOM_MAX_QUESTIONS = 40;", frontend)
+        self.assertNotIn("QUIZ_CUSTOM_MIN_QUESTIONS", frontend)
+        self.assertNotIn('option.selected = value === "auto";', frontend)
 
 
 if __name__ == "__main__":

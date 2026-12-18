@@ -133,10 +133,10 @@ class SizingTests(unittest.TestCase):
         self.assertIsNone(QuizGenerateRequest(**required).question_count)   # AI Auto by default
         self.assertIsNone(QuizRegenerateRequest(assessment_scope="document", difficulty="easy").question_count)
 
-    def test_the_ui_offers_ai_auto_and_custom(self):
+    def test_the_ui_offers_no_count_choice(self):
         frontend = frontend_script_text()
-        self.assertIn('[["auto", "AI Auto"], ["custom", "Custom"]]', frontend)
-        self.assertIn('if ((quizQuestionCountSelect?.value || "auto") !== "custom") return null;', frontend)
+        self.assertNotIn('["custom", "Custom"]', frontend)
+        self.assertIn("function selectedQuestionCount() {\n  return null;\n}", frontend)
 
     def test_the_service_rejects_counts_outside_the_custom_range(self):
         with patch.object(quiz_service, "_document_lookup", return_value={DOCUMENT["id"]: DOCUMENT}):

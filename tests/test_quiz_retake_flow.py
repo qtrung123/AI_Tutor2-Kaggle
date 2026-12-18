@@ -274,7 +274,7 @@ class QuizRetakeFlowTests(unittest.TestCase):
         self.assertIn('close.textContent = "← Back to Quizzes"', script)
         self.assertIn("const groups = Object.values(modelQuizHistory().reduce", script)   # the selected model's attempts
         self.assertIn('historySummary.textContent = `Attempt history (${group.attempts.length})`', script)
-        self.assertIn('makeFilter("Difficulty"', script)
+        self.assertNotIn('makeFilter("Difficulty"', script)   # learners no longer choose a difficulty
         self.assertNotIn('makeFilter("Scope"', script)      # quizzes are whole-document only: no Topic/Scope filter
         self.assertIn("group.average", script)
         self.assertNotIn("— Your answer", script)

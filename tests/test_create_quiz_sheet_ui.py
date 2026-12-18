@@ -87,10 +87,13 @@ window.fetch = async (input, init = {}) => {
         detail: {code: "quiz_v2_generation_failed", message: "Only 3 grounded questions could be written."}}};
       return new Response("<html>error code: 524</html>", {status: 524, headers: {"Content-Type": "text/html"}});
     }
-    const total = window.__generateStatus === "partial" ? 8 : (body.question_count ?? 18);   // null = AI Auto
+    // As the backend: one balanced level (saved in the "medium" slot) and an automatic size; a usable
+    // "partial" quiz simply has fewer questions (8) than its internal target.
+    const total = window.__generateStatus === "partial" ? 8 : 18;
+    const slot = "medium";
     const quizId = "q-" + window.__calls.length;
     window.__libraryVariants.unshift({
-      quiz_id: quizId, title: body.quiz_name, topic_id: "document", topic_name: "", difficulty: body.difficulty,
+      quiz_id: quizId, title: body.quiz_name, topic_id: "document", topic_name: "", difficulty: slot,
       question_count: total, requested_count: body.question_count,
       status: window.__generateStatus === "partial" ? "partial" : "complete",
       model_id: body.model_id, model_name: body.model_id, assessment_scope: body.assessment_scope,
@@ -101,11 +104,11 @@ window.fetch = async (input, init = {}) => {
       document_id: body.document_id, quiz_id: quizId, document_hash: "h", title: body.quiz_name,
       question_count: total, requested_count: body.question_count, actual_count: total,
       status: window.__generateStatus === "partial" ? "partial" : "complete",
-      difficulty: body.difficulty, topic_id: "document", topic_name: "", assessment_scope: body.assessment_scope,
+      difficulty: slot, topic_id: "document", topic_name: "", assessment_scope: body.assessment_scope,
       assessment_plan: {}, generation_model: {model_id: body.model_id, name: body.model_id, quantization: "Q4_K_M"},
       created_at: "2026-01-01T00:00:00Z",
       questions: Array.from({length: total}, (_, i) => ({id: i + 1, question: "Q" + (i + 1), options: ["A. a", "B. b", "C. c", "D. d"],
-        correct_answer: "A", question_type: "single_choice", topic_id: "document", topic_name: "", difficulty: body.difficulty,
+        correct_answer: "A", question_type: "single_choice", topic_id: "document", topic_name: "", difficulty: slot,
         explanation: "e", source_chunk_ids: []})),
     };
     if (window.__generateStatus === "lost") {
@@ -155,14 +158,18 @@ const generateCalls = () => window.__calls.filter((c) => c.startsWith("POST /api
     hasNameInput: Boolean(quizNameInput), nameValue: quizNameInput.value,
     scopeDisabled: document.getElementById("quiz-scope-select").disabled,
     scopeText: document.getElementById("quiz-scope-select").options[0].text,
-    difficultyOptions: [...document.querySelectorAll("#quiz-difficulty-segmented .quiz-segmented-option")].map((b) => b.textContent),
-    countOptions: [...document.querySelectorAll("#quiz-count-segmented .quiz-segmented-option")].map((b) => b.textContent),
-    countDefault: document.querySelector("#quiz-count-segmented .quiz-segmented-option.active")?.textContent,
-    customInputHidden: document.getElementById("quiz-question-count-input")?.hidden,
+    // No difficulty and no question-count controls (one balanced level, automatic size).
+    segmentedButtons: document.querySelectorAll(".quiz-dialog-fields .quiz-segmented-option").length,
+    countInput: Boolean(document.getElementById("quiz-question-count-input")),
+    visibleLabels: [...document.querySelectorAll(".quiz-dialog-fields label")].filter((l) => !l.hidden && l.offsetParent !== null)
+      .map((l) => l.querySelector("span")?.textContent),
+    modelRowLines: document.querySelector(".quiz-sheet-model-summary")?.children.length,
+    modelRowParagraphs: document.querySelectorAll(".quiz-sheet-model-summary p").length,
+    modelRowHeight: document.querySelector(".quiz-sheet-model-summary")?.getBoundingClientRect().height,
     flashcardsRequiredHidden: document.getElementById("quiz-flashcards-required")?.hidden,
     noSecondModelSelect: document.querySelectorAll(".quiz-dialog-fields select:not(.visually-hidden):not(#quiz-scope-select)").length,
     modelName: document.querySelector(".quiz-sheet-model-name")?.textContent,
-    modelHint: document.querySelector(".quiz-sheet-model-hint")?.textContent,
+    modelHint: document.querySelector(".quiz-sheet-model-summary")?.title,
   };
 
   // 3) Cancel closes the sheet with no side effects.
@@ -175,13 +182,6 @@ const generateCalls = () => window.__calls.filter((c) => c.startsWith("POST /api
   document.querySelector(".quiz-landing-header button").click();
   await sleep(100);
   quizNameInput.value = "Midterm";
-  // Pick non-default Difficulty/Question count via the segmented buttons, to prove the sheet
-  // submits what was actually selected, not just the defaults.
-  [...document.querySelectorAll("#quiz-difficulty-segmented .quiz-segmented-option")].find((b) => b.textContent === "Medium").click();
-  [...document.querySelectorAll("#quiz-count-segmented .quiz-segmented-option")].find((b) => b.textContent === "Custom").click();
-  out.customInputVisible = !document.getElementById("quiz-question-count-input").hidden;
-  document.getElementById("quiz-question-count-input").value = "15";
-  document.getElementById("quiz-question-count-input").dispatchEvent(new Event("change", {bubbles: true}));
   // The bootstrap's own silent "prime the selected model" call already marked it ready before
   // __prepareHold existed, so force it back to not-ready to make this prepare call actually hit
   // the network (same technique as the Flashcards/Summary generation-state tests).
@@ -258,16 +258,12 @@ const generateCalls = () => window.__calls.filter((c) => c.startsWith("POST /api
   await sleep(300);
   out.afterRetry = { dialogOpen: dialogOpen(), newGenerateCalls: generateCalls().length - callsBeforeRetry };
 
-  // 8) AI Auto sends no count (the backend sizes the quiz); a Custom total is clamped to 5-40.
+  // 8) Every quiz is sized automatically: no count is ever sent.
   document.querySelector(".quiz-landing-header button").click(); await sleep(100);
-  const countInput = document.getElementById("quiz-question-count-input");
-  countInput.value = "99"; countInput.dispatchEvent(new Event("change", {bubbles: true}));
-  out.clamped = countInput.value;
-  [...document.querySelectorAll("#quiz-count-segmented .quiz-segmented-option")].find((b) => b.textContent === "AI Auto").click();
   quizNameInput.value = "Auto Quiz";
   document.getElementById("generate-quiz-button").click();
   await sleep(300);
-  out.autoRequest = { questionCount: window.__lastGenerateBody.question_count, toast: document.getElementById("toast").textContent };
+  out.autoRequest = { sentCount: "question_count" in window.__lastGenerateBody, toast: document.getElementById("toast").textContent };
 
   // 10) A lost response (Cloudflare 524 after ~100 s) while the backend keeps generating and saves the
   // quiz: the sheet stays in its Generating state, asks the backend for the outcome, and then succeeds
@@ -409,14 +405,16 @@ class CreateQuizSheetTests(unittest.TestCase):
         self.assertEqual(opened["nameValue"], "")
         self.assertTrue(opened["scopeDisabled"])
         self.assertEqual(opened["scopeText"], "Entire document")
-        self.assertEqual(opened["difficultyOptions"], ["Easy", "Medium", "Difficult"])
-        self.assertEqual(opened["countOptions"], ["AI Auto", "Custom"])
-        self.assertEqual(opened["countDefault"], "AI Auto")
-        self.assertTrue(opened["customInputHidden"])
+        # No difficulty or question-count choice: only the quiz name is filled in.
+        self.assertEqual(opened["segmentedButtons"], 0)
+        self.assertFalse(opened["countInput"])
+        self.assertEqual(opened["visibleLabels"], ["Quiz name"])
         self.assertTrue(opened["flashcardsRequiredHidden"])
-        self.assertTrue(self.out["customInputVisible"])
         self.assertEqual(opened["noSecondModelSelect"], 0)
+        # The model is one compact row (label, name, state); how to change it is its tooltip.
         self.assertEqual(opened["modelName"], "Qwen 2.5 7B")
+        self.assertEqual(opened["modelRowParagraphs"], 0)
+        self.assertLess(opened["modelRowHeight"], 48)
         self.assertIn("Study Session selector", opened["modelHint"])
 
     def test_cancel_closes_the_sheet_with_no_side_effects(self):
@@ -442,11 +440,11 @@ class CreateQuizSheetTests(unittest.TestCase):
         after_success = self.out["afterSuccess"]
         self.assertEqual(after_success["generateCalls"], 1)   # exactly one POST despite two overlapping invocations
 
-    def test_generate_submits_the_selected_name_difficulty_count_scope_and_model(self):
+    def test_generate_submits_the_name_scope_and_model_but_no_difficulty_or_count(self):
         body = self.out["afterSuccess"]["requestBody"]
         self.assertEqual(body["quiz_name"], "Midterm")
-        self.assertEqual(body["difficulty"], "medium")
-        self.assertEqual(body["question_count"], 15)
+        self.assertNotIn("difficulty", body)        # the backend's one balanced level
+        self.assertNotIn("question_count", body)    # always sized automatically
         self.assertEqual(body["assessment_scope"], "document")
         self.assertEqual(body["model_id"], "qwen-2.5-7b")
         self.assertTrue(body["regenerate"])   # explicit Generate always creates a new artifact
@@ -456,15 +454,14 @@ class CreateQuizSheetTests(unittest.TestCase):
         self.assertFalse(after_success["dialogOpen"])
         self.assertTrue(after_success["isLanding"])
         self.assertFalse(after_success["playerHasQuiz"])
-        self.assertEqual(after_success["toast"], "Quiz created with 15 questions")
+        self.assertEqual(after_success["toast"], "Quiz created with 18 questions")
         self.assertEqual(after_success["libraryCardCount"], 1)
 
-    def test_partial_generation_is_treated_as_success_with_a_subtle_message(self):
+    def test_a_shorter_than_targeted_quiz_shows_only_its_actual_count(self):
         after_partial = self.out["afterPartial"]
         self.assertFalse(after_partial["dialogOpen"])
         self.assertFalse(after_partial["errorVisible"])
-        self.assertIn("8 questions", after_partial["toast"])
-        self.assertIn("Grounded quality was prioritized", after_partial["toast"])
+        self.assertEqual(after_partial["toast"], "Quiz created with 8 questions")   # no shortfall warning
 
     def test_failure_shows_a_friendly_retryable_error_never_the_raw_text_as_the_primary_message(self):
         after_failure = self.out["afterFailure"]
@@ -476,9 +473,8 @@ class CreateQuizSheetTests(unittest.TestCase):
         self.assertIn("try again or switch models", after_failure["message"].lower())
         self.assertIn("token repeat limit", after_failure["technical"])   # still reachable, just not primary
 
-    def test_ai_auto_sends_no_count_and_custom_is_clamped(self):
-        self.assertEqual(self.out["clamped"], "40")
-        self.assertIsNone(self.out["autoRequest"]["questionCount"])
+    def test_every_quiz_is_sized_automatically(self):
+        self.assertFalse(self.out["autoRequest"]["sentCount"])
         self.assertEqual(self.out["autoRequest"]["toast"], "Quiz created with 18 questions")
 
     def test_without_flashcards_the_sheet_asks_to_create_them_first(self):

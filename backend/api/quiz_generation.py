@@ -13,6 +13,7 @@ from backend.api.deps import require_current_user
 from backend.flashcard_quiz_service import QUIZ_CUSTOM_MAX_QUESTIONS, QUIZ_CUSTOM_MIN_QUESTIONS, usable_flashcards
 from backend.model_registry import generation_model_label, prepare_generation_model, resolve_generation_model
 from backend.quiz_attempt_service import load_quiz_with_attempt
+from backend.quiz_common import QUIZ_BALANCED_LEVEL
 from backend.quiz_service import QuizGenerationError, generate_quiz
 from config import QUIZ_DEFAULT_GENERATION_MODEL
 
@@ -93,7 +94,9 @@ class QuizGenerateRequest(BaseModel):
     document_id: str
     # A quiz always covers the whole document.
     assessment_scope: str = Field(default="document", pattern="^document$")
-    difficulty: str = Field(pattern="^(easy|medium|difficult)$")
+    # Accepted from older pages only, then ignored: every learner quiz is written at the one balanced
+    # easy-to-medium level with an automatic question count (see LEARNER_QUIZ_LEVEL below).
+    difficulty: Optional[str] = Field(default=None, pattern="^(easy|medium|difficult)$")
     question_count: QuestionCount = QUESTION_COUNT_FIELD
     model_id: Optional[str] = None
     quiz_name: str = Field(min_length=1, max_length=200)
@@ -109,7 +112,8 @@ class QuizGenerateRequest(BaseModel):
 
 class QuizRegenerateRequest(BaseModel):
     """Request body for POST /api/quiz/{document_id}/regenerate."""
-    difficulty: str = Field(pattern="^(easy|medium|difficult)$")
+    # Accepted (an older quiz's own difficulty) and ignored, like question_count: see LEARNER_QUIZ_LEVEL.
+    difficulty: Optional[str] = Field(default=None, pattern="^(easy|medium|difficult)$")
     model_id: Optional[str] = None
     # A quiz always covers the whole document.
     assessment_scope: str = Field(default="document", pattern="^document$")
@@ -253,12 +257,19 @@ def quiz_generation_status(client_request_id: str, current_user: dict = Depends(
     return status
 
 
+# Every quiz a learner creates or regenerates: the balanced easy-to-medium level shared by Qwen and
+# Gemma, with an automatic question count (None = AI Auto). A difficulty or question_count sent by an
+# older page is ignored. The admin model benchmark keeps its own fixed difficulty and count.
+LEARNER_QUIZ_LEVEL = QUIZ_BALANCED_LEVEL
+LEARNER_QUESTION_COUNT = None
+
+
 def _generate_quiz_response(request: QuizGenerateRequest, current_user: dict, quiz_name: str) -> QuizGenerateResponse:
     """The generation itself, unchanged: service errors become HTTP errors."""
     try:
         print(
             f"[quiz-api] document_id={request.document_id}, "
-            f"assessment_scope={request.assessment_scope}, difficulty={request.difficulty}"
+            f"assessment_scope={request.assessment_scope}, difficulty={LEARNER_QUIZ_LEVEL}"
         )
         quiz_model_id = request.model_id or QUIZ_DEFAULT_GENERATION_MODEL
         # Kaggle only pulls the default (Qwen) at startup; every other model is lazy, so make sure
@@ -267,9 +278,9 @@ def _generate_quiz_response(request: QuizGenerateRequest, current_user: dict, qu
         prepare_generation_model(quiz_model_id)
         result = generate_quiz(
             document_id=request.document_id,
-            difficulty=request.difficulty,
+            difficulty=LEARNER_QUIZ_LEVEL,
             assessment_scope=request.assessment_scope,
-            question_count=request.question_count,
+            question_count=LEARNER_QUESTION_COUNT,
             owner_id=current_user["id"],
             model_id=resolve_generation_model(quiz_model_id),
             flashcard_model_id=quiz_model_id,   # only this model's flashcards
@@ -306,9 +317,9 @@ def quiz_regenerate(document_id: str, request: QuizRegenerateRequest, current_us
         prepare_generation_model(quiz_model_id)
         result = generate_quiz(
             document_id=document_id,
-            difficulty=request.difficulty,
+            difficulty=LEARNER_QUIZ_LEVEL,
             assessment_scope=request.assessment_scope,
-            question_count=request.question_count,
+            question_count=LEARNER_QUESTION_COUNT,
             regenerate=True,
             owner_id=current_user["id"],
             model_id=resolve_generation_model(quiz_model_id),

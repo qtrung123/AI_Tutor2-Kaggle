@@ -425,7 +425,7 @@ class PracticeIsolationFrontendTests(unittest.TestCase):
         cls.script = frontend_script_text()
 
     def test_saved_hints_ignore_practice_variants(self):
-        self.assertIn(".filter((variant) => !variant.practice && variant.topic_id === selectedTopicId() && variantMatchesSettings(variant))", self.script)
+        self.assertNotIn("(saved)`", self.script)   # no difficulty options, so no "(saved)" hints at all
         self.assertIn("(status?.variants || []).filter((variant) => !variant.practice).map((variant) => variant.difficulty)", self.script)
 
     def test_planner_resume_ignores_practice(self):

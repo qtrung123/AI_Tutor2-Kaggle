@@ -72,29 +72,17 @@ class GenerateQuizDocumentContractTests(unittest.TestCase):
 
 
 class FrontendDocumentBlueprintTests(unittest.TestCase):
-    def test_frontend_document_quiz_is_ai_auto_by_default_or_a_custom_total(self):
-        # The fixed 12/15/18/20 sizes were replaced by AI Auto (null: the backend sizes the quiz)
-        # or a Custom total clamped to the same 5-40 range the API enforces.
+    def test_frontend_document_quiz_is_always_sized_automatically(self):
+        # The fixed 12/15/18/20 sizes and then the Custom total were removed: the backend sizes every
+        # quiz from its material (AI Auto), so the page never sends a count.
         script = frontend_script_text()
         self.assertNotIn("DOCUMENT_QUIZ_QUESTION_COUNT", script)
         self.assertNotIn("[12, 15, 18, 20]", script)
-        self.assertIn("const QUIZ_CUSTOM_MIN_QUESTIONS = 5;", script)
-        self.assertIn("const QUIZ_CUSTOM_MAX_QUESTIONS = 40;", script)
-        self.assertIn('option.selected = value === "auto";', script)
-        sizes = run_node(["selectedQuestionCount"], """
-            var QUIZ_CUSTOM_MIN_QUESTIONS = 5, QUIZ_CUSTOM_MAX_QUESTIONS = 40;
-            var quizQuestionCountSelect = { value: "auto" }, quizQuestionCountInput = { value: "20" };
-        """, """
-            const out = { auto: selectedQuestionCount() };
-            quizQuestionCountSelect.value = ""; out.unset = selectedQuestionCount();
-            quizQuestionCountSelect.value = "custom";
-            for (const value of ["12", "5", "40", "4", "41", "17.6", "not a number"]) {
-              quizQuestionCountInput.value = value; out[value] = selectedQuestionCount();
-            }
-            return out;
-        """)
-        self.assertEqual(sizes, {"auto": None, "unset": None, "12": 12, "5": 5, "40": 40, "4": 5, "41": 40,
-                                 "17.6": 18, "not a number": 5})
+        self.assertNotIn("QUIZ_CUSTOM_MIN_QUESTIONS", script)
+        self.assertNotIn('["custom", "Custom"]', script)
+        self.assertNotIn("quiz-question-count-select", script)
+        sizes = run_node(["selectedQuestionCount"], "", "return { auto: selectedQuestionCount() };")
+        self.assertEqual(sizes, {"auto": None})
         self.assertNotIn("quizQuestionCountField.hidden = !topicMode;", script)
         self.assertIn("function documentQuizTypeBreakdown(quiz)", script)
         self.assertIn('`${quizName} · ${quiz.questions.length} questions · ${parts.join(" · ")}`', script)

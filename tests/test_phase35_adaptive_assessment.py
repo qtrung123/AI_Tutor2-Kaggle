@@ -136,10 +136,11 @@ class AdaptiveAssessmentTests(unittest.TestCase):
         ).question_count)
         with self.assertRaises(ValueError):   # a quiz always covers the whole document
             QuizGenerateRequest(document_id="doc.pdf", assessment_scope="topic", difficulty="easy", quiz_name="Q")
+        # The API still accepts a count (older pages); learner routes ignore it (always AI Auto), and
+        # the page sends none.
         frontend = frontend_script_text()
-        self.assertIn("quizQuestionCountSelect", frontend)
-        self.assertIn("question_count:", frontend)
-        self.assertIn('quiz-question-count-select', frontend)
+        self.assertNotIn("quizQuestionCountSelect", frontend)
+        self.assertNotIn('quiz-question-count-select', frontend)
         self.assertIn('quizCreateDialog?.classList.contains("open")', frontend)
         self.assertIn("!currentQuiz?.questions?.length && !createDialogOpen", frontend)
 

@@ -9,15 +9,11 @@ function currentQuizKey() {
   return quizGenerationRequestKey(selectedQuizGenerationRequest());
 }
 
-// A saved quiz counts as "saved" for the current form only if it was made with the same model and
-// (for a Custom count) number of questions. A quiz whose model is unknown (saved before models were
-// recorded) never matches: it is never reused for any model. AI Auto sizes every quiz from its
-// material, so any count matches it.
+// A saved quiz counts as "saved" for the current form only if it was made with the same model. A quiz
+// whose model is unknown (saved before models were recorded) never matches: it is never reused for any
+// model. Every quiz is sized automatically, so the number of questions never matters.
 function variantMatchesSettings(variant) {
-  const modelMatches = !selectedModelId || Boolean(variant.model_id) && variant.model_id === selectedModelId;
-  const count = selectedQuestionCount();
-  const countMatches = count === null || !variant.requested_count || variant.requested_count === count;
-  return modelMatches && countMatches;
+  return !selectedModelId || Boolean(variant.model_id) && variant.model_id === selectedModelId;
 }
 
 // A new quiz is built from the flashcards the SELECTED model generated and the document's text:
@@ -59,45 +55,9 @@ function renderQuizFlashcardRequirement() {
   if (!quizGenerationInFlight) generateQuizButton.disabled = !ready;
 }
 
-function updateDifficultyOptions() {
-  if (!quizDifficultySelect) {
-    return;
-  }
-  const savedLevels = (getSelectedQuizStatus()?.variants || [])
-    .filter((variant) => !variant.practice && variant.topic_id === selectedTopicId() && variantMatchesSettings(variant))
-    .map((variant) => variant.difficulty);
-  Array.from(quizDifficultySelect.options).forEach((option) => {
-    const label = option.value.charAt(0).toUpperCase() + option.value.slice(1);
-    option.textContent = savedLevels.includes(option.value) ? `${label} (saved)` : label;
-  });
-  renderQuizDifficultySegments();
-}
-
-// The Create Quiz sheet's visible Difficulty control: segmented buttons that mirror the real
-// (now visually hidden) #quiz-difficulty-select -- same options/labels/"(saved)" hints, same value,
-// same change event, so every existing difficulty-driven behavior keeps working unchanged.
-function renderQuizDifficultySegments() {
-  const container = document.getElementById("quiz-difficulty-segmented");
-  if (!container || !quizDifficultySelect) return;
-  container.innerHTML = "";
-  Array.from(quizDifficultySelect.options).forEach((option) => {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "quiz-segmented-option";
-    button.textContent = option.textContent;
-    button.setAttribute("role", "radio");
-    const selected = option.value === quizDifficultySelect.value;
-    button.setAttribute("aria-checked", String(selected));
-    button.classList.toggle("active", selected);
-    button.addEventListener("click", () => {
-      if (quizDifficultySelect.value === option.value) return;
-      quizDifficultySelect.value = option.value;
-      renderQuizDifficultySegments();
-      quizDifficultySelect.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    container.appendChild(button);
-  });
-}
+// There is no difficulty to choose any more (one balanced level for every quiz); kept for the
+// callers that refresh the sheet after a model switch or a generation.
+function updateDifficultyOptions() {}
 
 // flashcard_count in each status is the selected model's: a quiz needs flashcards from its own model
 // (the backend enforces the same rule), so the statuses are re-read whenever the model changes.
@@ -226,8 +186,7 @@ function setAssessmentLoading(isLoading) {
   newQuizButton.disabled = isLoading;
   resetQuizButton.disabled = isLoading;
   if (deleteQuizButton) deleteQuizButton.disabled = isLoading;
-  [quizNameInput, quizDocumentSelect, quizScopeSelect, quizDifficultySelect,
-    quizQuestionCountSelect].forEach((control) => {
+  [quizNameInput, quizDocumentSelect, quizScopeSelect, quizDifficultySelect].forEach((control) => {
     if (control) control.disabled = isLoading;
   });
 }
@@ -344,10 +303,9 @@ async function requestQuizRegeneration(documentId, request) {
     headers: {
       "Content-Type": "application/json"
     },
+    // The backend regenerates at its one balanced level with an automatic count.
     body: JSON.stringify({
-      difficulty: request.difficulty,
       assessment_scope: request.assessment_scope,
-      question_count: request.question_count,
       model_id: request.model_id
     })
   });
@@ -602,19 +560,18 @@ async function requestQuizForRetake(attemptId) {
 // What the Quizzes screen lists for the open document: completed quizzes (attempts), plus quizzes that
 // are still being generated and saved quizzes (also partial ones) not attempted yet -- a quiz must not
 // look "missing" only because nobody has completed it.
+// Quizzes are no longer filtered by difficulty (there is one balanced level for every new quiz).
 function quizListState(groups) {
-  const passesFilters = (difficulty) => quizHistoryDifficultyFilter === "all" || difficulty === quizHistoryDifficultyFilter;
   const activeDocument = quizDocumentSelect?.value || activeDocumentId;
   const attemptedQuizIds = new Set(groups.map((group) => group.quizId));
   const savedVariants = modelQuizVariants(activeDocument)
     .filter((variant) => variant.quiz_id && variant.topic_id === "document" && !attemptedQuizIds.has(variant.quiz_id));
   const pending = modelPendingQuizzes(activeDocument);
-  const visibleGroups = groups.filter(({ latest }) => passesFilters(latest.difficulty));
-  const visibleSaved = savedVariants.filter((variant) => passesFilters(variant.difficulty));
-  const visiblePending = pending.filter((item) => passesFilters(item.difficulty));
+  const visibleGroups = groups;
+  const visibleSaved = savedVariants;
+  const visiblePending = pending;
   let emptyMessage = "";
   if (!groups.length && !savedVariants.length && !pending.length) emptyMessage = "No quizzes yet. Create one to get started.";
-  else if (!visibleGroups.length && !visibleSaved.length && !visiblePending.length) emptyMessage = "No quizzes match these filters.";
   const hasPractice = groups.some((group) => group.attempts.some((attempt) => attempt.practice)) || savedVariants.some((variant) => variant.practice);
   return { visibleGroups, visibleSaved, visiblePending, emptyMessage, hasPractice };
 }
@@ -636,39 +593,6 @@ function renderQuizHistory() {
     group.average = group.attempts.reduce((sum, attempt) => sum + Number(attempt.percentage || 0), 0) / group.attempts.length;
     return group;
   }).sort((left, right) => new Date(right.latest.completed_at || 0) - new Date(left.latest.completed_at || 0));
-
-  let filters = quizHistoryList.parentElement?.querySelector(".quiz-history-filters");
-  if (!filters) {
-    filters = document.createElement("div");
-    filters.className = "quiz-history-filters";
-    const makeFilter = (labelText, values, onChange) => {
-      const label = document.createElement("label");
-      label.append(document.createTextNode(labelText));
-      const select = document.createElement("select");
-      values.forEach(([value, text]) => select.add(new Option(text, value)));
-      select.addEventListener("change", () => onChange(select.value));
-      label.appendChild(select);
-      return { label, select };
-    };
-    const difficulty = makeFilter("Difficulty", [["all", "All"], ["easy", "Easy"], ["medium", "Medium"], ["difficult", "Difficult"]], (value) => {
-      quizHistoryDifficultyFilter = value;
-      renderQuizHistory();
-    });
-    filters.append(difficulty.label);
-    quizHistoryList.before(filters);
-  }
-  // The Difficulty filter only helps when the library holds more than one difficulty.
-  const libraryDocument = quizDocumentSelect?.value || activeDocumentId;
-  const libraryDifficulties = new Set([
-    ...groups.map((group) => group.latest.difficulty),
-    ...modelQuizVariants(libraryDocument)
-      .filter((variant) => variant.quiz_id && variant.topic_id === "document").map((variant) => variant.difficulty),
-    ...modelPendingQuizzes(libraryDocument).map((item) => item.difficulty),
-  ].filter(Boolean));
-  filters.hidden = libraryDifficulties.size < 2;
-  if (filters.hidden) quizHistoryDifficultyFilter = "all";
-  const filterSelects = filters.querySelectorAll("select");
-  filterSelects[0].value = quizHistoryDifficultyFilter;
 
   const { visibleGroups, visibleSaved, visiblePending, emptyMessage } = quizListState(groups);
   if (emptyMessage) {
@@ -707,8 +631,8 @@ function renderQuizHistory() {
     title.textContent = titleText;
     const meta = document.createElement("small");
     meta.className = "quiz-history-meta";
-    // Practice has no real difficulty (the backend stores a fixed placeholder), so it is not shown.
-    meta.textContent = isPractice ? "Flashcard practice" : `Entire Document · ${attempt.difficulty}`;
+    // No difficulty label: learners no longer choose one (older quizzes keep theirs in the data).
+    meta.textContent = isPractice ? "Flashcard practice" : "Entire Document";
     const date = document.createElement("small");
     date.textContent = attempt.completed_at ? `Latest activity ${new Date(attempt.completed_at).toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })}` : "Activity time unavailable";
     const status = document.createElement("span");
@@ -800,8 +724,8 @@ function createQuizStatusCard(className, titleText, metaText, statusText, detail
 
 function createPendingQuizCard(pending) {
   return createQuizStatusCard(
-    "quiz-pending-card", pending.name || "Untitled Quiz", `Entire Document · ${pending.difficulty}`,
-    pending.count ? `Generating ${pending.count} questions…` : "Generating quiz (AI Auto)…", `Using ${modelLabel(pending.modelId)} · this quiz appears here as soon as it is ready`,
+    "quiz-pending-card", pending.name || "Untitled Quiz", "Entire Document",
+    "Generating quiz…", `Using ${modelLabel(pending.modelId)} · this quiz appears here as soon as it is ready`,
   ).card;
 }
 
@@ -850,8 +774,8 @@ function formatQuizCardTimestamp(iso) {
 // (A quiz with a completed attempt is represented by its history group instead; see
 // quizListState's attemptedQuizIds exclusion.)
 function createSavedQuizCard(variant) {
-  const partial = variant.status === "partial";
-  const counts = partial ? `${variant.question_count}/${variant.requested_count} questions (partial)` : `${variant.question_count} questions`;
+  // Only the questions the quiz actually has: a usable quiz shorter than its target is just a quiz.
+  const counts = `${variant.question_count} questions`;
   const model = variant.model_name ? modelLabel(variant.model_id, variant.model_name) : "";
   const inProgress = variant.progress_status === "in_progress";
   const statusLabel = inProgress ? "In Progress" : "Not Started";
@@ -860,7 +784,7 @@ function createSavedQuizCard(variant) {
   const detailParts = [counts, progressText, model ? `Generated by ${model}` : (variant.practice ? "From your flashcards" : "Saved quiz"), updated].filter(Boolean);
   const titleText = (variant.title || "").trim() || (variant.practice ? "Untitled Practice" : "Untitled Quiz");
   const { card } = createQuizStatusCard(
-    "quiz-saved-card", titleText, variant.practice ? "Flashcard practice" : `Entire Document · ${variant.difficulty}`,
+    "quiz-saved-card", titleText, variant.practice ? "Flashcard practice" : "Entire Document",
     statusLabel, detailParts.join(" · "),
   );
   const actions = document.createElement("div");
@@ -882,8 +806,7 @@ function createSavedQuizCard(variant) {
 function registerPendingQuiz(request, fallbackName = "") {
   const id = ++pendingQuizSequence;
   pendingQuizGenerations.set(id, {
-    documentId: request.document_id, name: request.quiz_name || fallbackName, difficulty: request.difficulty,
-    count: request.question_count, modelId: request.model_id,
+    documentId: request.document_id, name: request.quiz_name || fallbackName, modelId: request.model_id,
   });
   renderQuizHistory();
   return id;
@@ -922,7 +845,7 @@ async function showQuizHistoryDetail(attemptId) {
     const heading = document.createElement("div");
     heading.className = "quiz-history-detail-heading";
     const title = document.createElement("h3");
-    title.textContent = `${attempt.document_id} · ${attempt.difficulty} · ${attempt.score}/${attempt.total}`;
+    title.textContent = `${attempt.document_id} · ${attempt.score}/${attempt.total}`;
     const actions = document.createElement("div");
     actions.className = "quiz-history-detail-actions";
     const retake = document.createElement("button");
@@ -1118,14 +1041,12 @@ async function generateAssessmentQuiz() {
     unresolvedQuizGeneration = null;
     if (quizNameInput) quizNameInput.value = "";
     closeQuizCreateDialog({ force: true });
-    // A partial result (fewer distinct grounded questions than requested) is still a success -- the
-    // quiz never repeats a concept or invents material to reach the count.
+    // Only the questions the quiz actually has: fewer than the internal target is still a complete,
+    // usable quiz (the target and shortfall stay in assessment_plan for benchmarking only).
     const actual = generatedQuiz.actual_count ?? generatedQuiz.question_count;
     // The model was switched meanwhile: the quiz is listed under its own model, not the one on screen.
     const otherModel = generationRequest.model_id !== viewModelId() ? ` for ${modelLabel(generationRequest.model_id)}` : "";
-    showToast(generatedQuiz.status === "partial"
-      ? (generatedQuiz.assessment_plan?.shortfall_message || `Quiz created${otherModel} with ${actual} questions. Grounded quality was prioritized.`)
-      : `Quiz created${otherModel} with ${actual} questions`);
+    showToast(`Quiz created${otherModel} with ${actual} questions`);
   } catch (error) {
     // Only a reconciliation that ran out of time leaves the outcome open (the quiz may still finish).
     if (!error.stillGenerating) unresolvedQuizGeneration = null;
@@ -1495,14 +1416,6 @@ function quizTypeSummary(questionTypes) {
   return types.map((questionType) => `${counts[questionType]} ${quizTypeLabel(questionType)}`).join(" · ");
 }
 
-function quizPartialSuffix(quiz) {
-  const plan = quiz?.assessment_plan;
-  if (!plan?.partial) return "";
-  const requested = plan.requested_count ?? plan.target_questions ?? quiz.questions.length;
-  const actual = plan.actual_count ?? quiz.questions.length;
-  return ` · ${actual}/${requested} questions generated`;
-}
-
 // "Generated by <model>": the name comes from the backend (the model that really ran the quiz) and is
 // shown with the Study Session's label for it; it never follows the current selector. Quizzes saved
 // before this field existed have none and show nothing.
@@ -1516,24 +1429,19 @@ function quizModelSuffix(quiz) {
   return name ? ` · Generated by ${name}` : "";
 }
 
-// A saved quiz belongs to the settings it was made with (model, number of questions). If the
-// screen's current settings differ, say so: generating over it never silently relabels or replaces it.
+// A saved quiz belongs to the model it was made with. If the selected model differs, say so:
+// generating over it never silently relabels or replaces it.
 function quizSettingsMismatch(quiz, request = selectedQuizGenerationRequest()) {
   const info = quizModelInfo(quiz);
-  const requested = Number(quiz?.requested_count ?? quiz?.assessment_plan?.requested_count ?? 0);
-  const modelDiffers = Boolean(info?.model_id && request.model_id && info.model_id !== request.model_id);
-  const countDiffers = Boolean(requested && request.question_count && requested !== Number(request.question_count));
-  if (!modelDiffers && !countDiffers) return "";
-  const made = [info ? `generated by ${modelLabel(info.model_id, info.name)}` : "", requested ? `${requested} questions` : ""].filter(Boolean).join(", ");
-  const count = request.question_count ? `${request.question_count} questions` : "AI Auto question count";
-  return `This saved quiz was ${made}. Your current settings are ${modelLabel(request.model_id)}, ${count}. Use Regenerate Quiz to create a new one with them.`;
+  if (!(info?.model_id && request.model_id && info.model_id !== request.model_id)) return "";
+  return `This saved quiz was generated by ${modelLabel(info.model_id, info.name)}. Your current model is ${modelLabel(request.model_id)}. Use Regenerate Quiz to create a new one with it.`;
 }
 
 function assessmentTitleText(quiz) {
   if (!quiz?.questions?.length) return "Assessment Agent";
   const quizName = (quiz.title || "").trim() || "Untitled Quiz";
   const mismatch = quizSettingsMismatch(quiz);
-  const partialSuffix = quizPartialSuffix(quiz) + quizModelSuffix(quiz)
+  const partialSuffix = quizModelSuffix(quiz)
     + (mismatch ? " · Current settings differ: press Regenerate Quiz to use them" : "");
   if (quiz.assessment_scope === "document") {
     const distribution = documentQuizTypeBreakdown(quiz);
@@ -1542,7 +1450,7 @@ function assessmentTitleText(quiz) {
       .map((questionType) => `${distribution[questionType]} ${quizTypeLabel(questionType)}`);
     return `${quizName} · ${quiz.questions.length} questions · ${parts.join(" · ")}` + partialSuffix;
   }
-  return `${quizName} · ${quiz.questions.length} ${quiz.difficulty} questions from ${quiz.document_id}` + partialSuffix;
+  return `${quizName} · ${quiz.questions.length} questions from ${quiz.document_id}` + partialSuffix;
 }
 
 // ---- Quiz Player: open/close -------------------------------------------------------------------
@@ -1621,7 +1529,10 @@ function renderQuizPlayerQuestion() {
   const answeredCount = Object.keys(quizAnswers).length;
 
   document.getElementById("quiz-player-title").textContent = (currentQuiz.title || "").trim() || "Untitled Quiz";
-  document.getElementById("quiz-player-difficulty").textContent = currentQuiz.difficulty || "";
+  // No difficulty badge: learners no longer choose one (the quiz keeps its stored value).
+  const difficultyBadge = document.getElementById("quiz-player-difficulty");
+  difficultyBadge.textContent = "";
+  difficultyBadge.hidden = true;
   const modelInfo = quizModelInfo(currentQuiz);
   const modelEl = document.getElementById("quiz-player-model");
   modelEl.textContent = modelInfo ? `Generated by ${modelLabel(modelInfo.model_id, modelInfo.name)}` : "";
@@ -1786,9 +1697,6 @@ function buildQuizResult(attempt, quiz, fallback = {}) {
   const score = Number(attempt?.score) || 0;
   const correctCount = items.length ? items.filter((item) => item.isCorrect).length : score;
   const unansweredCount = items.filter((item) => item.unanswered).length;
-  const plan = quiz?.assessment_plan || {};
-  const partial = Boolean(quiz?.partial ?? plan.partial);
-  const requested = quiz?.requested_count ?? plan.requested_count ?? plan.target_questions ?? null;
   const modelInfo = quizModelInfo(quiz);
   return {
     attemptId: attempt?.attempt_id,
@@ -1803,7 +1711,8 @@ function buildQuizResult(attempt, quiz, fallback = {}) {
     unansweredCount,
     incorrectCount: Math.max(0, total - correctCount - unansweredCount),
     typeSummary: items.length ? quizTypeSummary(items.map((item) => item.questionType)) : "",
-    partialNote: partial && requested && requested > total ? `This quiz has ${total} of the ${requested} requested questions.` : "",
+    // Only the questions the quiz has: a shorter-than-targeted quiz gets no "requested" note.
+    partialNote: "",
     items,
   };
 }
@@ -1847,9 +1756,10 @@ function renderQuizResults() {
   const { result } = quizResultState;
   showQuizPlayerView("results");
   document.getElementById("quiz-results-title").textContent = result.title;
+  // The attempt keeps its difficulty (retakes use it); it is no longer shown.
   const difficulty = document.getElementById("quiz-results-difficulty");
-  difficulty.textContent = result.difficulty;
-  difficulty.hidden = !result.difficulty;
+  difficulty.textContent = "";
+  difficulty.hidden = true;
   const model = document.getElementById("quiz-results-model");
   model.textContent = result.model ? `Generated by ${result.model}` : "";
   model.hidden = !result.model;
@@ -2852,7 +2762,6 @@ async function resetAssessmentQuiz() {
 function updateQuizLandingLayout() {
   const pane = document.querySelector('[data-session-pane="quiz"]');
   if (!pane) return;
-  ensureQuizQuestionCountSelect();
   let header = pane.querySelector(".quiz-landing-header");
   if (!header) {
     header = document.createElement("div");
@@ -2875,94 +2784,6 @@ function updateQuizLandingLayout() {
   if (assessmentControl) {
     assessmentControl.hidden = !currentQuiz?.questions?.length && !createDialogOpen;
   }
-}
-
-// The question-count select is part of the quiz form whenever it is shown (also next to a saved
-// quiz, where "Regenerate Quiz" reads it), so it is built once with the screen, not with the dialog.
-function ensureQuizQuestionCountSelect() {
-  if (quizQuestionCountSelect || !generateQuizButton) return;
-  const label = document.createElement("label");
-  label.id = "quiz-question-count-field";
-  const caption = document.createElement("span");
-  caption.textContent = "Number of questions";
-  // "auto" (default): the backend sizes the quiz from the document and its flashcards. "custom": the
-  // learner's TOTAL number of questions across every type (#quiz-question-count-input).
-  quizQuestionCountSelect = document.createElement("select");
-  quizQuestionCountSelect.id = "quiz-question-count-select";
-  quizQuestionCountSelect.className = "visually-hidden";
-  [["auto", "AI Auto"], ["custom", "Custom"]].forEach(([value, text]) => {
-    const option = document.createElement("option");
-    option.value = value;
-    option.textContent = text;
-    option.selected = value === "auto";
-    quizQuestionCountSelect.appendChild(option);
-  });
-  const segmented = document.createElement("div");
-  segmented.className = "quiz-segmented";
-  segmented.id = "quiz-count-segmented";
-  segmented.setAttribute("role", "radiogroup");
-  segmented.setAttribute("aria-label", "Number of questions");
-  quizQuestionCountInput = document.createElement("input");
-  quizQuestionCountInput.type = "number";
-  quizQuestionCountInput.id = "quiz-question-count-input";
-  quizQuestionCountInput.className = "quiz-question-count-input";
-  quizQuestionCountInput.min = String(QUIZ_CUSTOM_MIN_QUESTIONS);
-  quizQuestionCountInput.max = String(QUIZ_CUSTOM_MAX_QUESTIONS);
-  quizQuestionCountInput.step = "1";
-  quizQuestionCountInput.value = "20";
-  quizQuestionCountInput.setAttribute("aria-label", "Total number of questions");
-  const hint = document.createElement("small");
-  hint.id = "quiz-question-count-hint";
-  hint.className = "quiz-question-count-hint";
-  // Changing the settings never changes a saved quiz: only the "saved" marks and the hint update.
-  const settingsChanged = () => {
-    updateDifficultyOptions();
-    renderQuizCountSegments();
-    if (currentQuiz?.questions?.length) assessmentTitle.textContent = assessmentTitleText(currentQuiz);
-  };
-  quizQuestionCountSelect.addEventListener("change", settingsChanged);
-  quizQuestionCountInput.addEventListener("change", () => {
-    quizQuestionCountInput.value = String(selectedQuestionCount() ?? QUIZ_CUSTOM_MIN_QUESTIONS);   // clamp what was typed
-    settingsChanged();
-  });
-  label.append(caption, quizQuestionCountSelect, segmented, quizQuestionCountInput, hint);
-  generateQuizButton.before(label);
-  quizQuestionCountField = label;
-  renderQuizCountSegments();
-}
-
-// The Create Quiz sheet's visible Question count control: AI Auto / Custom buttons mirroring the
-// real (visually hidden) #quiz-question-count-select, and the total field shown for Custom only.
-function renderQuizCountSegments() {
-  const container = document.getElementById("quiz-count-segmented");
-  if (!container || !quizQuestionCountSelect) return;
-  container.innerHTML = "";
-  const custom = quizQuestionCountSelect.value === "custom";
-  if (quizQuestionCountInput) quizQuestionCountInput.hidden = !custom;
-  const hint = document.getElementById("quiz-question-count-hint");
-  if (hint) {
-    hint.textContent = custom
-      ? `Total questions (${QUIZ_CUSTOM_MIN_QUESTIONS}–${QUIZ_CUSTOM_MAX_QUESTIONS}) across Multiple Choice, Fill in the Blanks and Matching. A matching activity counts as one question.`
-      : "The quiz size is chosen from the document’s content and flashcards.";
-  }
-  Array.from(quizQuestionCountSelect.options).forEach((option) => {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "quiz-segmented-option";
-    button.dataset.value = option.value;
-    button.textContent = option.textContent;
-    button.setAttribute("role", "radio");
-    const selected = option.value === quizQuestionCountSelect.value;
-    button.setAttribute("aria-checked", String(selected));
-    button.classList.toggle("active", selected);
-    button.addEventListener("click", () => {
-      if (quizQuestionCountSelect.value === option.value) return;
-      quizQuestionCountSelect.value = option.value;
-      renderQuizCountSegments();
-      quizQuestionCountSelect.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    container.appendChild(button);
-  });
 }
 
 // Keeps the friendly failure text as the only thing shown by default; whatever the backend sent is
@@ -2998,9 +2819,6 @@ function openQuizCreateDialog() {
   if (quizNameInput) quizNameInput.value = "";
   hideQuizSheetError();
   setQuizSheetGenerating(false);
-  ensureQuizQuestionCountSelect();
-  renderQuizDifficultySegments();
-  renderQuizCountSegments();
   renderQuizSheetModelSummary();
   renderQuizFlashcardRequirement();
   // Flashcards may have been generated since the statuses were read: check again.

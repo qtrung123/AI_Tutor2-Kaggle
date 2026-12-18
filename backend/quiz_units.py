@@ -611,10 +611,16 @@ def select_context_units(units: list[dict], budget_chars: int, exclude_ids=froze
 # ---------------------------------------------------------------------------------------------
 
 _DIFFICULTY_CONTRACTS = {
+    # The learner-facing level, shared by every model: an easy-to-medium mix.
+    "balanced": "quiz/single_choice_difficulty_balanced.txt",
     "easy": "quiz/single_choice_difficulty_easy.txt",
     "medium": "quiz/single_choice_difficulty_medium.txt",
     "difficult": "quiz/single_choice_difficulty_difficult.txt",
 }
+
+
+# How a level reads in "Write exactly {count} {difficulty} single_choice ... questions".
+_DIFFICULTY_WORDS = {"balanced": "easy-to-medium"}
 
 
 def build_generation_prompt(
@@ -646,7 +652,7 @@ def build_generation_prompt(
     return render_prompt(
         "quiz/single_choice_generation.txt",
         count=count,
-        difficulty=difficulty,
+        difficulty=_DIFFICULTY_WORDS.get(difficulty, difficulty),
         scope_name=scope_name,
         language_directive=directive,
         spread_rule=spread_rule,

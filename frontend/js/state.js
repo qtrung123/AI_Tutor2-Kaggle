@@ -30,7 +30,6 @@ let pendingQuizSequence = 0;
 // clientRequestId}): a Retry with the same settings reuses its id, so it can never create a duplicate.
 let unresolvedQuizGeneration = null;
 
-let quizHistoryDifficultyFilter = "all";
 
 let quizQuestionIndex = 0;
 
