@@ -247,6 +247,16 @@ def add_plan_material(owner_id: str, plan_id: str, document_id: str, deadline: s
     )
 
 
+class PlanModelRequiredError(ValueError):
+    """A plan created before plans recorded a model cannot be planned or adapted: its sessions are
+    kept, and the learner decides whether to start a replacement plan for a model."""
+
+    def __init__(self, plan: dict):
+        super().__init__("This plan was created before study plans recorded a model, so it is no longer "
+                         "planned automatically. Its sessions are kept. Start a new plan to keep planning.")
+        self.plan = plan
+
+
 def build_scheduling_context(owner_id: str, plan_id: str, now: datetime | None = None,
                              utc_offset: timedelta | None = None, availability: list[dict] | None = None) -> SchedulingContext:
     """Assemble the read-only SchedulingContext the scheduler consumes for one plan: each
@@ -263,13 +273,20 @@ def build_scheduling_context(owner_id: str, plan_id: str, now: datetime | None =
     `availability` overrides the owner's stored availability rows (e.g. with Google Calendar busy
     rows added, see google_calendar_sync.planner_availability).
 
-    A material whose document no longer exists is skipped (it has no state to plan from)."""
-    if not study_planner_store.get_plan(owner_id, plan_id):
+    A material whose document no longer exists is skipped (it has no state to plan from).
+
+    Each state is the plan's model's (its summaries, flashcards, quizzes and scores only), so
+    planning and adaptation never use another model's work. A plan without a model (created before
+    plans had one) is never planned: that would mix every model's results (PlanModelRequiredError)."""
+    plan = study_planner_store.get_plan(owner_id, plan_id)
+    if not plan:
         raise ValueError("Study plan not found.")
+    if not plan.get("model_id"):
+        raise PlanModelRequiredError(plan)
     now = now or datetime.now()
     materials = []
     for material in study_planner_store.list_materials(owner_id, plan_id):
-        state = get_document_study_state(owner_id, material["document_id"], plan_id=plan_id)
+        state = get_document_study_state(owner_id, material["document_id"], plan_id=plan_id, model_id=plan.get("model_id"))
         if state is not None:
             materials.append(MaterialContext(material=material, state=state))
     return SchedulingContext(

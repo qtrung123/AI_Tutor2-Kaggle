@@ -142,8 +142,42 @@ window.__plannerSessions = {};
   out.createQuiz.toast = document.getElementById("toast")?.textContent || "";
   if (out.createQuiz.dialogOpen) closeQuizCreateDialog();
 
-  out.startCalls = window.__startCalls;
-  out.detailRequests = window.__detailRequests;
+  out.startCalls = [...window.__startCalls];
+  out.detailRequests = [...window.__detailRequests];
+
+  // ---- The plan's model (Phase 4) ----
+  // Switching models only re-reads: it never writes to the planner (no reschedule/cancel/edit).
+  const plannerWrites = () => window.__calls.filter((call) => /^(POST|PATCH|PUT|DELETE) \S*\/api\/planner/.test(call));
+  const writesBefore = plannerWrites().length;
+  for (const id of ["gemma3-12b", "qwen-2.5-7b", "gemma3-12b"]) { setSelectedModel(id); await sleep(250); }
+  out.switchWrites = plannerWrites().slice(writesBefore);
+  // A planned session opens with its plan's model, whichever model is selected.
+  out.planModel = await plannerOpen({...session("s-model", "quiz", "quiz-a", "scheduled"), start: {model_id: "qwen-2.5-7b"}});
+  out.planModel.selected = selectedModelId;
+  await exitPlayer();
+  // An older plan (no model) keeps the selected model.
+  out.legacyPlan = await plannerOpen({...session("s-legacy", "quiz", "quiz-a", "scheduled"), start: {model_id: null}});
+  out.legacyPlan.selected = selectedModelId;
+  await exitPlayer();
+  // A plan model this page cannot use: reported, the selected model is kept and the session is NOT
+  // opened (never silently with another model).
+  setSelectedModel("gemma3-12b"); await sleep(250);
+  const realOpen = openStudySession;
+  let opens = 0;
+  openStudySession = (...args) => { opens += 1; return realOpen(...args); };
+  out.unknownModel = await plannerOpen({...session("s-unknown", "quiz", "quiz-a", "scheduled"), start: {model_id: "retired-model"}});
+  out.unknownModel.opens = opens;
+  openStudySession = realOpen;
+  out.unknownModel.selected = selectedModelId;
+  out.unknownModel.toast = document.getElementById("toast")?.textContent || "";
+  // The planner names the plan's model (or that an older plan has none).
+  plannerPlan = {plan_id: "p-gemma", title: "Exams", status: "active", model_id: "gemma3-12b"};
+  plannerRenderPlanModel();
+  out.planLabel = document.getElementById("planner-plan-model")?.textContent || null;
+  plannerPlan = {plan_id: "p-old", title: "Old", status: "active", model_id: null};
+  plannerRenderPlanModel();
+  out.legacyLabel = document.getElementById("planner-plan-model")?.textContent || null;
+
   const pre = document.createElement("pre"); pre.id = "harness-out"; pre.textContent = JSON.stringify(out); document.body.appendChild(pre);
 })().catch((error) => { out.fatal = String(error && error.stack || error);
   const pre = document.createElement("pre"); pre.id = "harness-out"; pre.textContent = JSON.stringify(out); document.body.appendChild(pre); });
@@ -181,6 +215,22 @@ class PlannerQuizEntryTests(unittest.TestCase):
         self.assertTrue(state["playerVisible"])
         self.assertFalse(state["legacyInline"])
         self.assertEqual(state["quizId"], quiz_id)
+
+    def test_switching_models_never_writes_to_the_planner(self):
+        self.assertEqual(self.out["switchWrites"], [])
+
+    def test_a_planned_session_opens_with_its_plans_model(self):
+        self.assertEqual(self.out["planModel"]["selected"], "qwen-2.5-7b")   # Gemma was selected before
+        self.assertInPlayer(self.out["planModel"], "quiz-a")
+        self.assertEqual(self.out["legacyPlan"]["selected"], "qwen-2.5-7b")  # no plan model: unchanged
+        self.assertEqual(self.out["unknownModel"]["selected"], "gemma3-12b")
+        self.assertIn("not available right now. The session was not opened.", self.out["unknownModel"]["toast"])
+        self.assertEqual(self.out["unknownModel"]["opens"], 0)
+
+    def test_the_planner_names_the_plans_model(self):
+        self.assertEqual(self.out["planLabel"], "Plan model: Gemma 3 12B")
+        self.assertIn("Older plan without a model", self.out["legacyLabel"])
+        self.assertIn("Start a new plan", self.out["legacyLabel"])
 
     def test_no_script_errors(self):
         self.assertNotIn("fatal", self.out)

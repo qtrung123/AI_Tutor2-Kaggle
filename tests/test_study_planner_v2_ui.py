@@ -59,11 +59,14 @@ window.fetch = async (input, init = {}) => {
     P.availability = P.availability.some(same) ? P.availability.filter((slot) => !same(slot)) : [];
     return json(P.availability);
   }
-  if (p === "/api/planner/plans" && method === "GET") return json(P.plans);
-  if (p === "/api/planner/plans" && method === "POST") { const plan = {plan_id: "plan-" + (P.plans.length + 1), title: body.title, status: "active"}; P.plans.push(plan); return json(plan, 201); }
+  // As the backend: every plan has a model (the requested one, else the default); a fixture plan
+  // that sets model_id: null is an older plan saved before plans recorded one.
+  const withModel = (plan) => plan && ({model_id: "qwen-2.5-7b", ...plan});
+  if (p === "/api/planner/plans" && method === "GET") return json(P.plans.map(withModel));
+  if (p === "/api/planner/plans" && method === "POST") { const plan = {plan_id: "plan-" + (P.plans.length + 1), title: body.title, status: "active", model_id: body.model_id || "qwen-2.5-7b"}; P.plans.push(plan); return json(plan, 201); }
   let m = p.match(/^\/api\/planner\/plans\/([^/]+)$/);
-  if (m && method === "GET") return json({...P.plans.find((x) => x.plan_id === m[1]), materials: P.materials});
-  if (m && method === "PATCH") { const plan = P.plans.find((x) => x.plan_id === m[1]); Object.assign(plan, body); return json(plan); }
+  if (m && method === "GET") return json({...withModel(P.plans.find((x) => x.plan_id === m[1])), materials: P.materials});
+  if (m && method === "PATCH") { const plan = P.plans.find((x) => x.plan_id === m[1]); Object.assign(plan, body); return json(withModel(plan)); }
   m = p.match(/^\/api\/planner\/plans\/([^/]+)\/materials$/);
   if (m && method === "POST") { const mat = {material_id: "m-" + body.document_id, plan_id: m[1], document_id: body.document_id, deadline: body.deadline || null,
     goal_type: body.goal_type || null, target_date: body.target_date || null, familiarity: null, learning_state: "new"}; P.materials.push(mat); return json(mat, 201); }

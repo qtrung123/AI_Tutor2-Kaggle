@@ -12,7 +12,7 @@ from backend import db
 from backend import study_combined_sessions as combined
 from backend.auth_store import initialize_auth_store
 from backend.study_time import merge_minute_intervals, subtract_minute_interval, to_hhmm, to_minutes
-from config import DATABASE_PATH
+from config import DATABASE_PATH, DEFAULT_GENERATION_MODEL
 
 
 def _connect(autocommit: bool = False) -> db.Connection:
@@ -159,6 +159,12 @@ def _initialize_schema(connection: db.Connection) -> None:
     # Additive migration: a combined session's two sequential steps with their own minutes and
     # progress (study_combined_sessions). NULL = a single-activity session (every older row).
     _add_column_if_missing(connection, "study_sessions", "steps_json", "TEXT")
+    # Additive migration: the generation model a plan was created for (a public model id). Its
+    # planning, adaptation and quiz completion use that model's work only. NULL = a plan created
+    # before plans had a model ("legacy"): never assigned one silently. Its confirmed sessions are
+    # kept and stay usable, but it no longer plans or adapts (that would mix every model's
+    # results); the learner decides whether to replace it with a plan for a model.
+    _add_column_if_missing(connection, "study_plans", "model_id", "TEXT")
     # Study Preferences: one row per learner, created on first save. No row = the defaults
     # (study_preferences.DEFAULTS), so existing learners keep exactly today's behaviour.
     connection.executescript(
@@ -618,7 +624,7 @@ def _steps_json(session) -> str | None:
 
 
 def _plan(row) -> dict:
-    return {key: row[key] for key in ("plan_id", "owner_id", "title", "status", "created_at", "updated_at")}
+    return {key: row[key] for key in ("plan_id", "owner_id", "title", "status", "model_id", "created_at", "updated_at")}
 
 
 def _material(row) -> dict:
@@ -656,7 +662,44 @@ def _update_row(table: str, key_column: str, key: str, owner_id: str, fields: di
 
 # -- Study plans -------------------------------------------------------------
 
-def create_plan(owner_id: str, title: str, status: str = "active") -> dict:
+class ActivePlanConflictError(ValueError):
+    """A document may be in only one ACTIVE study plan of its owner, whatever the plans' models."""
+
+    def __init__(self, document_id: str, plan: dict):
+        super().__init__(f'This document is already in another active study plan ("{plan["title"]}"). '
+                         "Archive or finish that plan first.")
+        self.document_id, self.plan = document_id, plan
+
+
+def _active_plan_conflicts(connection: db.Connection, owner_id: str, plan_id: str, document_ids) -> list[tuple[str, dict]]:
+    """(document_id, other active plan) for each document already in ANOTHER active plan of the owner."""
+    document_ids = list(dict.fromkeys(document_ids))
+    if not document_ids:
+        return []
+    rows = connection.execute(
+        f"""SELECT m.document_id, p.plan_id, p.title, p.model_id FROM study_plan_materials m
+            JOIN study_plans p ON p.plan_id = m.plan_id AND p.owner_id = m.owner_id
+            WHERE m.owner_id=? AND p.status='active' AND p.plan_id != ?
+              AND m.document_id IN ({','.join('?' * len(document_ids))})
+            ORDER BY p.created_at, p.plan_id""",
+        (owner_id, plan_id, *document_ids),
+    ).fetchall()
+    return [(row["document_id"], {"plan_id": row["plan_id"], "title": row["title"], "model_id": row["model_id"]})
+            for row in rows]
+
+
+def _write_transaction() -> db.Connection:
+    """A connection holding the write lock (BEGIN IMMEDIATE / the PostgreSQL advisory lock), so a
+    check and the write that depends on it can never interleave with another request's."""
+    connection = _connect()
+    connection.begin_immediate()
+    return connection
+
+
+def create_plan(owner_id: str, title: str, status: str = "active", model_id: str | None = None) -> dict:
+    """`model_id`: the public id of the model the plan is for (the learner's selected model; the
+    default model when not given). Every new plan has a model: model_id is NULL only on plans that
+    existed before plans recorded one."""
     initialize_study_planner_store()
     title = str(title or "").strip()
     if not title:
@@ -665,8 +708,9 @@ def create_plan(owner_id: str, title: str, status: str = "active") -> dict:
     plan_id, now = str(uuid4()), utc_now_iso()
     with _connect() as connection:
         connection.execute(
-            "INSERT INTO study_plans (plan_id, owner_id, title, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-            (plan_id, owner_id, title, status, now, now),
+            "INSERT INTO study_plans (plan_id, owner_id, title, status, model_id, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (plan_id, owner_id, title, status, model_id or DEFAULT_GENERATION_MODEL, now, now),
         )
     return get_plan(owner_id, plan_id)
 
@@ -700,6 +744,30 @@ def update_plan(owner_id: str, plan_id: str, changes: dict) -> dict:
             raise ValueError("Plan title is required.")
     if "status" in fields:
         _require_choice(fields["status"], PLAN_STATUSES, "status")
+    if fields.get("status") == "active":
+        # Re-activating a plan: none of its documents may be in another active plan meanwhile.
+        connection = _write_transaction()
+        try:
+            plan = connection.execute("SELECT status FROM study_plans WHERE plan_id=? AND owner_id=?",
+                                      (plan_id, owner_id)).fetchone()
+            if not plan:
+                raise ValueError("Study plan not found.")
+            if plan["status"] != "active":
+                documents = [row["document_id"] for row in connection.execute(
+                    "SELECT document_id FROM study_plan_materials WHERE plan_id=? AND owner_id=?", (plan_id, owner_id))]
+                conflicts = _active_plan_conflicts(connection, owner_id, plan_id, documents)
+                if conflicts:
+                    raise ActivePlanConflictError(*conflicts[0])
+            fields = {**fields, "updated_at": utc_now_iso()}
+            connection.execute(f"UPDATE study_plans SET {', '.join(f'{column}=?' for column in fields)}"
+                               " WHERE plan_id=? AND owner_id=?", (*fields.values(), plan_id, owner_id))
+            connection.commit()
+        except BaseException:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+        return get_plan(owner_id, plan_id)
     _update_row("study_plans", "plan_id", plan_id, owner_id, fields, "Study plan not found.")
     return get_plan(owner_id, plan_id)
 
@@ -720,27 +788,47 @@ def add_material(owner_id: str, plan_id: str, document_id: str, deadline: str | 
                  goal_type: str | None = None, target_date: str | None = None) -> dict:
     """Add one document to a plan. Does not check that the document exists -- callers go through
     study_planner_service.add_plan_material, which validates document ownership. The study goal is
-    optional: without goal_type the material is simply unconfigured (see validate_study_goal)."""
+    optional: without goal_type the material is simply unconfigured (see validate_study_goal).
+
+    A document may be in only one ACTIVE plan of its owner, across every model: adding it to an
+    active plan while another active plan holds it raises ActivePlanConflictError. The check and the
+    insert share one write-locked transaction, so two concurrent requests can never both succeed."""
     initialize_study_planner_store()
-    if not get_plan(owner_id, plan_id):
-        raise ValueError("Study plan not found.")
     if not document_id:
         raise ValueError("document_id is required.")
     validate_study_goal(goal_type, deadline, target_date)
     _require_choice(familiarity, FAMILIARITY_LEVELS, "familiarity", optional=True)
     _require_choice(learning_state, LEARNING_STATES, "learning_state")
     material_id, now = str(uuid4()), utc_now_iso()
+    connection = _write_transaction()
     try:
-        with _connect() as connection:
-            connection.execute(
-                """INSERT INTO study_plan_materials (material_id, plan_id, owner_id, document_id, deadline,
-                   goal_type, target_date, familiarity, learning_state, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (material_id, plan_id, owner_id, document_id, deadline, goal_type, target_date, familiarity,
-                 learning_state, now, now),
-            )
+        plan = connection.execute("SELECT status FROM study_plans WHERE plan_id=? AND owner_id=?",
+                                  (plan_id, owner_id)).fetchone()
+        if not plan:
+            raise ValueError("Study plan not found.")
+        if connection.execute("SELECT 1 FROM study_plan_materials WHERE plan_id=? AND document_id=?",
+                              (plan_id, document_id)).fetchone():
+            raise ValueError("This document is already part of the study plan.")
+        if plan["status"] == "active":
+            conflicts = _active_plan_conflicts(connection, owner_id, plan_id, [document_id])
+            if conflicts:
+                raise ActivePlanConflictError(*conflicts[0])
+        connection.execute(
+            """INSERT INTO study_plan_materials (material_id, plan_id, owner_id, document_id, deadline,
+               goal_type, target_date, familiarity, learning_state, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (material_id, plan_id, owner_id, document_id, deadline, goal_type, target_date, familiarity,
+             learning_state, now, now),
+        )
+        connection.commit()
     except db.IntegrityError as error:
+        connection.rollback()
         raise ValueError("This document is already part of the study plan.") from error
+    except BaseException:
+        connection.rollback()
+        raise
+    finally:
+        connection.close()
     return get_material(owner_id, material_id)
 
 
@@ -831,6 +919,18 @@ ACTIVE_SESSION_STATUSES = ("scheduled", "in_progress")
 
 class PlanAlreadyConfirmedError(ValueError):
     """The plan already has active (scheduled/in_progress) sessions."""
+
+
+class ScheduleOverlapError(ValueError):
+    """A session to confirm overlaps time the owner already committed (another plan's session that
+    was saved after the schedule was computed)."""
+
+
+# The owner's sessions that occupy time (list_busy_sessions' rule), for one write-locked check.
+_BUSY_SESSIONS_SQL = """SELECT s.session_id, s.scheduled_start, s.scheduled_end FROM study_sessions s
+    JOIN study_plans p ON p.plan_id = s.plan_id AND p.owner_id = s.owner_id
+    WHERE s.owner_id=? AND s.scheduled_end > ? AND s.scheduled_start < ?
+      AND (s.status IN ('in_progress', 'completed') OR (s.status = 'scheduled' AND p.status = 'active'))"""
 
 
 def _session_rows(owner_id: str, plan_id: str, sessions: list[dict]) -> list[tuple]:
@@ -932,6 +1032,12 @@ def confirm_plan_sessions(owner_id: str, plan_id: str, sessions: list[dict], rea
         ).fetchone()[0]
         if active:
             raise PlanAlreadyConfirmedError("This plan already has scheduled sessions.")
+        # No new session may overlap time already committed meanwhile (e.g. another plan confirmed
+        # between this preview and this confirm): nothing is saved, the learner previews again.
+        for row in rows:
+            start, end = row[6], row[7]
+            if connection.execute(_BUSY_SESSIONS_SQL, (owner_id, start, end)).fetchone():
+                raise ScheduleOverlapError("Part of this schedule now overlaps another study session. Preview it again.")
         connection.executemany(_INSERT_SESSION_SQL, rows)
         run = _insert_schedule_run(connection, owner_id, plan_id, reason)
         connection.commit()

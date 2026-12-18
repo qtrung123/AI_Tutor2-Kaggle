@@ -2609,7 +2609,7 @@ async function submitQuizPlayer() {
   try {
     await plannerAfterQuizSubmission(currentAttempt.planner_completion);
     // Flashcard written practice is not an assessment: it never re-shapes the plan.
-    if (!isPracticeQuiz(currentQuiz)) plannerAdaptAfterQuiz(currentQuiz.document_id);
+    if (!isPracticeQuiz(currentQuiz)) plannerAdaptAfterQuiz(currentQuiz.document_id, currentQuiz);
   } catch (error) {
     console.error("Study plan update failed after a quiz submission", error);
   }
@@ -2814,7 +2814,7 @@ async function submitAssessmentQuiz(event) {
     renderAssessmentQuiz();
     showToast(`Attempt ${currentAttempt.attempt_number}: ${currentAttempt.score}/${currentAttempt.total}`);
     await plannerAfterQuizSubmission(currentAttempt.planner_completion);
-    if (!isPracticeQuiz(currentQuiz)) plannerAdaptAfterQuiz(currentQuiz.document_id);
+    if (!isPracticeQuiz(currentQuiz)) plannerAdaptAfterQuiz(currentQuiz.document_id, currentQuiz);
   } catch (error) {
     renderAssessmentQuiz();
     showToast(error.message || "Could not submit quiz");

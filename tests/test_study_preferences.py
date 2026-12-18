@@ -203,7 +203,7 @@ class PreferencesAppliedTests(PlannerApiCase):
         self.add_quiz(self.alice, "mkt", "q1")
         self.add_attempt(self.alice, "mkt", "q1", score=4, answered=10, completed=True, completed_at="2026-09-28T07:00:00+00:00")
         proposal = self.client.post(f"/api/planner/plans/{plan['plan_id']}/adaptation/preview", json={
-            "trigger": {"kind": "quiz_completed", "document_id": "mkt"}, **BODY}).json()
+            "trigger": {"kind": "quiz_completed", "document_id": "mkt", "quiz_id": "q1"}, **BODY}).json()
         # The planned flashcards session already counts as the weak-topic review (kept with its own
         # length); what is added uses the learner's lengths.
         added = {a["activity_type"]: a["duration_minutes"] for a in proposal["added"]}

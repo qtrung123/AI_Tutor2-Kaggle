@@ -165,7 +165,7 @@ const modal = () => !!$("adapt-review");
   // 8. A finished quiz with a large proposal: no navigation, no modal; the review waits in the Planner.
   P.largeProposal = null; P.adaptCalls = [];
   setPage("overview"); await sleep(400);
-  await plannerAdaptAfterQuiz("mkt.pdf"); await sleep(300);
+  await plannerAdaptAfterQuiz("mkt.pdf", {quiz_id: "q-mkt", document_id: "mkt.pdf", model_id: "qwen-2.5-7b"}); await sleep(300);
   out.quiz = {page: state.page, modal: modal(), toast: toast.textContent};
   setPage("planner"); await sleep(900);
   out.quiz.bar = bar();

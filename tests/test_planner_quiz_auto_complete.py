@@ -53,7 +53,9 @@ class PlannerQuizAutoCompleteTests(PlannerDatabaseMixin, unittest.TestCase):
 
     # helpers -----------------------------------------------------------------------------------
     def save_quiz(self, document_id, owner=None, practice=False, title="Quiz"):
-        plan = {"planner_version": "flashcard_written_v1" if practice else "study_units_v1"}
+        # Made by the plan's model (the default one): only its quizzes complete the plan's sessions.
+        plan = {"planner_version": "flashcard_written_v1" if practice else "study_units_v1",
+                "generation_model": {"model_id": "qwen-2.5-7b"}}
         return quiz_store.save_quiz(document_id, "easy", {
             "title": title, "topic_id": "document", "assessment_scope": "document",
             "assessment_plan": plan, "questions": QUESTIONS}, owner or self.alice)

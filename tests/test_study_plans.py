@@ -33,8 +33,10 @@ class StudyPlanPersistenceTests(unittest.TestCase):
             item.stop()
         self.temp.cleanup()
 
-    def plan_with_docs(self, owner, *document_ids):
-        plan = store.create_plan(owner, "Finals")
+    def plan_with_docs(self, owner, *document_ids, status="active"):
+        # A document may be in only one ACTIVE plan of its owner: a second plan holding the same
+        # document is a paused (or archived) one.
+        plan = store.create_plan(owner, "Finals", status=status)
         for document_id in document_ids:
             store.add_material(owner, plan["plan_id"], document_id)
         return plan
@@ -112,8 +114,11 @@ class StudyPlanPersistenceTests(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             store.add_material(self.alice, plan["plan_id"], "doc-a")  # duplicate document in one plan
-        other_plan = store.create_plan(self.alice, "Other")
-        store.add_material(self.alice, other_plan["plan_id"], "doc-a")  # same document, another plan: fine
+        other_plan = store.create_plan(self.alice, "Other", status="paused")
+        store.add_material(self.alice, other_plan["plan_id"], "doc-a")  # same document, another (not active) plan: fine
+        active_other = store.create_plan(self.alice, "Active other")
+        with self.assertRaises(store.ActivePlanConflictError):   # ... but never a second ACTIVE plan
+            store.add_material(self.alice, active_other["plan_id"], "doc-a")
 
         updated = store.update_material(self.alice, second["material_id"],
                                         {"deadline": None, "familiarity": None, "learning_state": "needs_review"})
@@ -146,7 +151,7 @@ class StudyPlanPersistenceTests(unittest.TestCase):
 
     def test_sessions_are_scoped_to_plan_and_document(self):
         plan = self.plan_with_docs(self.alice, "doc-a", "doc-b")
-        other = self.plan_with_docs(self.alice, "doc-a")
+        other = self.plan_with_docs(self.alice, "doc-a", status="paused")
         created = store.create_sessions(self.alice, plan["plan_id"], [
             session("doc-a", "summary", reason="new_material", priority_snapshot=2.5),
             session("doc-b", "quiz", "2026-09-25T18:00:00", "2026-09-25T18:30:00", 30, artifact_id="quiz-1"),
@@ -199,7 +204,7 @@ class StudyPlanPersistenceTests(unittest.TestCase):
             )
 
         plan = self.plan_with_docs(self.alice, "doc-a")
-        other = self.plan_with_docs(self.alice, "doc-a")  # same document in a different plan: allowed
+        other = self.plan_with_docs(self.alice, "doc-a", status="paused")  # same document in a different plan: allowed
         now = "2026-09-24T00:00:00"
 
         def insert_material(plan_id, document_id):
@@ -289,7 +294,7 @@ class StudyPlanPersistenceTests(unittest.TestCase):
 
     def test_deleting_a_document_removes_it_from_every_plan(self):
         first = self.plan_with_docs(self.alice, "doc-a", "doc-b")
-        second = self.plan_with_docs(self.alice, "doc-a")
+        second = self.plan_with_docs(self.alice, "doc-a", status="archived")
         bobs = self.plan_with_docs(self.bob, "doc-a")
         store.create_session(self.alice, first["plan_id"], session("doc-a"))
         store.create_session(self.bob, bobs["plan_id"], session("doc-a"))

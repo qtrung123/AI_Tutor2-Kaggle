@@ -180,17 +180,23 @@ const weekEntries = () => window.innerWidth >= 1024
   // 5. Quiz completion adapts the plan that holds the document (and only that one): the suggested
   // Review + Quiz Retry wait in the review panel -- nothing is applied without Accept.
   P.adaptMode = "quiz"; P.adaptCalls = [];
-  await plannerAdaptAfterQuiz("mkt.pdf"); await sleep(400);
+  const qwenQuiz = {quiz_id: "q-mkt", document_id: "mkt.pdf", model_id: "qwen-2.5-7b"};
+  await plannerAdaptAfterQuiz("mkt.pdf", qwenQuiz); await sleep(400);
   out.quiz = {calls: P.adaptCalls.map((c) => c.trigger), confirms: P.adaptCalls.filter((c) => c.confirm).length,
     review: readPanel()};
   document.getElementById("adapt-keep")?.click(); await sleep(200);
   P.adaptCalls = [];
-  await plannerAdaptAfterQuiz("pbi.pdf"); await sleep(300);
+  await plannerAdaptAfterQuiz("pbi.pdf", {...qwenQuiz, quiz_id: "q-pbi", document_id: "pbi.pdf"}); await sleep(300);
   out.quiz.otherDocumentCalls = P.adaptCalls.length;
+  // Another model's quiz, or one without a recorded model, never adapts this (Qwen) plan.
+  await plannerAdaptAfterQuiz("mkt.pdf", {...qwenQuiz, model_id: "gemma3-12b"}); await sleep(300);
+  await plannerAdaptAfterQuiz("mkt.pdf", {quiz_id: "q-old", document_id: "mkt.pdf"}); await sleep(300);
+  await plannerAdaptAfterQuiz("mkt.pdf"); await sleep(300);
+  out.quiz.otherModelCalls = P.adaptCalls.length;
 
   // 6. Nothing fits: the learner is told, and no panel opens.
   P.adaptMode = "noroom"; P.adaptCalls = [];
-  await plannerAdaptAfterQuiz("mkt.pdf"); await sleep(400);
+  await plannerAdaptAfterQuiz("mkt.pdf", qwenQuiz); await sleep(400);
   out.noRoom = {toast: toast.textContent, panel: !!panel()};
   publish();
 })().catch((error) => { out.fatal = String(error && error.stack || error); publish(); });
@@ -268,12 +274,13 @@ class AdaptationUiAssertions:
 
     def test_quiz_completion_adapts_only_plans_holding_the_document(self):
         quiz = self.out["quiz"]
-        self.assertEqual(quiz["calls"], [{"kind": "quiz_completed", "document_id": "mkt.pdf"}])
+        self.assertEqual(quiz["calls"], [{"kind": "quiz_completed", "document_id": "mkt.pdf", "quiz_id": "q-mkt"}])
         self.assertEqual(quiz["confirms"], 0)   # suggestions only: never applied without Accept
         self.assertEqual([g["heading"] for g in quiz["review"]["groups"]], ["New sessions"])
         self.assertEqual([i["name"] for i in quiz["review"]["groups"][0]["items"]],
                          ["Review · Marketing", "Quiz retry · Marketing"])
         self.assertEqual(quiz["otherDocumentCalls"], 0)
+        self.assertEqual(quiz["otherModelCalls"], 0)
 
     def test_follow_ups_that_do_not_fit_are_explained(self):
         self.assertFalse(self.out["noRoom"]["panel"])

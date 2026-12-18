@@ -321,9 +321,54 @@ function plannerMaterialRow(doc, today) {
 
 async function plannerEnsurePlan() {
   if (!plannerPlan) {
-    plannerPlan = await plannerRequest(PLANNER_PLANS_API_URL, { method: "POST", body: { title: "My study plan" } });
+    // A new plan is for the selected model: it plans, adapts and opens its sessions with that
+    // model's work only, and keeps it even when the selected model changes later.
+    plannerPlan = await plannerRequest(PLANNER_PLANS_API_URL, { method: "POST", body: { title: "My study plan", model_id: viewModelId() } });
   }
   return plannerPlan;
+}
+
+// A plan created before plans recorded a model. Its confirmed sessions are kept and can still be
+// started, but it is never previewed, confirmed or adapted (that would mix every model's results):
+// the learner decides whether to replace it ("Start a new plan", which archives it -- nothing deleted).
+function plannerPlanIsLegacy(plan = plannerPlan) {
+  return Boolean(plan && !plan.model_id);
+}
+
+// The one model whose progress the planner shows: the plan's, or for an older plan the selected one.
+function plannerProgressModelId(plan = plannerPlan) {
+  return plan?.model_id || viewModelId();
+}
+
+// "Plan model: Qwen 2.5 7B" (or that an older plan has none) beside the week range.
+function plannerRenderPlanModel() {
+  if (!pcal.range) return;
+  let note = document.getElementById("planner-plan-model");
+  if (!note) {
+    note = document.createElement("span");
+    note.id = "planner-plan-model";
+    note.className = "planner-plan-model";
+    pcal.range.after(note);
+  }
+  note.hidden = !plannerPlan;
+  note.textContent = !plannerPlan ? ""
+    : plannerPlan.model_id ? `Plan model: ${modelLabel(plannerPlan.model_id)}`
+    : "Older plan without a model: its sessions are kept, but it is no longer adjusted automatically. Start a new plan to keep planning.";
+  note.classList.toggle("is-legacy", plannerPlanIsLegacy());
+}
+
+// A planned session opens with its plan's model. Selecting it never changes any plan or session.
+// A plan without a model (older) keeps the selected model. A plan model this page cannot use is
+// reported and the session is NOT opened: never silently with another model. Returns whether to open.
+function plannerUseSessionModel(modelId) {
+  if (!modelId || modelId === selectedModelId) return true;
+  if (!generationModels.some((model) => model.id === modelId)) {
+    showToast(`This plan uses ${modelLabel(modelId) || modelId}, which is not available right now. The session was not opened.`);
+    return false;
+  }
+  setSelectedModel(modelId);
+  showToast(`Opened with ${modelLabel(modelId)}, this plan's model`);
+  return true;
 }
 
 // Adds or removes one document as a plan material (state only; the caller re-renders). A material
@@ -888,11 +933,14 @@ async function plannerSessionAction(session, kind, button, group) {
     const url = kind === "step_done"
       ? `${PLANNER_SESSIONS_API_URL}/${encodeURIComponent(session.session_id)}/steps/${step}/complete`
       : `${PLANNER_SESSIONS_API_URL}/${encodeURIComponent(session.session_id)}/${kind}`;
-    const body = kind === "reschedule" || kind === "start" ? { utc_offset_minutes: plannerUtcOffsetMinutes() } : undefined;
+    // Start: the selected model is used only by an older plan without a model (the plan's own wins).
+    const body = kind === "start" ? { utc_offset_minutes: plannerUtcOffsetMinutes(), model_id: viewModelId() }
+      : kind === "reschedule" ? { utc_offset_minutes: plannerUtcOffsetMinutes() } : undefined;
     const result = await plannerRequest(url, { method: "POST", body });
     if (kind === "start") {
       Object.assign(session, result.session);
       plannerSessions.forEach((item) => { if (item.session_id === session.session_id) Object.assign(item, result.session); });
+      if (!plannerUseSessionModel(result.model_id)) return;
       plannerRememberQuizSession(session);
       if (!indexedDocuments.some((item) => item.id === session.document_id)) {
         showToast("This document is no longer available");
@@ -982,6 +1030,7 @@ function plannerAdaptationReason(message) {
 
 async function plannerAdapt(planId, trigger, { prefix = "", quietErrors = true } = {}) {
   if (!planId) return null;
+  if (planId === plannerPlan?.plan_id && plannerPlanIsLegacy()) return null;   // an older plan is not adapted
   if (plannerAdaptingPlans.has(planId)) return null;   // one adaptation per plan at a time
   plannerAdaptingPlans.add(planId);
   let result = null;
@@ -1031,14 +1080,19 @@ async function plannerRescheduleThroughAdaptation(session) {
   return Boolean(result && (result.applied || result.requires_confirmation));
 }
 
-async function plannerAdaptAfterQuiz(documentId) {
-  // A completed quiz can re-shape that document's upcoming practice in any active plan holding it.
+async function plannerAdaptAfterQuiz(documentId, quiz = null) {
+  // A completed quiz can re-shape that document's upcoming practice in the active plan holding it --
+  // only a plan of the quiz's own model, and only with the quiz itself (its id, so the server checks
+  // its model again). An older plan without a model is never adapted.
+  const quizModel = quiz?.model_id || quiz?.generation_model?.model_id;
+  if (!quiz?.quiz_id || !quizModel) return;
   try {
-    const plans = (await plannerRequest(PLANNER_PLANS_API_URL)).filter((plan) => plan.status === "active");
+    const plans = (await plannerRequest(PLANNER_PLANS_API_URL))
+      .filter((plan) => plan.status === "active" && plan.model_id === quizModel);
     for (const plan of plans) {
       const detail = await plannerRequest(`${PLANNER_PLANS_API_URL}/${encodeURIComponent(plan.plan_id)}`);
       if ((detail.materials || []).some((material) => material.document_id === documentId)) {
-        await plannerAdapt(plan.plan_id, { kind: "quiz_completed", document_id: documentId });
+        await plannerAdapt(plan.plan_id, { kind: "quiz_completed", document_id: documentId, quiz_id: quiz.quiz_id });
       }
     }
   } catch (error) {
@@ -1580,7 +1634,7 @@ function renderPlannerPlan() {
 async function loadPlannerPlanProgress(planId) {
   if (!plannerPlanProgress) return;
   try {
-    const progress = await plannerRequest(plannerPlanUrl(`/progress?utc_offset_minutes=${plannerUtcOffsetMinutes()}`));
+    const progress = await plannerRequest(plannerPlanUrl(`/progress?utc_offset_minutes=${plannerUtcOffsetMinutes()}&model_id=${encodeURIComponent(plannerProgressModelId())}`));
     if (plannerPlan?.plan_id !== planId) return;
     const performance = progress.current_quiz_performance;
     const quizText = performance.average_percentage == null
@@ -1612,7 +1666,7 @@ function plannerShiftPlanWeek(days) {
 
 async function plannerLoadLiveCandidates() {
   // What a confirmed plan still wants scheduled (draggable from the queue). Server-computed only.
-  if (!plannerPlan || !plannerHasLivePlan()) {
+  if (!plannerPlan || !plannerHasLivePlan() || plannerPlanIsLegacy()) {
     plannerLiveCandidates = [];
     return;
   }
@@ -1637,7 +1691,7 @@ function plannerHasLivePlan() {
 }
 
 function plannerReadyToPreview() {
-  return Boolean(plannerPlan && plannerMaterials.length && plannerAvailability.length && !plannerHasLivePlan());
+  return Boolean(plannerPlan && !plannerPlanIsLegacy() && plannerMaterials.length && plannerAvailability.length && !plannerHasLivePlan());
 }
 
 function pcalWeekDates() {
@@ -2003,16 +2057,20 @@ function pcalRenderMaterials() {
     if (pack) item.appendChild(pcalEl("span", "pcal-material-pack", pack));
     pcal.materials.appendChild(item);
   });
-  pcal.newPlan.hidden = !(plannerPlan && (plannerSessions.length || plannerHistorySessions.length));
+  // An older plan without a model can always be replaced -- only when the learner chooses to.
+  pcal.newPlan.hidden = !(plannerPlan && (plannerSessions.length || plannerHistorySessions.length || plannerPlanIsLegacy()));
 }
 
 async function plannerLoadDocStates() {
   const load = ++plannerDocStatesLoad;
   plannerDocStates = new Map();
   const ids = indexedDocuments.map((doc) => doc.id);
+  // One model's progress, never every model's mixed: the plan's (switching the selected model never
+  // changes what the plan shows), or the selected one for an older plan without a model.
+  const model = `&model_id=${encodeURIComponent(plannerProgressModelId())}`;
   await Promise.all(ids.map(async (id) => {
     try {
-      const state = await plannerRequest(`${PROGRESS_API_BASE_URL}/${encodeURIComponent(id)}?utc_offset_minutes=${plannerUtcOffsetMinutes()}`);
+      const state = await plannerRequest(`${PROGRESS_API_BASE_URL}/${encodeURIComponent(id)}?utc_offset_minutes=${plannerUtcOffsetMinutes()}${model}`);
       if (load === plannerDocStatesLoad && state?.learning) plannerDocStates.set(id, state);
     } catch (error) {
       // no state for this document: its details are simply not shown
@@ -2120,6 +2178,7 @@ function pcalRenderToolbar() {
   const startLabel = first.toLocaleDateString("en-US", { month: "short", day: "numeric" });
   const endLabel = last.toLocaleDateString("en-US", sameMonth ? { day: "numeric" } : { month: "short", day: "numeric" });
   pcal.range.textContent = `${startLabel} – ${endLabel}, ${last.getFullYear()}`;
+  plannerRenderPlanModel();
 
   const live = plannerHasLivePlan();
   let status = "";

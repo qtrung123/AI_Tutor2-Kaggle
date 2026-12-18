@@ -105,13 +105,13 @@ class StudyAdaptationApplyTests(PlannerDatabaseMixin, unittest.TestCase):
         other = self.session("summary", "2026-09-26T18:00:00", "2026-09-26T18:45:00", 45, document_id="stats")
         before = self.rows()
         # Two additions are "small", yet a quiz follow-up is never applied without the learner's confirm.
-        proposal = self.apply({"kind": "quiz_completed", "document_id": "mkt"}).json()
+        proposal = self.apply({"kind": "quiz_completed", "document_id": "mkt", "quiz_id": "q1"}).json()
         self.assertEqual((proposal["applied"], proposal["significance"], proposal["requires_confirmation"]),
                          (False, "small", True))
         self.assertEqual([(a["activity_type"], a["scheduled_start"]) for a in proposal["added"]],
                          [("review", "2026-09-24T18:00:00"), ("quiz_retry", "2026-09-25T18:00:00")])
         self.assertEqual(self.rows(), before)   # nothing persisted before confirmation
-        body = self.apply({"kind": "quiz_completed", "document_id": "mkt"}, confirm=True).json()
+        body = self.apply({"kind": "quiz_completed", "document_id": "mkt", "quiz_id": "q1"}, confirm=True).json()
         self.assertTrue(body["applied"])
         self.assertEqual((body["moved"], body["cancelled"]), ([], []))
         rows = self.rows()
@@ -124,15 +124,15 @@ class StudyAdaptationApplyTests(PlannerDatabaseMixin, unittest.TestCase):
     def test_a_passing_quiz_changes_nothing(self):
         self.high_score_plan()
         before = self.snapshot()
-        body = self.apply({"kind": "quiz_completed", "document_id": "mkt"}, confirm=True).json()
+        body = self.apply({"kind": "quiz_completed", "document_id": "mkt", "quiz_id": "q1"}, confirm=True).json()
         self.assertEqual((body["applied"], body["change_count"], body["requires_confirmation"]), (False, 0, False))
         self.assertEqual(self.snapshot(), before)
 
     def test_duplicate_apply_creates_no_extra_changes(self):
         self.low_score_plan()
-        self.assertTrue(self.apply({"kind": "quiz_completed", "document_id": "mkt"}, confirm=True).json()["applied"])
+        self.assertTrue(self.apply({"kind": "quiz_completed", "document_id": "mkt", "quiz_id": "q1"}, confirm=True).json()["applied"])
         before = self.snapshot()
-        again = self.apply({"kind": "quiz_completed", "document_id": "mkt"}, confirm=True).json()
+        again = self.apply({"kind": "quiz_completed", "document_id": "mkt", "quiz_id": "q1"}, confirm=True).json()
         self.assertEqual((again["applied"], again["change_count"]), (False, 0))   # review + retry already planned
         self.assertEqual(self.snapshot(), before)
 
@@ -221,7 +221,7 @@ class StudyAdaptationApplyTests(PlannerDatabaseMixin, unittest.TestCase):
             return result
 
         with patch.object(study_plan_api_service, "_compute_adaptation", side_effect=compute_then_change):
-            response = self.apply({"kind": "quiz_completed", "document_id": "mkt"}, confirm=True)
+            response = self.apply({"kind": "quiz_completed", "document_id": "mkt", "quiz_id": "q1"}, confirm=True)
         self.assertEqual((response.status_code, response.json()["detail"]["code"]), (409, "stale_plan"))
         # Zero partial writes: no review or retry inserted.
         self.assertEqual({s["status"] for s in self.rows().values()}, {"completed", "scheduled"})

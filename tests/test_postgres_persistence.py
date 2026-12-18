@@ -243,6 +243,38 @@ class PersistenceScenarios:
                 initialize()
         self.assert_everything_readable(saved)
 
+    def test_plan_models_one_active_plan_per_document_and_no_overlaps(self):
+        owner = auth_store.create_user("Learner", "planner@example.com", PASSWORD)["id"]
+        self.assertEqual(study_planner_store.create_plan(owner, "New plan", status="paused")["model_id"], "qwen-2.5-7b")
+        legacy = study_planner_store.create_plan(owner, "Old plan", status="paused")
+        with study_planner_store._connect() as connection:                         # a row saved before plans had a model
+            connection.execute("UPDATE study_plans SET model_id=NULL WHERE plan_id=?", (legacy["plan_id"],))
+        qwen = study_planner_store.create_plan(owner, "Qwen plan", model_id="qwen-2.5-7b")
+        study_planner_store.add_material(owner, qwen["plan_id"], DOC)
+        gemma = study_planner_store.create_plan(owner, "Gemma plan", model_id="gemma3-12b")
+        with self.assertRaises(study_planner_store.ActivePlanConflictError):          # one active plan per document
+            study_planner_store.add_material(owner, gemma["plan_id"], DOC)
+        study_planner_store.add_material(owner, gemma["plan_id"], "other-doc")
+        window = {"activity_type": "summary", "duration_minutes": 60, "reason": "new_material"}
+        study_planner_store.confirm_plan_sessions(owner, qwen["plan_id"], [
+            {**window, "document_id": DOC, "scheduled_start": "2026-11-02T18:00:00", "scheduled_end": "2026-11-02T19:00:00"}])
+        with self.assertRaises(study_planner_store.ScheduleOverlapError):             # never overlapping time
+            study_planner_store.confirm_plan_sessions(owner, gemma["plan_id"], [
+                {**window, "document_id": "other-doc", "scheduled_start": "2026-11-02T18:30:00", "scheduled_end": "2026-11-02T19:30:00"}])
+        self.assertEqual(study_planner_store.list_sessions(owner, plan_id=gemma["plan_id"]), [])
+        study_planner_store.update_plan(owner, qwen["plan_id"], {"status": "archived"})
+        study_planner_store.add_material(owner, gemma["plan_id"], DOC)
+        with self.assertRaises(study_planner_store.ActivePlanConflictError):          # re-activating would duplicate
+            study_planner_store.update_plan(owner, qwen["plan_id"], {"status": "active"})
+
+        self.restart_backend()
+        study_planner_store.initialize_study_planner_store()
+        plans = {plan["plan_id"]: plan for plan in study_planner_store.list_plans(owner)}
+        self.assertIsNone(plans[legacy["plan_id"]]["model_id"])
+        self.assertEqual((plans[qwen["plan_id"]]["model_id"], plans[qwen["plan_id"]]["status"]), ("qwen-2.5-7b", "archived"))
+        self.assertEqual(plans[gemma["plan_id"]]["model_id"], "gemma3-12b")
+        self.assertEqual(len(study_planner_store.list_sessions(owner, plan_id=qwen["plan_id"])), 1)   # confirmed session kept
+
 
 class SQLitePersistenceTests(PersistenceScenarios, unittest.TestCase):
     def connect_backend(self):

@@ -54,6 +54,7 @@ class QuizScenarioTests(PlannerDatabaseMixin, unittest.TestCase):
         return patch.object(study_planner_store, "utc_now_iso", return_value=stamp)
 
     def take_quiz(self, score):
+        self.quiz_id = f"q{score}"
         self.add_quiz(self.alice, "mkt", f"q{score}")
         self.add_attempt(self.alice, "mkt", f"q{score}", score=score, answered=10, completed=True, completed_at=QUIZ_AT)
 
@@ -68,7 +69,7 @@ class QuizScenarioTests(PlannerDatabaseMixin, unittest.TestCase):
 
     def after_quiz(self, confirm=False):
         response = self.client.post(f"{self.base}/adaptation/apply", json={
-            "trigger": {"kind": "quiz_completed", "document_id": "mkt"}, "utc_offset_minutes": 0,
+            "trigger": {"kind": "quiz_completed", "document_id": "mkt", "quiz_id": self.quiz_id}, "utc_offset_minutes": 0,
             "local_now": NOW, "confirm": confirm})
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()

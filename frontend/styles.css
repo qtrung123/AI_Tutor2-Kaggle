@@ -2869,6 +2869,8 @@ body[data-page="session"] .session-header h2, body[data-page="session"] .breadcr
 .pcal-toolbar-row{display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:nowrap}
 .pcal-nav{display:flex;gap:0}
 .pcal-range{margin:0 6px 0 2px;font-size:var(--ds-text-xl);font-weight:500;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.planner-plan-model{font-size:var(--ds-text-sm);color:var(--ds-text-muted,#6b7280);white-space:nowrap;margin-right:6px}
+.planner-plan-model.is-legacy{white-space:normal;color:#92400e}
 .pcal-view-switch{flex:none;display:inline-flex;padding:2px;border:1px solid var(--session-line);border-radius:var(--ds-radius);background:var(--pcal-line-soft)}
 .pcal-view-option{border:0;border-radius:var(--ds-radius);background:transparent;padding:4px 12px;font-size:var(--ds-text-sm);font-weight:var(--ds-weight-semibold);color:var(--pcal-ink-2);cursor:pointer}
 .pcal-view-option[aria-pressed="true"]{background:#fff;color:var(--ink);box-shadow:0 1px 2px rgba(20,24,60,.12)}

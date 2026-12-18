@@ -435,14 +435,22 @@ class StudyPlanApiTests(PlannerDatabaseMixin, unittest.TestCase):
         self.assertEqual(self.confirm(old["plan_id"]).status_code, 201)
         old_sessions = study_planner_store.list_sessions(self.alice, plan_id=old["plan_id"])
 
-        # While the old plan is active its future sessions are real commitments.
-        new = self.replan()
-        blocked = self.preview(new["plan_id"]).json()
-        self.assertLess(blocked["capacity"]["schedulable_minutes"], fresh["capacity"]["schedulable_minutes"])
-        self.assertFalse(set(self.slots(blocked)) & set(self.slots(fresh)))
+        # While the old plan is active, its documents cannot be in another active plan (one active
+        # plan per document), and its future sessions are real commitments for any other plan.
+        new = self.create_plan(title="Next plan")
+        self.assertEqual(self.add(new["plan_id"], "mkt", deadline="2026-10-01").status_code, 409)
+        other = self.create_plan(title="Other document")
+        self.add(other["plan_id"], "pbi", deadline="2026-10-01")
+        taken = {(s["scheduled_start"], s["scheduled_end"]) for s in old_sessions}
+        blocked = self.preview(other["plan_id"]).json()
+        self.assertTrue(blocked["sessions"])
+        self.assertFalse(taken & {(s["scheduled_start"], s["scheduled_end"]) for s in blocked["sessions"]})
+        self.client.delete(f"/api/planner/plans/{other['plan_id']}")
 
-        # "Start a new plan" archives it: the same availability is fully usable again.
+        # "Start a new plan" archives it: the same documents and availability are fully usable again.
         self.assertEqual(self.client.patch(f"/api/planner/plans/{old['plan_id']}", json={"status": "archived"}).status_code, 200)
+        self.add(new["plan_id"], "mkt", deadline="2026-10-01")
+        self.add(new["plan_id"], "stats", deadline="2026-10-05")
         unblocked = self.preview(new["plan_id"]).json()
         self.assertEqual(self.slots(unblocked), self.slots(fresh))
         self.assertEqual(unblocked["capacity"], fresh["capacity"])
@@ -484,13 +492,17 @@ class StudyPlanApiTests(PlannerDatabaseMixin, unittest.TestCase):
         self.confirm(old["plan_id"])
         self.client.patch(f"/api/planner/plans/{old['plan_id']}", json={"status": "archived"})
         self.assertEqual(self.slots(self.preview(self.replan()["plan_id"]).json()), self.slots(alice_fresh))
+        # Bob's own document is in his active plan: a second active plan of his cannot take it ...
 
         # Bob's active plan still blocks Bob, and his sessions are untouched by Alice's archive.
         self.assertEqual([s["session_id"] for s in study_planner_store.list_busy_sessions(self.bob)],
                          [s["session_id"] for s in bob_confirmed])
         self.assertTrue(all(s["status"] == "scheduled" for s in study_planner_store.list_sessions(self.bob)))
         bob_next = self.create_plan(bob, title="Bob next")
-        self.add(bob_next["plan_id"], "bob-doc", client=bob)
+        self.assertEqual(self.add(bob_next["plan_id"], "bob-doc", client=bob).status_code, 409)
+        # ... and a plan over another of his documents never takes the time his active plan holds.
+        self.add_document(self.bob, "bob-doc-2", "More notes")
+        self.add(bob_next["plan_id"], "bob-doc-2", client=bob)
         bob_preview = self.preview(bob_next["plan_id"], client=bob).json()
         taken = {(s["scheduled_start"], s["scheduled_end"]) for s in bob_confirmed}
         self.assertFalse(taken & {(s["scheduled_start"], s["scheduled_end"]) for s in bob_preview["sessions"]})

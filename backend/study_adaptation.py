@@ -66,6 +66,7 @@ class AdaptationTrigger:
     kind: str
     document_id: str | None = None   # quiz_completed / deadline_changed (materials_added: optional filter)
     session_id: str | None = None    # session_missed / session_skipped
+    quiz_id: str | None = None       # quiz_completed: the quiz just finished (checked against the plan's model)
 
     def __post_init__(self):
         if self.kind not in TRIGGER_KINDS:

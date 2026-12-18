@@ -65,7 +65,7 @@ class StudyAdaptationApiTests(PlannerDatabaseMixin, unittest.TestCase):
         self.add_quiz(self.alice, "mkt", "q1")
         self.add_attempt(self.alice, "mkt", "q1", score=3, answered=10, completed=True,
                          completed_at="2026-09-24T10:00:00+00:00")
-        body = self.preview({"kind": "quiz_completed", "document_id": "mkt"}).json()
+        body = self.preview({"kind": "quiz_completed", "document_id": "mkt", "quiz_id": "q1"}).json()
         # 30% (< 60%): only the missing Review, then the Quiz Retry -- nothing else is planned.
         self.assertEqual([(a["activity_type"], a["reason_code"], a["duration_minutes"]) for a in body["added"]],
                          [("review", "low_quiz_score", 30), ("quiz_retry", "low_quiz_score", 30)])
@@ -87,7 +87,7 @@ class StudyAdaptationApiTests(PlannerDatabaseMixin, unittest.TestCase):
         self.assertEqual(self.preview({"kind": "quiz_completed", "document_id": "mkt"},
                                       plan_id=bob_plan["plan_id"], client=bob).status_code, 404)
         # ...nor Alice at another of her plans' sessions.
-        other = study_planner_store.create_plan(self.alice, "Other")
+        other = study_planner_store.create_plan(self.alice, "Other", status="paused")   # mkt's one active plan is self.plan
         study_planner_store.add_material(self.alice, other["plan_id"], "mkt")
         foreign = self.session("quiz", "2026-09-24T08:00:00", "2026-09-24T08:30:00", 30, plan_id=other["plan_id"])
         self.assertEqual(self.preview({"kind": "session_missed", "session_id": foreign["session_id"]}).status_code, 404)

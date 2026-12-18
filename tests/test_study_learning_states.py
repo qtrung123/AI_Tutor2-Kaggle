@@ -314,7 +314,7 @@ class AdaptationApiTests(PlannerDatabaseMixin, unittest.TestCase):
         self.add_attempt(self.alice, "mkt", "q1", score=5, answered=10, completed=True,
                          completed_at="2026-09-24T04:00:00+00:00")
         body = self.client.post(f"/api/planner/plans/{self.plan['plan_id']}/adaptation/preview", json={
-            "trigger": {"kind": "quiz_completed", "document_id": "mkt"}, "utc_offset_minutes": 0,
+            "trigger": {"kind": "quiz_completed", "document_id": "mkt", "quiz_id": "q1"}, "utc_offset_minutes": 0,
             "local_now": "2026-09-24T12:00:00"}).json()
         self.assertEqual([(a["activity_type"], a["duration_minutes"]) for a in body["added"]],
                          [("review", 30), ("quiz_retry", 30)])   # only the missing Review and Quiz Retry

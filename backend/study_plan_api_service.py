@@ -13,7 +13,9 @@ from backend.document_study_state import get_document_study_state
 from backend.flashcard_quiz_service import is_flashcard_quiz
 from backend.quiz_store import get_quiz_by_id
 from backend.indexed_document_store import list_indexed_documents
-from backend.model_registry import view_model_id
+from backend.model_registry import generation_model_label, resolve_generation_model, view_model_id
+from config import DEFAULT_GENERATION_MODEL
+from backend.quiz_store import get_quiz_models
 from backend import study_preferences
 from backend.study_scheduler import DEFAULT_CONFIG, deadline_risks, find_next_slot, plan_schedule
 from backend.study_session_duration import SessionDurationError, validate_new_session_minutes
@@ -112,9 +114,19 @@ def get_plan_detail(owner_id: str, plan_id: str) -> dict:
     return {**plan, "materials": list_plan_materials(owner_id, plan_id)}
 
 
+def create_plan(owner_id: str, title: str, model_id: str | None = None) -> dict:
+    """A new plan for the learner's selected model (`model_id`, a registered public id; 400 when
+    unknown). It plans, adapts and opens its sessions with that model's work only. The model is
+    fixed for the plan's life: switching the selected model later never changes the plan."""
+    return study_planner_store.create_plan(owner_id, title, model_id=view_model_id(model_id))
+
+
 def update_plan(owner_id: str, plan_id: str, changes: dict) -> dict:
     _require_plan(owner_id, plan_id)
-    plan = study_planner_store.update_plan(owner_id, plan_id, changes)
+    try:
+        plan = study_planner_store.update_plan(owner_id, plan_id, changes)
+    except study_planner_store.ActivePlanConflictError as error:
+        raise PlanConflictError(str(error)) from error
     if "status" in changes:   # an archived plan's future sessions leave the calendar
         google_calendar_sync.after_planner_change(owner_id)
     return plan
@@ -144,7 +156,7 @@ def add_plan_material(owner_id: str, plan_id: str, document_id: str, deadline: s
     except ValueError as error:
         if str(error) == "Document not found.":
             raise PlanNotFoundError(str(error)) from error
-        if "already part of the study plan" in str(error):
+        if "already part of the study plan" in str(error) or isinstance(error, study_planner_store.ActivePlanConflictError):
             raise PlanConflictError(str(error)) from error
         raise
     return _with_titles(owner_id, [material])[0]
@@ -232,7 +244,7 @@ def _schedule_plan(owner_id: str, plan_id: str, utc_offset_minutes: int, local_n
         )
 
     availability, calendar_warnings = _effective_availability(owner_id, local_now, offset)
-    context = study_planner_service.build_scheduling_context(owner_id, plan_id, now=local_now, utc_offset=offset,
+    context = _scheduling_context(owner_id, plan_id, now=local_now, utc_offset=offset,
                                                              availability=availability)
     # The learner's Study Preferences (daily target, break, durations) shape the plan.
     result, entries, applied, rejected = study_placement.apply_placements(
@@ -366,6 +378,8 @@ def confirm_plan(owner_id: str, plan_id: str, utc_offset_minutes: int, local_now
         saved = study_planner_store.confirm_plan_sessions(owner_id, plan_id, records, reason="confirm")
     except study_planner_store.PlanAlreadyConfirmedError as error:
         raise PlanConflictError("This plan is already confirmed.") from error
+    except study_planner_store.ScheduleOverlapError as error:
+        raise SessionConflictError("schedule_overlap", str(error)) from error
     return _with_calendar_sync(owner_id, {
         "plan_id": plan_id,
         "persisted": True,
@@ -403,7 +417,7 @@ ACTIVITY_TOOLS = {"summary": "summary", "flashcards": "flashcards", "quiz": "qui
                   "written_quiz": "quiz"}
 
 
-def _session_tool(owner_id: str, session: dict) -> tuple[str, bool, str | None]:
+def _session_tool(owner_id: str, session: dict, model_id: str | None) -> tuple[str, bool, str | None]:
     """(tool, artifact_available, prerequisite) for a session. review prefers the flashcards
     (a review of the key points), then the summary, then a quiz the learner already has; with
     none of them it opens Flashcards, whose empty state offers to create the set.
@@ -411,8 +425,8 @@ def _session_tool(owner_id: str, session: dict) -> tuple[str, bool, str | None]:
     A quiz session without any quiz yet opens the Quiz tab's unified Create Quiz flow; a new quiz is
     built from the document's flashcards, so without them prerequisite="flashcards" (the Create Quiz
     sheet then says "Create Flashcards first" and links to the Flashcards tab). Nothing is generated
-    here."""
-    state = get_document_study_state(owner_id, session["document_id"])
+    here. What exists is `model_id`'s work only (the model the session opens with)."""
+    state = get_document_study_state(owner_id, session["document_id"], model_id=model_id)
     has_summary = bool(state and state.summary.available)
     has_cards = bool(state and state.flashcards.available and state.flashcards.card_count)
     has_quiz = bool(state and state.quiz.quiz_count)
@@ -429,6 +443,29 @@ def _session_tool(owner_id: str, session: dict) -> tuple[str, bool, str | None]:
     available = {"summary": has_summary, "flashcards": has_cards, "quiz": has_quiz}[tool]
     prerequisite = "flashcards" if tool == "quiz" and not available and not has_cards else None
     return tool, available, prerequisite
+
+
+def _plan_model(owner_id: str, plan_id: str) -> str | None:
+    """The plan's model (None: a plan created before plans had a model)."""
+    return (study_planner_store.get_plan(owner_id, plan_id) or {}).get("model_id")
+
+
+def _scheduling_context(owner_id: str, plan_id: str, **options):
+    """The plan's scheduling context. A plan without a model (older) is never planned or adapted:
+    HTTP 400 plan_model_required, nothing changed; its sessions are kept and stay usable."""
+    try:
+        return study_planner_service.build_scheduling_context(owner_id, plan_id, **options)
+    except study_planner_service.PlanModelRequiredError as error:
+        raise PlanValidationError("plan_model_required", str(error), plan_id=plan_id) from error
+
+
+def _model_offered(model_id: str) -> bool:
+    """Whether this deployment can work with `model_id` now (an allowed, enabled generation model)."""
+    try:
+        resolve_generation_model(model_id)
+    except ValueError:
+        return False
+    return True
 
 
 def _written_quiz_artifact(owner_id: str, session: dict) -> str | None:
@@ -470,17 +507,30 @@ def _current_step_session(session: dict) -> tuple[dict, int | None]:
     return {**session, "activity_type": step["activity_type"], "artifact_id": artifact}, index
 
 
-def start_session(owner_id: str, session_id: str, utc_offset_minutes: int, local_now: str | None = None) -> dict:
+def start_session(owner_id: str, session_id: str, utc_offset_minutes: int, local_now: str | None = None,
+                  selected_model_id: str | None = None) -> dict:
     """Start (or resume) one session and say which tool to open for it. A scheduled session whose
     time is over on the learner's clock (scheduled_end <= local now -- the same boundary the page
     uses for "Session not completed") is missed: it can be rescheduled or skipped, not started.
     Resuming an in-progress session is unaffected. A combined session opens the existing tool of its
-    current step (`current_step`); nothing is ever generated here."""
+    current step (`current_step`); nothing is ever generated here.
+
+    The session opens with its plan's model. When this deployment does not offer that model the
+    session is NOT started (409 model_unavailable): it never silently opens with another model. A
+    plan without a model (older) opens with `selected_model_id` (else the default model)."""
     now = _parse_local_now(local_now, _validate_utc_offset(utc_offset_minutes))
+    selected_model_id = view_model_id(selected_model_id)
     current = study_planner_store.get_session(owner_id, session_id)
     if current and current["status"] == "scheduled" and current["scheduled_end"] <= now.isoformat():
         raise SessionConflictError("session_missed", "This session's time has passed. Reschedule it instead.",
                                    status=current["status"])
+    plan_model = _plan_model(owner_id, current["plan_id"]) if current else None
+    if plan_model and not _model_offered(plan_model):
+        raise SessionConflictError(
+            "model_unavailable",
+            f"This plan uses {generation_model_label(plan_model)}, which is not available right now. "
+            "The session was not started.", model_id=plan_model, status=current["status"])
+    tool_model = plan_model or selected_model_id or DEFAULT_GENERATION_MODEL
     session, started = _transition(owner_id, session_id, "start")
     prerequisite = None
     current, step_index = _current_step_session(session)
@@ -489,10 +539,12 @@ def start_session(owner_id: str, session_id: str, utc_offset_minutes: int, local
         if _written_quiz_artifact(owner_id, current):
             tool, artifact_available = "quiz", True
         else:
-            tool, artifact_available, _ = _session_tool(owner_id, {**current, "activity_type": "flashcards"})
+            tool, artifact_available, _ = _session_tool(owner_id, {**current, "activity_type": "flashcards"}, tool_model)
     else:
-        tool, artifact_available, prerequisite = _session_tool(owner_id, current)
+        tool, artifact_available, prerequisite = _session_tool(owner_id, current, tool_model)
+    # The client opens the session with the plan's model (None: keep the selected one -- an older plan).
     return _with_calendar_sync(owner_id, {"session": _saved_session(session, _document_titles(owner_id)), "started": started,
+                                          "model_id": _plan_model(owner_id, session["plan_id"]),
                                           "tool": tool, "artifact_available": artifact_available,
                                           "prerequisite": prerequisite, "current_step": step_index,
                                           "step_activity_type": current["activity_type"] if step_index is not None else None,
@@ -535,6 +587,13 @@ def complete_quiz_from_attempt(owner_id: str, document_id: str, attempt: dict, *
         if len(candidates) != 1:
             return None
         session_id = candidates[0]
+    # A session of a plan with a model is completed only by a quiz that model generated: another
+    # model's (or an unknown-model) quiz never completes it. Both models are fixed once recorded.
+    planned = study_planner_store.get_session(owner_id, session_id)
+    plan_model = _plan_model(owner_id, planned["plan_id"]) if planned else None
+    if plan_model and get_quiz_models([attempt["quiz_id"]], owner_id).get(attempt["quiz_id"]) != plan_model:
+        return {"status": "not_applied", "session_id": session_id, "code": "quiz_model_mismatch",
+                "message": f"This quiz was not made with {generation_model_label(plan_model)}, the model of this study plan."}
     try:
         session, changed, step_index = study_planner_store.complete_quiz_activity(
             owner_id, session_id, document_id=document_id, quiz_id=attempt["quiz_id"],
@@ -654,8 +713,8 @@ def _live_context(owner_id: str, plan_id: str, utc_offset_minutes: int, local_no
     offset = _validate_utc_offset(utc_offset_minutes)
     now = _parse_local_now(local_now, offset)
     availability, _ = _effective_availability(owner_id, now, offset)
-    context = study_planner_service.build_scheduling_context(owner_id, plan_id, now=now, utc_offset=offset,
-                                                             availability=availability)
+    # A plan without a model (older) is never adapted: 400 plan_model_required, nothing written.
+    context = _scheduling_context(owner_id, plan_id, now=now, utc_offset=offset, availability=availability)
     return now, context, study_planner_store.list_sessions(owner_id, plan_id=plan_id)
 
 
@@ -729,14 +788,28 @@ def _compute_adaptation(owner_id: str, plan_id: str, trigger: dict, utc_offset_m
     except (TypeError, ValueError) as error:
         raise PlanValidationError("invalid_trigger", str(error)) from error
     availability, _ = _effective_availability(owner_id, now, offset)
-    context = study_planner_service.build_scheduling_context(owner_id, plan_id, now=now, utc_offset=offset,
-                                                             availability=availability)
+    # A plan without a model (older) is never adapted: 400 plan_model_required, nothing written.
+    context = _scheduling_context(owner_id, plan_id, now=now, utc_offset=offset, availability=availability)
     plan_sessions = study_planner_store.list_sessions(owner_id, plan_id=plan_id)
     # Exact plan isolation: a trigger may only name this plan's own documents and sessions.
     if parsed.document_id and parsed.document_id not in {m.document_id for m in context.materials}:
         raise PlanNotFoundError("That document is not part of this study plan.")
     if parsed.session_id and parsed.session_id not in {s["session_id"] for s in plan_sessions}:
         raise PlanNotFoundError("That session is not part of this study plan.")
+    if parsed.kind == "quiz_completed":
+        # Quiz-driven adaptation needs the quiz itself, attributed to this plan's model: without a
+        # quiz_id the result could be any model's, so it is refused (400), nothing changed.
+        if not parsed.quiz_id:
+            raise PlanValidationError("invalid_trigger", "quiz_completed needs the completed quiz's quiz_id.")
+        quiz = get_quiz_by_id(parsed.quiz_id, owner_id)
+        if not quiz or quiz.get("document_id") != parsed.document_id or quiz.get("model_id") != plan["model_id"]:
+            # Another model's (or an unknown-model) quiz: this plan does not adapt to it.
+            label = generation_model_label(plan["model_id"])
+            return study_adaptation.AdaptationResult(
+                trigger=parsed, added=(), moved=(), cancelled=(), unchanged_count=len(plan_sessions), warnings=(),
+                significance="small",
+                reasons=(f"This quiz was not made with {label}, the model of this study plan, so the plan is unchanged.",),
+            ), now, plan_sessions
     try:
         result = study_adaptation.propose_adaptation(study_adaptation.AdaptationContext(
             trigger=parsed, now=now, utc_offset=offset, materials=context.materials,
@@ -825,10 +898,12 @@ def document_progress_many(owner_id: str, document_ids: list[str], utc_offset_mi
     return result
 
 
-def plan_progress(owner_id: str, plan_id: str, utc_offset_minutes: int, local_now: str | None = None) -> dict:
-    """Read-only aggregate progress for one owned plan (Phase 6A)."""
+def plan_progress(owner_id: str, plan_id: str, utc_offset_minutes: int, local_now: str | None = None,
+                  model_id: str | None = None) -> dict:
+    """Read-only aggregate progress for one owned plan (Phase 6A): the plan's model's; `model_id`
+    (the learner's selected model) only for a plan without one."""
     now = _parse_local_now(local_now, _validate_utc_offset(utc_offset_minutes))
-    progress = study_progress.plan_progress(owner_id, plan_id, now)
+    progress = study_progress.plan_progress(owner_id, plan_id, now, view_model_id(model_id))
     if progress is None:
         raise PlanNotFoundError("Study plan not found.")
     return progress

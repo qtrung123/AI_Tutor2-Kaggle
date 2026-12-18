@@ -19,8 +19,10 @@ router = APIRouter()
 
 # Study Planner v2 (document-centric). extra="forbid": unknown fields such as topic_id are rejected.
 class StudyPlanV2CreateRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", protected_namespaces=())
     title: str = Field(min_length=1, max_length=200)
+    # The learner's selected model: the plan plans, adapts and opens its sessions with it.
+    model_id: Optional[str] = None
 
 
 class StudyPlanV2UpdateRequest(BaseModel):
@@ -53,6 +55,7 @@ class AdaptationTriggerRequest(BaseModel):
     kind: str
     document_id: Optional[str] = None
     session_id: Optional[str] = None
+    quiz_id: Optional[str] = None
 
 
 class PlanAdaptationRequest(BaseModel):
@@ -134,7 +137,7 @@ def planner_v2_list_plans(current_user: dict = Depends(require_current_user)) ->
 @router.post("/api/planner/plans", status_code=201)
 def planner_v2_create_plan(request: StudyPlanV2CreateRequest, current_user: dict = Depends(require_current_user)) -> dict:
     try:
-        return study_planner_store.create_plan(current_user["id"], request.title)
+        return study_plan_api_service.create_plan(current_user["id"], request.title, request.model_id)
     except _PLAN_V2_ERRORS as error:
         raise _plan_v2_error(error) from error
 
@@ -257,12 +260,18 @@ def _session_action(action, *args) -> dict:
         raise _plan_v2_error(error) from error
 
 
+class SessionStartRequest(PlanPreviewRequest):
+    model_config = ConfigDict(extra="forbid", protected_namespaces=())
+    # The learner's selected model: used only by a plan without a model (older); a plan's own model wins.
+    model_id: Optional[str] = None
+
+
 @router.post("/api/planner/sessions/{session_id}/start")
-def planner_v2_start_session(session_id: str, request: PlanPreviewRequest,
+def planner_v2_start_session(session_id: str, request: SessionStartRequest,
                              current_user: dict = Depends(require_current_user)) -> dict:
     # The learner's offset (as for reschedule/preview): a session whose time has passed is missed, not startable.
     return _session_action(study_plan_api_service.start_session, current_user["id"], session_id,
-                           request.utc_offset_minutes, request.local_now)
+                           request.utc_offset_minutes, request.local_now, request.model_id)
 
 
 @router.post("/api/planner/sessions/{session_id}/complete")
@@ -367,10 +376,10 @@ def progress_document(document_id: str, utc_offset_minutes: int, local_now: Opti
 
 @router.get("/api/planner/plans/{plan_id}/progress")
 def planner_v2_plan_progress(plan_id: str, utc_offset_minutes: int, local_now: Optional[str] = None,
-                             current_user: dict = Depends(require_current_user)) -> dict:
+                             current_user: dict = Depends(require_current_user), model_id: Optional[str] = None) -> dict:
     """Aggregate plan progress: sessions and minutes done vs planned, current quiz performance."""
     try:
-        return study_plan_api_service.plan_progress(current_user["id"], plan_id, utc_offset_minutes, local_now)
+        return study_plan_api_service.plan_progress(current_user["id"], plan_id, utc_offset_minutes, local_now, model_id)
     except _PLAN_V2_ERRORS as error:
         raise _plan_v2_error(error) from error
 

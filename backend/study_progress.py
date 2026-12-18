@@ -14,6 +14,7 @@ from datetime import datetime
 
 from backend import quiz_store, study_planner_store
 from backend.document_study_state import get_document_study_state
+from config import DEFAULT_GENERATION_MODEL
 
 LEARNING_LABELS = {
     "new": "Not started", "learning": "Learning", "needs_review": "Needs review",
@@ -141,16 +142,19 @@ def document_progress(owner_id: str, document_id: str, now_local: datetime, mode
     }
 
 
-def plan_progress(owner_id: str, plan_id: str, now_local: datetime) -> dict | None:
-    """Aggregate progress for one of the owner's plans, or None when it is not theirs."""
+def plan_progress(owner_id: str, plan_id: str, now_local: datetime, view_model_id: str | None = None) -> dict | None:
+    """Aggregate progress for one of the owner's plans, or None when it is not theirs. The plan's
+    model's progress; for a plan without a model (older), `view_model_id`'s (the learner's selected
+    model, else the default one) -- never every model's results mixed together."""
     plan = study_planner_store.get_plan(owner_id, plan_id)
     if not plan:
         return None
+    progress_model = plan.get("model_id") or view_model_id or DEFAULT_GENERATION_MODEL
     sessions = study_planner_store.list_sessions(owner_id, plan_id=plan_id)
     now_iso = now_local.isoformat()
     documents, latest = [], {}
     for material in study_planner_store.list_materials(owner_id, plan_id):
-        state = get_document_study_state(owner_id, material["document_id"], plan_id=plan_id)
+        state = get_document_study_state(owner_id, material["document_id"], plan_id=plan_id, model_id=progress_model)
         if state is None:
             continue   # the document was deleted; nothing to report
         result = state.quiz.latest_completed
@@ -163,5 +167,5 @@ def plan_progress(owner_id: str, plan_id: str, now_local: datetime) -> dict | No
             **_session_totals(mine, now_iso),
         })
     totals = _session_totals(sessions, now_iso)
-    return {"plan_id": plan_id, "title": plan["title"], "status": plan["status"], **totals,
+    return {"plan_id": plan_id, "title": plan["title"], "status": plan["status"], "model_id": plan.get("model_id"), "progress_model_id": progress_model, **totals,
             "current_quiz_performance": current_quiz_performance(latest), "documents": documents}

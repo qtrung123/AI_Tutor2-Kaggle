@@ -362,7 +362,7 @@ class TimezoneTests(unittest.TestCase):
         self.assertEqual(results, [date(2026, 9, 28)] * 3)  # neutral UTC calendar, whatever the server zone
 
     def test_scheduling_context_offset_is_explicit_only(self):
-        with patch("backend.study_planner_service.datetime", fake_server_timezone(7)),                 patch.object(study_planner_store, "get_plan", return_value={"plan_id": "p"}),                 patch.object(study_planner_store, "list_materials", return_value=[]),                 patch.object(study_planner_store, "list_availability", return_value=[]),                 patch.object(study_planner_store, "list_sessions", return_value=[]):
+        with patch("backend.study_planner_service.datetime", fake_server_timezone(7)),                 patch.object(study_planner_store, "get_plan", return_value={"plan_id": "p", "model_id": "qwen-2.5-7b"}),                 patch.object(study_planner_store, "list_materials", return_value=[]),                 patch.object(study_planner_store, "list_availability", return_value=[]),                 patch.object(study_planner_store, "list_sessions", return_value=[]):
             implicit = study_planner_service.build_scheduling_context("u", "p", now=MONDAY)
             explicit = study_planner_service.build_scheduling_context("u", "p", now=MONDAY,
                                                                       utc_offset=timedelta(hours=-5))

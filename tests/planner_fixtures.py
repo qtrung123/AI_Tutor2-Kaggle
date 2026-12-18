@@ -12,6 +12,11 @@ from backend.summary_service import SUMMARY_VERSION
 HASH = "hash-1"
 
 
+# Study work is made by the default model, the model a plan gets when none is chosen: plans only
+# ever count their own model's work.
+DEFAULT_MODEL = "qwen-2.5-7b"
+
+
 class PlannerDatabaseMixin:
     def start_planner_database(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -52,22 +57,22 @@ class PlannerDatabaseMixin:
     def add_summary(self, owner, document_id):
         summary_store.save_summary({
             "owner_id": owner, "document_id": document_id, "document_hash": HASH,
-            "summary_version": SUMMARY_VERSION, "model_id": "m1", "runtime_model": "r1",
+            "summary_version": SUMMARY_VERSION, "model_id": DEFAULT_MODEL, "runtime_model": "r1",
         }, [], {}, {})
 
     def add_flashcards(self, owner, document_id, count):
         return flashcard_store.save_flashcards({
             "owner_id": owner, "document_id": document_id, "document_hash": HASH,
-            "flashcard_version": FLASHCARD_VERSION, "model_id": "m1", "runtime_model": "r1",
+            "flashcard_version": FLASHCARD_VERSION, "model_id": DEFAULT_MODEL, "runtime_model": "r1",
         }, [{"front": f"Q{i}", "back": f"A{i}"} for i in range(count)])
 
     def add_quiz(self, owner, document_id, quiz_id, question_count=10):
         quiz_store.initialize_quiz_store()
         with quiz_store._connect() as connection:
             connection.execute(
-                """INSERT INTO quizzes (quiz_id, document_id, title, difficulty, question_count, created_at, owner_id)
-                   VALUES (?, ?, 'Quiz', 'easy', ?, ?, ?)""",
-                (quiz_id, document_id, question_count, self.tick(), owner),
+                """INSERT INTO quizzes (quiz_id, document_id, title, difficulty, question_count, created_at, owner_id, model_id)
+                   VALUES (?, ?, 'Quiz', 'easy', ?, ?, ?, ?)""",
+                (quiz_id, document_id, question_count, self.tick(), owner, DEFAULT_MODEL),
             )
 
     def add_attempt(self, owner, document_id, quiz_id, score=0, answered=0, completed=False, total=10,
