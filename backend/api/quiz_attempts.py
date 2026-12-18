@@ -49,6 +49,8 @@ class QuizProgressRequest(BaseModel):
 class QuizExplainRequest(BaseModel):
     difficulty: str = Field(pattern="^(easy|medium|difficult)$")
     topic_id: str
+    # The quiz being reviewed; without it, the slot's newest quiz (the earlier behaviour).
+    quiz_id: Optional[str] = None
 
 
 class QuizSubmitRequest(BaseModel):
@@ -187,6 +189,7 @@ def quiz_explain(document_id: str, question_id: int, request: QuizExplainRequest
             topic_id=request.topic_id,
             question_id=question_id,
             owner_id=current_user["id"],
+            quiz_id=request.quiz_id,
         )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error

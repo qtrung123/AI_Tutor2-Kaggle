@@ -19,7 +19,7 @@ from backend.quiz_store import (
     get_quiz_titles,
     practice_quiz_ids,
     list_quiz_history as load_quiz_history,
-    quiz_cache_key,
+    quiz_explanation_key,
     reset_quiz_progress,
     save_quiz_explanation,
     save_quiz_progress,
@@ -557,10 +557,15 @@ def explain_quiz_question(
     topic_id: str,
     question_id: int,
     owner_id: str = LEGACY_USER_ID,
+    quiz_id: str | None = None,
 ) -> dict:
-    """Return a cached or on-demand RAG explanation for one answered question."""
-    quiz = get_quiz(document_id, difficulty, topic_id, owner_id)
-    if not quiz:
+    """Return a cached or on-demand RAG explanation for one answered question.
+
+    With `quiz_id`, exactly that quiz (several quizzes can share a document/topic/difficulty slot);
+    without it, the slot's newest quiz as before. The cache key includes the quiz's own id, so two
+    quizzes' question N never share an explanation."""
+    quiz = get_quiz_by_id(quiz_id, owner_id) if quiz_id else get_quiz(document_id, difficulty, topic_id, owner_id)
+    if not quiz or quiz.get("document_id") != document_id:
         raise ValueError("Quiz has not been generated for this document and difficulty.")
     question = next(
         (item for item in quiz.get("questions", []) if int(item.get("id")) == question_id),
@@ -578,7 +583,7 @@ def explain_quiz_question(
             "source_chunk_ids": question.get("source_chunk_ids", []),
             "cache_hit": True,
         }
-    explanation_key = f"{quiz_cache_key(document_id, difficulty, topic_id, owner_id)}::{question_id}"
+    explanation_key = quiz_explanation_key(document_id, difficulty, topic_id, owner_id, quiz["quiz_id"], question_id)
     cached = get_quiz_explanation(explanation_key, owner_id)
     if cached:
         return {**cached, "cache_hit": True}
@@ -597,6 +602,7 @@ def explain_quiz_question(
         "document_id": document_id,
         "difficulty": difficulty,
         "question_id": question_id,
+        "quiz_id": quiz["quiz_id"],
         **result,
         "created_at": utc_now_iso(),
     }

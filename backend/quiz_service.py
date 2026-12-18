@@ -251,7 +251,10 @@ def _generate_quiz_from_units(
     # The quiz is a mix: multi_blank (Word Bank) questions and matching activities from the document's
     # flashcards (when it has any) are built first, without the model; the model writes only the
     # multiple choice questions that remain, from the document.
-    cards = current_document_cards(quiz_flashcards(owner_id, document["id"], model_id, flashcard_model_id), chunks)
+    source_cards = quiz_flashcards(owner_id, document["id"], model_id, flashcard_model_id)
+    cards = current_document_cards(source_cards, chunks)
+    # Provenance: the flashcard set this quiz was built from (saved with the quiz, see quiz_store).
+    flashcard_set_id = source_cards[0].get("set_id") if source_cards else None
     count_mode = "auto" if question_count is None else "custom"
     if question_count is None:
         question_count = auto_question_count(units, cards)
@@ -596,6 +599,7 @@ def _generate_quiz_from_units(
             "max_llm_calls": max_calls,
             "calls": call_log,
             "generation_model": generation_model,
+            "flashcard_set_id": flashcard_set_id,
         },
         "generation_model": generation_model,
         "question_count": actual_count,
