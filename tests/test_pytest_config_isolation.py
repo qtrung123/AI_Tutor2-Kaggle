@@ -46,7 +46,7 @@ class EnvLocalIsolationTests(unittest.TestCase):
         self.assertEqual(config.CHAT_MODEL, os.environ.get("OLLAMA_CHAT_MODEL", DEFAULT_CHAT_MODEL))
         self.assertEqual(config.DEFAULT_GENERATION_MODEL, os.environ.get("OLLAMA_DEFAULT_GENERATION_MODEL", "qwen-2.5-7b"))
         if "OLLAMA_GENERATION_MODELS" not in os.environ and config.LLM_BACKEND != "vllm":
-            self.assertEqual(config.GENERATION_MODELS, ("qwen-2.5-7b", "gemma3-12b"))
+            self.assertEqual(config.GENERATION_MODELS, ("qwen-2.5-7b", "gemma3-12b", "llama3.1-8b", "mistral-7b", "phi3.5-mini"))
 
 
 if __name__ == "__main__":

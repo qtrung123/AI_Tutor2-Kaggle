@@ -6,8 +6,9 @@ future model only requires a new `ModelSpec` entry in `_BUILT_INS` below with `e
 real `ollama_model` reference (either an `hf.co/<repo>:<quant>` GGUF reference or a plain Ollama
 library reference such as `gemma3:12b-it-q4_K_M`) - no other file needs to change.
 
-The active generation models are Qwen 2.5 7B and Gemma 3 12B. Only Qwen (the default) is pulled and
-warmed at Kaggle startup; Gemma - and any future entry - is "configured" (offered in the Study
+The active generation models are Qwen 2.5 7B (default), Gemma 3 12B, Llama 3.1 8B, Mistral 7B v0.3
+and Phi-3.5 Mini 3.8B. Only Qwen (the default) is pulled and warmed at Kaggle/Colab startup; every
+other one - and any future entry - is "configured" (offered in the Study
 Session selector, resolvable, persisted with generated artifacts) but "lazy": it is pulled on demand,
 the first time it is actually selected and used, via `prepare_generation_model`. DeepSeek R1 14B and
 GLM-4 9B are temporarily inactive (`enabled=False`): never offered, never resolved for new
@@ -22,12 +23,16 @@ pulled with the `ollama` CLI's `--insecure` flag first (Ollama can otherwise ref
 import os
 import re
 import subprocess
+import threading
 import time
 from dataclasses import dataclass, replace
 
 import httpx
 from backend.llm_backend import vllm_model_for, vllm_model_ready
-from config import CHAT_MODEL, DEFAULT_GENERATION_MODEL, GENERATION_MODELS, LLM_BACKEND, OLLAMA_BASE_URL, VLLM_BASE_URL, VLLM_MODEL
+from config import (
+    CHAT_MODEL, DEFAULT_GENERATION_MODEL, GENERATION_MODEL_EXCLUSIVE, GENERATION_MODELS, LLM_BACKEND, OLLAMA_BASE_URL,
+    QUIZ_VALIDATION_MODEL, VLLM_BASE_URL, VLLM_MODEL,
+)
 
 
 def _parse_reference(reference: str) -> tuple[str, str | None]:
@@ -89,6 +94,12 @@ QWEN3_8B_OLLAMA_MODEL = os.getenv(
 # Official Ollama library references (not Hugging Face GGUF), pulled exactly as published by Ollama.
 GEMMA3_12B_OLLAMA_MODEL = os.getenv("OLLAMA_GEMMA3_12B_MODEL", "gemma3:12b-it-q4_K_M")
 GLM4_9B_OLLAMA_MODEL = os.getenv("OLLAMA_GLM4_9B_MODEL", "glm4:9b-chat-q4_K_M")
+# Thesis-evaluation models, also official Ollama library Q4_K_M references and also lazy.
+LLAMA31_8B_OLLAMA_MODEL = os.getenv("OLLAMA_LLAMA31_8B_MODEL", "llama3.1:8b-instruct-q4_K_M")
+# The explicit v0.3 tag: Ollama's untagged-version "mistral:7b-instruct-q4_K_M" still serves older (v0.2-size)
+# weights, which would be recorded and exported as "Mistral 7B v0.3".
+MISTRAL_7B_OLLAMA_MODEL = os.getenv("OLLAMA_MISTRAL_7B_MODEL", "mistral:7b-instruct-v0.3-q4_K_M")
+PHI35_MINI_OLLAMA_MODEL = os.getenv("OLLAMA_PHI35_MINI_MODEL", "phi3.5:3.8b-mini-instruct-q4_K_M")
 _BUILT_INS: dict[str, ModelSpec] = {
     "qwen-2.5-7b": ModelSpec("qwen-2.5-7b", "Qwen 2.5 7B", QWEN_OLLAMA_MODEL),
     "qwen-2.5-3b": ModelSpec("qwen-2.5-3b", "Qwen 2.5 3B", QWEN_3B_OLLAMA_MODEL),
@@ -98,6 +109,9 @@ _BUILT_INS: dict[str, ModelSpec] = {
     "qwen3-8b": ModelSpec("qwen3-8b", "Qwen3 8B", QWEN3_8B_OLLAMA_MODEL),
     "gemma3-12b": ModelSpec("gemma3-12b", "Gemma 3 12B", GEMMA3_12B_OLLAMA_MODEL),
     "glm4-9b": ModelSpec("glm4-9b", "GLM-4 9B", GLM4_9B_OLLAMA_MODEL, enabled=False),
+    "llama3.1-8b": ModelSpec("llama3.1-8b", "Llama 3.1 8B", LLAMA31_8B_OLLAMA_MODEL),
+    "mistral-7b": ModelSpec("mistral-7b", "Mistral 7B v0.3", MISTRAL_7B_OLLAMA_MODEL),
+    "phi3.5-mini": ModelSpec("phi3.5-mini", "Phi-3.5 Mini 3.8B", PHI35_MINI_OLLAMA_MODEL),
 }
 
 
@@ -255,6 +269,54 @@ def _ensure_installed(model: str) -> bool:
     return True
 
 
+_residency_lock = threading.Lock()
+
+
+def _ollama_loaded_models(client: httpx.Client) -> list[str]:
+    """Names of the models Ollama currently holds in memory (GET /api/ps)."""
+    response = client.get(f"{OLLAMA_BASE_URL}/api/ps")
+    response.raise_for_status()
+    return [str(item.get("name") or item.get("model") or "") for item in response.json().get("models", []) or []]
+
+
+def _generation_references() -> set[str]:
+    """Every runtime reference that is a generation model (any registry entry, the chat default and the
+    Quiz validator). The embedding model and the PDF Vision model are never in it."""
+    return {spec.ollama_model for spec in _registry().values() if spec.ollama_model} | {CHAT_MODEL, QUIZ_VALIDATION_MODEL}
+
+
+def release_other_generation_models(model: str) -> list[str]:
+    """Sequential model switching on a small GPU: before `model` is first loaded, ask Ollama to unload
+    the OTHER generation models it still holds, so two 7-12B models are never resident together.
+
+    Only when GENERATION_MODEL_EXCLUSIVE is on (deployment/start_kaggle.sh turns it on for the 15 GB T4;
+    off by default, so local runs and tests make no extra request) and only on the Ollama backend.
+    Nothing happens when `model` is already loaded, so repeated requests to one model never reload it.
+    The embedding model and the Vision model are never unloaded. An unload request (empty prompt,
+    keep_alive 0) lets a request still running on that model finish first; Ollama then waits for the
+    freed VRAM before loading `model`. Best effort: an Ollama error here is logged and never fails the
+    caller's request. Returns the references it asked Ollama to unload."""
+    if LLM_BACKEND == "vllm" or not GENERATION_MODEL_EXCLUSIVE:
+        return []
+    with _residency_lock:   # two different models prepared at once would otherwise unload each other
+        try:
+            with httpx.Client(timeout=30) as client:
+                loaded = _ollama_loaded_models(client)
+                if model in loaded or f"{model}:latest" in loaded:
+                    return []
+                generation = _generation_references()
+                released = [name for name in loaded if name and name != model and name in generation]
+                for name in released:
+                    client.post(f"{OLLAMA_BASE_URL}/api/generate",
+                                json={"model": name, "keep_alive": 0, "stream": False}).raise_for_status()
+        except httpx.HTTPError as error:
+            print(f"[model-residency] could not release other generation models before {model}: {error}")
+            return []
+    if released:
+        print(f"[model-residency] unloading {', '.join(released)} before loading {model}")
+    return released
+
+
 def prepare_generation_model(model_id: str | None) -> dict:
     """Ensure the resolved model is pulled into the Ollama cache this process talks to.
 
@@ -279,11 +341,13 @@ def prepare_generation_model(model_id: str | None) -> dict:
     started = time.perf_counter()
     model = resolve_generation_model(model_id)
     prepared = _ensure_installed(model)
+    released = release_other_generation_models(model)
     prepare_ms = round((time.perf_counter() - started) * 1000)
     print(f"[model-prepare] model_id={model_id} prepared={prepared} model_prepare_ms={prepare_ms}")
     return {
         "model_id": model_id, "status": "ready", "ready": True, "model_prepare_ms": prepare_ms,
         **({"prepared": True} if prepared else {}),
+        **({"released_models": len(released)} if released else {}),
     }
 
 

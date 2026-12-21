@@ -12,6 +12,7 @@ from frontend_source import frontend_script_text
 
 ROOT = Path(__file__).parents[1]
 DEEPSEEK_REF = "hf.co/bartowski/DeepSeek-R1-Distill-Qwen-14B-GGUF:Q4_K_M"
+FIVE_MODELS = ("qwen-2.5-7b", "gemma3-12b", "llama3.1-8b", "mistral-7b", "phi3.5-mini")
 
 
 class ModelRegistryTests(unittest.TestCase):
@@ -53,7 +54,7 @@ class ModelRegistryTests(unittest.TestCase):
         startup = (ROOT / "deployment" / "start_kaggle.sh").read_text(encoding="utf-8")
         notebook = (ROOT / "kaggle_run.ipynb").read_text(encoding="utf-8")
 
-        self.assertIn("for required_model_id in qwen-2.5-7b gemma3-12b; do", startup)
+        self.assertIn("for required_model_id in qwen-2.5-7b gemma3-12b llama3.1-8b mistral-7b phi3.5-mini; do", startup)
         self.assertIn('case ",$OLLAMA_GENERATION_MODELS,"', startup)
         self.assertIn('OLLAMA_GENERATION_MODELS = \\"qwen-2.5-7b,gemma3-12b\\"', notebook)
         self.assertNotIn("qwen3-4b", startup)
@@ -110,8 +111,8 @@ class ModelRegistryTests(unittest.TestCase):
         with patch.object(model_registry, "GENERATION_MODELS", ("qwen-2.5-7b", "qwen3-8b")):
             self.assertEqual(model_registry.resolve_generation_model("qwen3-8b"), "hf.co/Qwen/Qwen3-8B-GGUF:Q4_K_M")
 
-    def test_the_active_models_are_exactly_qwen_default_and_gemma(self):
-        self.assertEqual(config.GENERATION_MODELS, ("qwen-2.5-7b", "gemma3-12b"))
+    def test_the_active_models_are_exactly_the_five_with_qwen_default(self):
+        self.assertEqual(config.GENERATION_MODELS, FIVE_MODELS)
         self.assertEqual(config.DEFAULT_GENERATION_MODEL, "qwen-2.5-7b")
         self.assertEqual(config.QUIZ_DEFAULT_GENERATION_MODEL, "qwen-2.5-7b")
         self.assertEqual(model_registry.resolve_generation_model("qwen-2.5-7b"), "hf.co/bartowski/Qwen2.5-7B-Instruct-GGUF:Q4_K_M")
@@ -121,6 +122,9 @@ class ModelRegistryTests(unittest.TestCase):
         self.assertEqual(offered, [
             {"id": "qwen-2.5-7b", "label": "Qwen 2.5 7B", "default": True, "ready": True},
             {"id": "gemma3-12b", "label": "Gemma 3 12B", "default": False, "ready": True},
+            {"id": "llama3.1-8b", "label": "Llama 3.1 8B", "default": False, "ready": True},
+            {"id": "mistral-7b", "label": "Mistral 7B v0.3", "default": False, "ready": True},
+            {"id": "phi3.5-mini", "label": "Phi-3.5 Mini 3.8B", "default": False, "ready": True},
         ])
 
     def test_ready_false_does_not_remove_a_configured_but_uninstalled_model_from_the_list(self):
@@ -128,8 +132,9 @@ class ModelRegistryTests(unittest.TestCase):
         Study Session selector - it is just reported not ready, never hidden."""
         with patch.object(model_registry, "_is_installed", return_value=False):
             offered = {item["id"]: item for item in model_registry.list_generation_models()}
-        self.assertEqual(list(offered), ["qwen-2.5-7b", "gemma3-12b"])
-        self.assertFalse(offered["gemma3-12b"]["ready"])
+        self.assertEqual(list(offered), list(FIVE_MODELS))
+        for model_id in FIVE_MODELS[1:]:
+            self.assertFalse(offered[model_id]["ready"])
 
     def test_quiz_uses_backend_default_while_chat_and_summary_keep_selected_default(self):
         frontend = frontend_script_text()
@@ -191,7 +196,8 @@ class ModelRegistryTests(unittest.TestCase):
         self.assertIn('"OLLAMA_GEMMA3_12B_MODEL": OLLAMA_GEMMA3_12B_MODEL', config_cell)
         self.assertIn('AVAILABLE_MODELS = f"{OLLAMA_CHAT_MODEL},{OLLAMA_GEMMA3_12B_MODEL}"', config_cell)
         self.assertIn('OLLAMA_GENERATION_MODELS = "qwen-2.5-7b,gemma3-12b"', config_cell)
-        self.assertIn('AVAILABLE_MODELS="${AVAILABLE_MODELS:-$OLLAMA_CHAT_MODEL,$OLLAMA_GEMMA3_12B_MODEL}"', startup)
+        self.assertIn('AVAILABLE_MODELS="${AVAILABLE_MODELS:-$OLLAMA_CHAT_MODEL,$OLLAMA_GEMMA3_12B_MODEL,'
+                      '$OLLAMA_LLAMA31_8B_MODEL,$OLLAMA_MISTRAL_7B_MODEL,$OLLAMA_PHI35_MINI_MODEL}"', startup)
         # DeepSeek and GLM are neither configured nor pulled by the normal runtime.
         for text in (startup, config_cell):
             for inactive in ("OLLAMA_DEEPSEEK_R1_14B_MODEL", "OLLAMA_GLM4_9B_MODEL", "deepseek-r1-14b", "glm4-9b"):

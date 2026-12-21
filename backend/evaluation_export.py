@@ -1,5 +1,6 @@
-"""Read-only export of one account's generated Summaries, Flashcards and Quizzes, by document and model,
-for the Qwen 2.5 7B vs Gemma 3 12B case study. JSON (complete) plus human-readable Markdown.
+"""Read-only export of one account's generated Summaries, Flashcards, Quizzes and RAG chat answers, by
+document and model, for the five-model case study (Qwen 2.5 7B, Gemma 3 12B, Llama 3.1 8B, Mistral 7B
+v0.3, Phi-3.5 Mini). JSON (complete) plus human-readable Markdown.
 
     python -m backend.evaluation_export --email learner@example.com --out exports/
     python -m backend.evaluation_export --email learner@example.com --document lecture.pdf --model gemma3-12b --out exports/
@@ -12,6 +13,13 @@ can never contain another user's data.
 Generation duration is the stored `generation_total_ms` (retrieval + LLM calls + validation, up to
 persistence) where recorded. Summaries keep their full metrics; Flashcard sets and Quizzes record
 their timings since the evaluation-export change -- older ones report the duration as not recorded.
+
+Chat answers are grouped under the model that actually produced them (messages.model_id, recorded from
+the runtime reference the backend called), with response_ms (retrieval + generation) and, for streamed
+answers, first_token_ms. Answers saved before the model was recorded are exported under "unknown". Each
+answer has answer_source: "llm" (the model generated it), "fallback" (the fixed "I don't know" answer,
+returned without calling any model: no retrieved context) or "unknown" (saved before this was recorded).
+Fallback answers are counted separately and never enter a model's chat response-time statistics.
 """
 
 from __future__ import annotations
@@ -25,7 +33,7 @@ from pathlib import Path
 
 from backend import db, quiz_store
 
-EXPORT_VERSION = 1
+EXPORT_VERSION = 2   # 2: chat answers with their model and response time
 UNKNOWN_MODEL = "unknown"
 _EVIDENCE_PREVIEW_CHARS = 700
 
@@ -223,6 +231,50 @@ def _quizzes(connection, owner_id: str, evidence: _Evidence, include_benchmark: 
     return out
 
 
+def _chat_answers(connection, owner_id: str) -> list[dict]:
+    """Every assistant answer in the account's document conversations, with the student question it
+    answered, its citations, the model that produced it and its timing (None where not recorded)."""
+    if not (_has_table(connection, "conversations") and _has_table(connection, "messages")):
+        return []
+    columns = db.table_columns(connection, "messages")
+    generation_columns = [column for column in ("model_id", "runtime_model", "response_ms", "first_token_ms") if column in columns]
+    rows = connection.execute(
+        "SELECT m.id, m.conversation_id, m.role, m.content, m.grounding_status, m.created_at, "
+        + "".join(f"m.{column}, " for column in generation_columns)
+        + "c.document_id AS conversation_document_id, c.title AS conversation_title "
+        "FROM messages m JOIN conversations c ON c.id = m.conversation_id "
+        "WHERE c.owner_id = ? AND c.document_id IS NOT NULL ORDER BY c.document_id, m.conversation_id, m.created_at",
+        (owner_id,)).fetchall()
+    citations: dict[str, list[dict]] = {}
+    if _has_table(connection, "message_citations"):
+        for row in connection.execute(
+                "SELECT mc.message_id, mc.document_id, mc.page, mc.content FROM message_citations mc "
+                "JOIN messages m ON m.id = mc.message_id JOIN conversations c ON c.id = m.conversation_id "
+                "WHERE c.owner_id = ? ORDER BY mc.id", (owner_id,)).fetchall():
+            citations.setdefault(row["message_id"], []).append(
+                {"document_id": row["document_id"], "page": row["page"], "content": row["content"]})
+    out, question = [], {}
+    for row in rows:
+        item = dict(row)
+        if item["role"] == "user":
+            question[item["conversation_id"]] = item["content"]
+            continue
+        runtime_model = item.get("runtime_model")
+        model_id = item.get("model_id")
+        out.append({
+            "artifact": "chat", "message_id": item["id"], "conversation_id": item["conversation_id"],
+            "conversation_title": item["conversation_title"], "document_id": item["conversation_document_id"],
+            "model_id": model_id or UNKNOWN_MODEL, "runtime_model": runtime_model,
+            "llm_generated": (runtime_model is not None) if model_id else None,
+            "answer_source": ("llm" if runtime_model else "fallback") if model_id else UNKNOWN_MODEL,
+            "question": question.pop(item["conversation_id"], None), "answer": item["content"],
+            "grounding_status": item["grounding_status"], "created_at": item["created_at"],
+            "response_ms": item.get("response_ms"), "first_token_ms": item.get("first_token_ms"),
+            "citations": citations.get(item["id"], []),
+        })
+    return out
+
+
 def build_export(owner_id: str, *, account: dict | None = None, document_ids: list[str] | None = None,
                  model_ids: list[str] | None = None, include_benchmark: bool = False, resolve_evidence: bool = True,
                  now: datetime | None = None) -> dict:
@@ -234,7 +286,7 @@ def build_export(owner_id: str, *, account: dict | None = None, document_ids: li
             titles = {row["document_id"]: row["display_name"] for row in connection.execute(
                 "SELECT document_id, display_name FROM indexed_documents WHERE owner_id = ?", (owner_id,)).fetchall()}
         artifacts = (_summaries(connection, owner_id) + _flashcard_sets(connection, owner_id, evidence)
-                     + _quizzes(connection, owner_id, evidence, include_benchmark))
+                     + _quizzes(connection, owner_id, evidence, include_benchmark) + _chat_answers(connection, owner_id))
     wanted_documents = set(document_ids or []) or None
     wanted_models = set(model_ids or []) or None
     grouped: dict[str, dict[str, dict]] = {}
@@ -244,8 +296,10 @@ def build_export(owner_id: str, *, account: dict | None = None, document_ids: li
         if wanted_models and item["model_id"] not in wanted_models:
             continue
         model = grouped.setdefault(item["document_id"], {}).setdefault(
-            item["model_id"], {"model_id": item["model_id"], "summaries": [], "flashcard_sets": [], "quizzes": []})
-        model[{"summary": "summaries", "flashcards": "flashcard_sets", "quiz": "quizzes"}[item["artifact"]]].append(item)
+            item["model_id"], {"model_id": item["model_id"], "summaries": [], "flashcard_sets": [], "quizzes": [],
+                               "chat_answers": []})
+        model[{"summary": "summaries", "flashcards": "flashcard_sets", "quiz": "quizzes",
+               "chat": "chat_answers"}[item["artifact"]]].append(item)
     documents = []
     for document_id in sorted(grouped):
         models = []
@@ -254,7 +308,14 @@ def build_export(owner_id: str, *, account: dict | None = None, document_ids: li
             model["counts"] = {"summaries": len(model["summaries"]), "flashcard_sets": len(model["flashcard_sets"]),
                                "flashcards": sum(item["counts"]["cards"] for item in model["flashcard_sets"]),
                                "quizzes": len(model["quizzes"]),
-                               "quiz_questions": sum(item["counts"]["questions"] for item in model["quizzes"])}
+                               "quiz_questions": sum(item["counts"]["questions"] for item in model["quizzes"]),
+                               "chat_answers": len(model["chat_answers"]),
+                               "chat_fallback_answers": sum(1 for item in model["chat_answers"] if item["answer_source"] == "fallback")}
+            # Model latency only: a fallback answer never called the model.
+            timed = [item["response_ms"] for item in model["chat_answers"]
+                     if item["answer_source"] == "llm" and isinstance(item["response_ms"], (int, float))]
+            model["chat_response_ms"] = ({"answers_timed": len(timed), "mean": round(sum(timed) / len(timed)),
+                                          "min": min(timed), "max": max(timed)} if timed else None)
             models.append(model)
         documents.append({"document_id": document_id, "title": titles.get(document_id, document_id), "models": models})
     return {
@@ -368,6 +429,22 @@ def _md_quiz(lines: list[str], quiz: dict) -> None:
     lines.append("")
 
 
+def _md_chat(lines: list[str], answer: dict) -> None:
+    generated = {"llm": "", "fallback": " (fallback answer, no model call)", UNKNOWN_MODEL: ""}[answer["answer_source"]]
+    first_token = f", first token {_ms(answer['first_token_ms'])}" if answer.get("first_token_ms") is not None else ""
+    lines += [f"#### Chat answer `{answer['message_id']}`", "",
+              f"- Model: `{answer['model_id']}`" + (f" (runtime `{answer['runtime_model']}`)" if answer["runtime_model"] else "") + generated,
+              f"- Created: {answer['created_at']}", f"- Response time: {_ms(answer['response_ms'])}{first_token}",
+              f"- Grounding: {answer['grounding_status'] or 'not recorded'}", "",
+              f"**Question:** {answer['question'] or '(not found)'}", "", "**Answer:**", "", str(answer["answer"]), ""]
+    for citation in answer["citations"]:
+        text = re.sub(r"\s+", " ", str(citation.get("content") or "")).strip()
+        if len(text) > _EVIDENCE_PREVIEW_CHARS:
+            text = text[:_EVIDENCE_PREVIEW_CHARS].rstrip() + " …"
+        lines.append(f"  - Cited page {citation.get('page')}: > {text}")
+    lines.append("")
+
+
 def render_markdown(export: dict, documents: list[dict] | None = None) -> str:
     account = export["account"]
     lines = ["# TutorFlow evaluation export", "",
@@ -376,9 +453,11 @@ def render_markdown(export: dict, documents: list[dict] | None = None) -> str:
              f"- Source evidence resolved: {'yes' if export['source_evidence']['resolved'] else 'no'}", ""]
     for document in documents if documents is not None else export["documents"]:
         lines += [f"## {document['title']}", "", f"Document id: `{document['document_id']}`", "",
-                  "| Model | Summaries | Flashcard sets | Flashcards | Quizzes | Quiz questions |", "|---|---|---|---|---|---|"]
+                  "| Model | Summaries | Flashcard sets | Flashcards | Quizzes | Quiz questions | Chat answers (fallback) | Mean chat response (LLM answers) |",
+                  "|---|---|---|---|---|---|---|---|"]
         lines += [f"| `{m['model_id']}` | {m['counts']['summaries']} | {m['counts']['flashcard_sets']} | {m['counts']['flashcards']} | "
-                  f"{m['counts']['quizzes']} | {m['counts']['quiz_questions']} |" for m in document["models"]]
+                  f"{m['counts']['quizzes']} | {m['counts']['quiz_questions']} | {m['counts'].get('chat_answers', 0)} ({m['counts'].get('chat_fallback_answers', 0)}) | "
+                  f"{_ms((m.get('chat_response_ms') or {}).get('mean'))} |" for m in document["models"]]
         lines.append("")
         for model in document["models"]:
             lines += [f"### Model `{model['model_id']}`", ""]
@@ -388,6 +467,8 @@ def render_markdown(export: dict, documents: list[dict] | None = None) -> str:
                 _md_flashcards(lines, flashcard_set)
             for quiz in model["quizzes"]:
                 _md_quiz(lines, quiz)
+            for answer in model.get("chat_answers", []):
+                _md_chat(lines, answer)
     return "\n".join(lines).rstrip() + "\n"
 
 

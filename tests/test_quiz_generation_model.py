@@ -44,7 +44,7 @@ class DescribeGenerationModelTests(unittest.TestCase):
     def test_every_offered_model_is_described_consistently_with_the_registry(self):
         with patch.object(model_registry, "_is_installed", return_value=True):
             offered = [model["id"] for model in model_registry.list_generation_models()]
-        self.assertEqual(offered, ["qwen-2.5-7b", "gemma3-12b"])
+        self.assertEqual(offered, ["qwen-2.5-7b", "gemma3-12b", "llama3.1-8b", "mistral-7b", "phi3.5-mini"])
         for public_id in offered:
             reference = model_registry.resolve_generation_model(public_id)
             self.assertEqual(describe_generation_model(reference)["model_id"], public_id)

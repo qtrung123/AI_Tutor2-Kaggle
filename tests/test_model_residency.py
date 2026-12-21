@@ -53,7 +53,7 @@ def run_chat(model_reference=QWEN):
     doc = Document(page_content="Paging maps virtual pages to physical frames.",
                    metadata={"source": "lecture.pdf", "page": 3, "owner_id": "u", "document_id": "lecture.pdf"})
     conversation = {"title": "Paging", "document_id": "lecture.pdf", "messages": []}
-    with patch.object(rag_service, "ChatOllama", FakeChat),             patch.object(rag_service, "resolve_generation_model", return_value=model_reference),             patch.object(rag_service, "get_conversation", return_value=conversation),             patch.object(rag_service, "add_message", side_effect=lambda *args: {"role": args[2]}),             patch.object(rag_service, "_retrieve_conversation_docs", return_value=[doc]):
+    with patch.object(rag_service, "ChatOllama", FakeChat),             patch.object(rag_service, "resolve_generation_model", return_value=model_reference),             patch.object(rag_service, "get_conversation", return_value=conversation),             patch.object(rag_service, "add_message", side_effect=lambda *args, **kwargs: {"role": args[2]}),             patch.object(rag_service, "_retrieve_conversation_docs", return_value=[doc]):
         result = rag_service.answer_conversation_message("u", "c1", "What is paging?", "qwen-2.5-7b")
     return result, doc
 

@@ -95,7 +95,8 @@ class EvaluationExportTests(EvaluationTestCase):
         self.assertEqual((document["document_id"], document["title"]), (DOC, "OWNER Notes"))
         self.assertEqual([model["model_id"] for model in document["models"]], [GEMMA, QWEN])
         for model in document["models"]:
-            self.assertEqual(model["counts"], {"summaries": 1, "flashcard_sets": 1, "flashcards": 1, "quizzes": 1, "quiz_questions": 2})
+            self.assertEqual(model["counts"], {"summaries": 1, "flashcard_sets": 1, "flashcards": 1, "quizzes": 1, "quiz_questions": 2,
+                                              "chat_answers": 0, "chat_fallback_answers": 0})
             self.assertEqual({item["model_id"] for item in model["summaries"] + model["flashcard_sets"] + model["quizzes"]},
                              {model["model_id"]})   # provenance kept per artifact
         gemma = document["models"][0]

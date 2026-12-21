@@ -27,7 +27,8 @@ from fake_postgres import FakePsycopg
 from test_document_listing_queries import _fake_table_columns
 
 SECRET_URL = "postgresql://alice:s3cr3t-pw@db.private-host.example:5432/tutor?sslmode=require"
-DONE_KEYS = ["answer", "assistant_message", "citations", "grounding_status", "model", "type", "user_message"]
+DONE_KEYS = ["answer", "assistant_message", "citations", "first_token_ms", "grounding_status", "model", "model_id",
+             "response_ms", "type", "user_message"]
 JSON_KEYS = [key for key in DONE_KEYS if key != "type"]
 
 

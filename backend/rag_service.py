@@ -18,11 +18,12 @@ from config import (
     CHAT_MODEL,
     CHAT_MAX_TOKENS,
     CHAT_NUM_CTX,
+    DEFAULT_GENERATION_MODEL,
     GENERATION_KEEP_ALIVE,
     TOP_K,
 )
 from backend.llm_backend import ChatOllama
-from backend.model_registry import resolve_generation_model
+from backend.model_registry import describe_generation_model, resolve_generation_model
 from backend.prompt_loader import load_prompt, render_prompt
 
 
@@ -271,12 +272,30 @@ def _grounding_status(answer: str) -> str:
     return "insufficient_context" if "don't know based on the provided documents" in answer.lower() else "supported"
 
 
-def _save_assistant_answer(owner_id: str, conversation_id: str, answer: str, docs: list) -> tuple[dict, str, list]:
+def _public_model_id(model: str, model_id: str | None) -> str | None:
+    """The public id of the model that answers: derived from the runtime reference actually called (so it
+    is never just what the client typed), else the requested id, else the default the reference came from."""
+    return describe_generation_model(model)["model_id"] or model_id or DEFAULT_GENERATION_MODEL
+
+
+def _generation_record(model: str, public_id: str | None, called_model: bool, started: float,
+                       first_token: float | None = None) -> dict:
+    """What an assistant message stores about how it was produced (conversation_store._GENERATION_COLUMNS)."""
+    return {
+        "model_id": public_id,
+        "runtime_model": model if called_model else None,
+        "response_ms": round((time.perf_counter() - started) * 1000),
+        "first_token_ms": round((first_token - started) * 1000) if first_token else None,
+    }
+
+
+def _save_assistant_answer(owner_id: str, conversation_id: str, answer: str, docs: list,
+                           generation: dict | None = None) -> tuple[dict, str, list]:
     """Persist the assistant message with its citations: (message, grounding status, citations)."""
     citations = _build_citations(docs)
     grounding_status = _grounding_status(answer)
     assistant_message = add_message(owner_id, conversation_id, "assistant", answer, grounding_status,
-                                    _stored_citations(citations))
+                                    _stored_citations(citations), generation=generation)
     return assistant_message, grounding_status, citations
 
 
@@ -308,25 +327,32 @@ def _conversation_for_answer(owner_id: str, conversation_id: str) -> dict:
 def answer_conversation_message(owner_id: str, conversation_id: str, message: str, model_id: str | None = None) -> dict:
     """Answer and persist one message in a source-isolated conversation."""
     model = resolve_generation_model(model_id)
+    public_id = _public_model_id(model, model_id)
     conversation = _conversation_for_answer(owner_id, conversation_id)
     user_message = add_message(owner_id, conversation_id, "user", message.strip())
 
     existing_messages = conversation.get("messages", [])
     _set_first_title(owner_id, conversation_id, conversation, existing_messages, message)
 
+    answer_started = time.perf_counter()
     answer, docs, prompt = _answer_inputs(owner_id, conversation, existing_messages, message)
     if prompt is not None:
         started = time.perf_counter()
         response = _chat_model(model).invoke(prompt)
         perf_timing.log_llm_call("chat", response, time.perf_counter() - started)
         answer = _complete_answer(str(response.content).strip(), getattr(response, "response_metadata", None))
+    generation = _generation_record(model, public_id, prompt is not None, answer_started)
 
-    assistant_message, grounding_status, citations = _save_assistant_answer(owner_id, conversation_id, answer, docs)
+    assistant_message, grounding_status, citations = _save_assistant_answer(owner_id, conversation_id, answer, docs,
+                                                                            generation)
     return {
         "user_message": user_message,
         "assistant_message": assistant_message,
         "answer": answer,
         "model": model,
+        "model_id": public_id,
+        "response_ms": generation["response_ms"],
+        "first_token_ms": generation["first_token_ms"],   # None: nothing is streamed here
         "grounding_status": grounding_status,
         "citations": citations,
     }
@@ -347,6 +373,7 @@ def stream_conversation_message(owner_id: str, conversation_id: str, message: st
     the model stream -- which closes the request to Ollama/vLLM -- and saves nothing. Model errors
     propagate to the caller, also with nothing saved."""
     model = resolve_generation_model(model_id)
+    public_id = _public_model_id(model, model_id)
     conversation = _conversation_for_answer(owner_id, conversation_id)
     text = message.strip()
 
@@ -354,13 +381,15 @@ def stream_conversation_message(owner_id: str, conversation_id: str, message: st
         return cancelled is not None and cancelled.is_set()
 
     def events():
-        yield {"type": "start", "model": model}
+        yield {"type": "start", "model": model, "model_id": public_id}
+        answer_started = time.perf_counter()
+        first_token = None
         existing_messages = conversation.get("messages", [])
         answer, docs, prompt = _answer_inputs(owner_id, conversation, existing_messages, text)
         if prompt is None:
             yield {"type": "delta", "text": answer}
         else:
-            parts, last, first_token = [], None, None
+            parts, last = [], None
             started = time.perf_counter()
             with closing(_chat_model(model).stream(prompt)) as chunks:
                 for chunk in chunks:
@@ -379,12 +408,13 @@ def stream_conversation_message(owner_id: str, conversation_id: str, message: st
             answer = _complete_answer("".join(parts).strip(), getattr(last, "response_metadata", None))
         if stopped():
             return
+        generation = _generation_record(model, public_id, prompt is not None, answer_started, first_token)
         # One transaction: the question, the answer with its citations and a new chat's title.
         citations = _build_citations(docs)
         grounding_status = _grounding_status(answer)
         user_message, assistant_message = add_exchange(
             owner_id, conversation_id, text, answer, grounding_status, _stored_citations(citations),
-            title=_first_title(conversation, existing_messages, text),
+            title=_first_title(conversation, existing_messages, text), generation=generation,
         )
         yield {
             "type": "done",
@@ -392,6 +422,9 @@ def stream_conversation_message(owner_id: str, conversation_id: str, message: st
             "assistant_message": assistant_message,
             "answer": answer,
             "model": model,
+            "model_id": public_id,
+            "response_ms": generation["response_ms"],
+            "first_token_ms": generation["first_token_ms"],
             "grounding_status": grounding_status,
             "citations": citations,
         }

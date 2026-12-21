@@ -85,7 +85,9 @@ function citationSummaries(citations) {
 
 // Grounding status and citations sit in a footer under the answer, separate from its text. The
 // citation summary opens the conversation's Sources drawer, which lists the cited pages per material.
-function appendMessageMeta(messageElement, status, citations = []) {
+// `modelId` is the model the backend recorded for this answer (never the selector's current value, which
+// may have changed since): kept on the bubble and named in the footer's tooltip.
+function appendMessageMeta(messageElement, status, citations = [], modelId = null) {
   const bubble = messageElement.classList?.contains("agent-row")
     ? messageElement.querySelector(".message")
     : messageElement;
@@ -93,6 +95,10 @@ function appendMessageMeta(messageElement, status, citations = []) {
 
   const meta = document.createElement("div");
   meta.className = "message-grounding";
+  if (modelId) {
+    bubble.dataset.modelId = modelId;
+    meta.title = `Answered by ${modelLabel(modelId)}`;
+  }
   if (status) {
     const badge = document.createElement("span");
     badge.className = `grounding-badge ${status}`;
@@ -442,7 +448,7 @@ function renderConversationMessages() {
   messages.forEach((message) => {
     const element = addMessage(message.content, message.role === "user" ? "user" : "tutor");
     if (message.role === "assistant") {
-      appendMessageMeta(element, message.grounding_status, message.citations || []);
+      appendMessageMeta(element, message.grounding_status, message.citations || [], message.model_id);
     }
   });
 }
@@ -672,7 +678,8 @@ async function sendTutorMessage(userText, { restoreOnError = false } = {}) {
     } else {
       answerElement = addMessage(formatBackendAnswer(data), "tutor");
     }
-    appendMessageMeta(answerElement, data.grounding_status, data.citations || []);
+    appendMessageMeta(answerElement, data.grounding_status, data.citations || [],
+      data.assistant_message?.model_id || data.model_id);
     if (answerElement.offsetHeight > messageList.clientHeight) {
       messageList.scrollTop += answerElement.getBoundingClientRect().top - messageList.getBoundingClientRect().top - 8;
     }

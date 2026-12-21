@@ -60,6 +60,11 @@ def _initialize_schema(connection: db.Connection) -> None:
     )
     db.add_column(connection, "conversations", "owner_id", f"TEXT NOT NULL DEFAULT '{LEGACY_USER_ID}'")
     db.add_column(connection, "conversations", "document_id", "TEXT")
+    # Assistant answers record the model that actually produced them and how long answering took, so a
+    # conversation that switched models never attributes an answer to the wrong one. NULL on student
+    # messages and on answers saved before these columns existed (their model is unknown).
+    for column, definition in _GENERATION_COLUMNS:
+        db.add_column(connection, "messages", column, definition)
     connection.execute(
         """
         UPDATE conversations
@@ -74,6 +79,13 @@ def _initialize_schema(connection: db.Connection) -> None:
     connection.execute(
         "CREATE INDEX IF NOT EXISTS idx_conversations_owner ON conversations(owner_id, updated_at)"
     )
+
+
+# model_id: public registry id; runtime_model: the reference the model call used (NULL when the fixed
+# "I don't know" answer was returned without calling a model); response_ms: retrieval + generation
+# time; first_token_ms: time to the first streamed piece (streaming answers only).
+_GENERATION_COLUMNS = (("model_id", "TEXT"), ("runtime_model", "TEXT"), ("response_ms", "INTEGER"),
+                       ("first_token_ms", "INTEGER"))
 
 
 def _source_ids(connection: db.Connection, conversation_id: str) -> list[str]:
@@ -261,6 +273,7 @@ def add_message(
     content: str,
     grounding_status: str | None = None,
     citations: list[dict] | None = None,
+    generation: dict | None = None,
 ) -> dict:
     timestamp = _now()
     with _connect() as connection:
@@ -269,18 +282,23 @@ def add_message(
         ).fetchone()
         if exists is None:
             raise ValueError("Conversation not found.")
-        message = _insert_message(connection, conversation_id, role, content, grounding_status, citations, timestamp)
+        message = _insert_message(connection, conversation_id, role, content, grounding_status, citations, timestamp,
+                                  generation)
         connection.execute("UPDATE conversations SET updated_at = ? WHERE id = ?", (timestamp, conversation_id))
     return message
 
 
 def _insert_message(connection: db.Connection, conversation_id: str, role: str, content: str,
-                    grounding_status: str | None, citations: list[dict] | None, timestamp: str) -> dict:
-    """Insert one message and its citations (one batched statement) inside the caller's unit."""
+                    grounding_status: str | None, citations: list[dict] | None, timestamp: str,
+                    generation: dict | None = None) -> dict:
+    """Insert one message and its citations (one batched statement) inside the caller's unit.
+    `generation` (assistant answers) holds the _GENERATION_COLUMNS values."""
     message_id = str(uuid4())
+    generation_values = {column: (generation or {}).get(column) for column, _ in _GENERATION_COLUMNS}
     connection.execute(
-        "INSERT INTO messages (id, conversation_id, role, content, grounding_status, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-        (message_id, conversation_id, role, content, grounding_status, timestamp),
+        "INSERT INTO messages (id, conversation_id, role, content, grounding_status, created_at, "
+        f"{', '.join(generation_values)}) VALUES (?, ?, ?, ?, ?, ?{', ?' * len(generation_values)})",
+        (message_id, conversation_id, role, content, grounding_status, timestamp, *generation_values.values()),
     )
     if citations:
         connection.executemany(
@@ -303,6 +321,7 @@ def _insert_message(connection: db.Connection, conversation_id: str, role: str, 
         "content": content,
         "grounding_status": grounding_status,
         "created_at": timestamp,
+        **generation_values,
         "citations": citations or [],
     }
 
@@ -323,6 +342,7 @@ def add_exchange(
     grounding_status: str | None,
     citations: list[dict] | None,
     title: str | None = None,
+    generation: dict | None = None,
 ) -> tuple[dict, dict]:
     """Save a student message and the tutor's answer (with its citations) in one unit of work, and
     the conversation's first title when `title` is given. Same rows, timestamps order and
@@ -337,7 +357,7 @@ def add_exchange(
         user_message = _insert_message(connection, conversation_id, "user", user_content, None, None, user_timestamp)
         assistant_timestamp = _after(user_timestamp)
         assistant_message = _insert_message(connection, conversation_id, "assistant", assistant_content,
-                                            grounding_status, citations, assistant_timestamp)
+                                            grounding_status, citations, assistant_timestamp, generation)
         if title is not None:
             connection.execute(
                 "UPDATE conversations SET title = ?, updated_at = ? WHERE id = ?",

@@ -13,9 +13,13 @@ OLLAMA_CHAT_MODEL="${OLLAMA_CHAT_MODEL:-hf.co/bartowski/Qwen2.5-7B-Instruct-GGUF
 # actually selects and uses it, never pulled or warmed here at startup. An official Ollama library
 # reference, not Hugging Face GGUF. (DeepSeek and GLM are temporarily inactive: not configured here.)
 OLLAMA_GEMMA3_12B_MODEL="${OLLAMA_GEMMA3_12B_MODEL:-gemma3:12b-it-q4_K_M}"
+# Thesis-evaluation models: lazy too, official Ollama library references.
+OLLAMA_LLAMA31_8B_MODEL="${OLLAMA_LLAMA31_8B_MODEL:-llama3.1:8b-instruct-q4_K_M}"
+OLLAMA_MISTRAL_7B_MODEL="${OLLAMA_MISTRAL_7B_MODEL:-mistral:7b-instruct-v0.3-q4_K_M}"
+OLLAMA_PHI35_MINI_MODEL="${OLLAMA_PHI35_MINI_MODEL:-phi3.5:3.8b-mini-instruct-q4_K_M}"
 OLLAMA_GENERATION_MODELS="${OLLAMA_GENERATION_MODELS:-}"
 # Chat backend: "ollama" (default) or "vllm" (Qwen 2.5 7B on a local vLLM server, see
-# deployment/start_vllm.sh). With vllm, Ollama only serves embeddings and Gemma is not offered.
+# deployment/start_vllm.sh). With vllm, Ollama only serves embeddings and only Qwen is offered.
 LLM_BACKEND="${LLM_BACKEND:-ollama}"
 VLLM_PORT="${VLLM_PORT:-8001}"
 VLLM_BASE_URL="${VLLM_BASE_URL:-http://127.0.0.1:$VLLM_PORT/v1}"
@@ -24,7 +28,7 @@ if [[ "$LLM_BACKEND" == "vllm" ]]; then
 else
   # Repairs the app-level model allowlist only (which models the Study Session selector offers and
   # resolves) - it does not affect what gets pulled or warmed at startup, which is Qwen alone below.
-  for required_model_id in qwen-2.5-7b gemma3-12b; do
+  for required_model_id in qwen-2.5-7b gemma3-12b llama3.1-8b mistral-7b phi3.5-mini; do
     case ",$OLLAMA_GENERATION_MODELS," in
       *",$required_model_id,"*) ;;
       *) OLLAMA_GENERATION_MODELS="${OLLAMA_GENERATION_MODELS:+$OLLAMA_GENERATION_MODELS,}$required_model_id" ;;
@@ -35,7 +39,7 @@ DEFAULT_MODEL="${OLLAMA_DEFAULT_GENERATION_MODEL:-qwen-2.5-7b}"
 QUIZ_DEFAULT_MODEL="${OLLAMA_QUIZ_DEFAULT_GENERATION_MODEL:-qwen-2.5-7b}"
 # Only consulted when PRELOAD_ALL_MODELS=true (benchmarking): every configured model, pulled once
 # up front instead of lazily. Startup itself only ever pulls/warms $OLLAMA_CHAT_MODEL.
-AVAILABLE_MODELS="${AVAILABLE_MODELS:-$OLLAMA_CHAT_MODEL,$OLLAMA_GEMMA3_12B_MODEL}"
+AVAILABLE_MODELS="${AVAILABLE_MODELS:-$OLLAMA_CHAT_MODEL,$OLLAMA_GEMMA3_12B_MODEL,$OLLAMA_LLAMA31_8B_MODEL,$OLLAMA_MISTRAL_7B_MODEL,$OLLAMA_PHI35_MINI_MODEL}"
 PRELOAD_ALL_MODELS="${PRELOAD_ALL_MODELS:-false}"
 OLLAMA_EMBEDDING_MODEL="${OLLAMA_EMBEDDING_MODEL:-bge-m3}"
 GGUF_MODEL_PATH="${GGUF_MODEL_PATH:-}"
@@ -49,7 +53,7 @@ MANAGED_STATE_ROOT="${AI_TUTOR_MANAGED_STATE_ROOT:-/kaggle/working}"
 
 export PROJECT_ROOT BACKEND_PORT FRONTEND_PORT PUBLIC_PORT OLLAMA_HOST
 export LLM_BACKEND VLLM_PORT VLLM_BASE_URL
-export OLLAMA_CHAT_MODEL OLLAMA_GEMMA3_12B_MODEL
+export OLLAMA_CHAT_MODEL OLLAMA_GEMMA3_12B_MODEL OLLAMA_LLAMA31_8B_MODEL OLLAMA_MISTRAL_7B_MODEL OLLAMA_PHI35_MINI_MODEL
 export OLLAMA_GENERATION_MODELS OLLAMA_DEFAULT_GENERATION_MODEL="$DEFAULT_MODEL"
 export OLLAMA_QUIZ_DEFAULT_GENERATION_MODEL="$QUIZ_DEFAULT_MODEL" OLLAMA_EMBEDDING_MODEL
 export AI_TUTOR_DATA_DIR="${AI_TUTOR_DATA_DIR:-$PROJECT_ROOT/data}"
@@ -65,6 +69,11 @@ export QUIZ_GENERATION_RETRY_LIMIT="${QUIZ_GENERATION_RETRY_LIMIT:-3}"
 export AI_TUTOR_CHAT_NUM_CTX="${AI_TUTOR_CHAT_NUM_CTX:-16384}"
 export AI_TUTOR_GENERATION_KEEP_ALIVE="${AI_TUTOR_GENERATION_KEEP_ALIVE:-30m}"
 export OLLAMA_KEEP_ALIVE="${OLLAMA_KEEP_ALIVE:-$AI_TUTOR_GENERATION_KEEP_ALIVE}"
+# One generation model resident at a time (sequential switching): two of the 4-12B generation models
+# plus bge-m3 do not reliably fit a 15 GB T4, so the first request for another model unloads the
+# previous one (never bge-m3 or Vision); see backend/model_registry.release_other_generation_models.
+# Set false on a larger GPU to let Ollama keep several models loaded.
+export AI_TUTOR_EXCLUSIVE_GENERATION_MODEL="${AI_TUTOR_EXCLUSIVE_GENERATION_MODEL:-true}"
 # Vision AI for PDF figures (backend/vision_service.py): auto = only with a GPU, on, or off. It is
 # optional: without it, figures are still indexed through OCR. The backend sends one figure at a time
 # and sets a short keep_alive (AI_TUTOR_VISION_KEEP_ALIVE), so on a T4 the ~3.2 GB model only sits next

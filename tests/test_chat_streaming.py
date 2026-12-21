@@ -92,7 +92,7 @@ class StreamGeneratorTests(StreamingTestBase):
 
     def test_streams_the_answer_in_order_and_saves_it_only_at_the_end(self):
         events = self.events()
-        self.assertEqual(next(events), {"type": "start", "model": "qwen-runtime"})
+        self.assertEqual(next(events), {"type": "start", "model": "qwen-runtime", "model_id": "qwen-2.5-7b"})
         deltas = [next(events) for _ in PIECES]
         self.assertEqual([e["text"] for e in deltas], PIECES)
         self.assertEqual(self.saved(), [])                       # nothing saved while it streams
@@ -191,6 +191,7 @@ class StreamingApiTests(StreamingTestBase):
                 response = self.post(self.client(), accept=accept)
                 self.assertEqual(response.headers["content-type"], "application/json")
                 self.assertEqual(set(response.json()), {"user_message", "assistant_message", "answer", "model",
+                                                        "model_id", "response_ms", "first_token_ms",
                                                         "grounding_status", "citations"})
 
     def test_model_error_becomes_an_error_event_and_saves_nothing(self):

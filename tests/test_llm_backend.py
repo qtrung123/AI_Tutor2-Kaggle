@@ -58,7 +58,7 @@ class BackendSelectionTests(unittest.TestCase):
     def test_ollama_is_the_default_and_the_fallback_for_unknown_values(self):
         self.assertEqual(config_under({})["backend"], "ollama")
         self.assertEqual(config_under({"LLM_BACKEND": "something-else"})["backend"], "ollama")
-        self.assertEqual(config_under({})["models"], ["qwen-2.5-7b", "gemma3-12b"])
+        self.assertEqual(config_under({})["models"], ["qwen-2.5-7b", "gemma3-12b", "llama3.1-8b", "mistral-7b", "phi3.5-mini"])
 
     def test_vllm_is_selected_explicitly_and_offers_only_qwen(self):
         selected = config_under({"LLM_BACKEND": "VLLM"})

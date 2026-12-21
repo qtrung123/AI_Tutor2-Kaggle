@@ -62,8 +62,10 @@ CHAT_MODEL = os.getenv("OLLAMA_CHAT_MODEL", "hf.co/bartowski/Qwen2.5-7B-Instruct
 # models are pulled at Kaggle startup - only Qwen, the default, is pulled/warmed there; every other
 # configured model here is pulled lazily on first use, see backend/model_registry.py and
 # deployment/start_kaggle.sh). Existing OLLAMA_CHAT_MODEL deployments continue to expose one model.
-# vLLM serves Qwen 2.5 7B only, so Gemma is not offered there.
-_DEFAULT_GENERATION_MODELS = "qwen-2.5-7b" if LLM_BACKEND == "vllm" else "qwen-2.5-7b,gemma3-12b"
+# vLLM serves Qwen 2.5 7B only, so the other models are not offered there.
+_DEFAULT_GENERATION_MODELS = (
+    "qwen-2.5-7b" if LLM_BACKEND == "vllm" else "qwen-2.5-7b,gemma3-12b,llama3.1-8b,mistral-7b,phi3.5-mini"
+)
 GENERATION_MODELS = tuple(dict.fromkeys(
     model.strip() for model in os.getenv("OLLAMA_GENERATION_MODELS", _DEFAULT_GENERATION_MODELS).split(",") if model.strip()
 )) or tuple(_DEFAULT_GENERATION_MODELS.split(","))
@@ -87,6 +89,11 @@ CHAT_NUM_CTX = int(os.getenv("AI_TUTOR_CHAT_NUM_CTX", "16384"))
 # ~1024 tokens is roughly 700 English words, well above a detailed "explain more" answer.
 CHAT_MAX_TOKENS = int(os.getenv("AI_TUTOR_CHAT_MAX_TOKENS", "1024"))
 GENERATION_KEEP_ALIVE = os.getenv("AI_TUTOR_GENERATION_KEEP_ALIVE", "30m")
+# Sequential model switching for a small GPU (a 15 GB T4): before a generation model is first loaded,
+# the other generation models Ollama still holds are unloaded (never bge-m3 or the Vision model), see
+# backend/model_registry.release_other_generation_models. deployment/start_kaggle.sh turns it on;
+# off by default so a local or larger-GPU setup keeps Ollama's own residency unchanged.
+GENERATION_MODEL_EXCLUSIVE = os.getenv("AI_TUTOR_EXCLUSIVE_GENERATION_MODEL", "false").lower() in {"1", "true", "yes", "on"}
 QUIZ_SEMANTIC_VALIDATION_ENABLED = os.getenv(
     "QUIZ_SEMANTIC_VALIDATION_ENABLED", "true"
 ).lower() in {"1", "true", "yes", "on"}
