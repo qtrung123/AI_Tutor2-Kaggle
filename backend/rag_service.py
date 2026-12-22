@@ -8,6 +8,7 @@ from backend import perf_timing, vector_store
 from backend.conversation_store import (
     add_exchange,
     add_message,
+    claim_conversation_model,
     get_conversation,
     update_conversation_title,
 )
@@ -316,19 +317,24 @@ def _set_first_title(owner_id: str, conversation_id: str, conversation: dict, ex
         update_conversation_title(owner_id, conversation_id, title, return_conversation=False)
 
 
-def _conversation_for_answer(owner_id: str, conversation_id: str) -> dict:
+def _conversation_for_answer(owner_id: str, conversation_id: str, model_id: str | None = None) -> dict:
     """The conversation with just what answering needs: its last HISTORY_MESSAGES messages (the
     prompt history and the previous question for a follow-up), without citations. The full
-    history with citations is only loaded for the conversation view (GET /api/conversations/{id})."""
-    return get_conversation(owner_id, conversation_id, include_messages=True,
-                            recent_messages=HISTORY_MESSAGES, include_citations=False)
+    history with citations is only loaded for the conversation view (GET /api/conversations/{id}).
+
+    Model isolation: the conversation must belong to the requested model (an empty unattributed one is
+    claimed for it), so the history in the prompt is only ever that model's own; otherwise
+    ConversationModelMismatch (a ValueError) is raised before anything is saved or generated."""
+    conversation = get_conversation(owner_id, conversation_id, include_messages=True,
+                                    recent_messages=HISTORY_MESSAGES, include_citations=False)
+    return claim_conversation_model(owner_id, conversation, model_id)
 
 
 def answer_conversation_message(owner_id: str, conversation_id: str, message: str, model_id: str | None = None) -> dict:
     """Answer and persist one message in a source-isolated conversation."""
     model = resolve_generation_model(model_id)
     public_id = _public_model_id(model, model_id)
-    conversation = _conversation_for_answer(owner_id, conversation_id)
+    conversation = _conversation_for_answer(owner_id, conversation_id, model_id)
     user_message = add_message(owner_id, conversation_id, "user", message.strip())
 
     existing_messages = conversation.get("messages", [])
@@ -374,7 +380,7 @@ def stream_conversation_message(owner_id: str, conversation_id: str, message: st
     propagate to the caller, also with nothing saved."""
     model = resolve_generation_model(model_id)
     public_id = _public_model_id(model, model_id)
-    conversation = _conversation_for_answer(owner_id, conversation_id)
+    conversation = _conversation_for_answer(owner_id, conversation_id, model_id)
     text = message.strip()
 
     def stopped() -> bool:

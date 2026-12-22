@@ -238,9 +238,13 @@ def _chat_answers(connection, owner_id: str) -> list[dict]:
         return []
     columns = db.table_columns(connection, "messages")
     generation_columns = [column for column in ("model_id", "runtime_model", "response_ms", "first_token_ms") if column in columns]
+    # The model the conversation is scoped to (NULL: an earlier conversation with no reliable model record).
+    conversation_model = ("c.model_id AS conversation_model_id, "
+                          if "model_id" in db.table_columns(connection, "conversations") else "")
     rows = connection.execute(
         "SELECT m.id, m.conversation_id, m.role, m.content, m.grounding_status, m.created_at, "
         + "".join(f"m.{column}, " for column in generation_columns)
+        + conversation_model
         + "c.document_id AS conversation_document_id, c.title AS conversation_title "
         "FROM messages m JOIN conversations c ON c.id = m.conversation_id "
         "WHERE c.owner_id = ? AND c.document_id IS NOT NULL ORDER BY c.document_id, m.conversation_id, m.created_at",
@@ -264,6 +268,7 @@ def _chat_answers(connection, owner_id: str) -> list[dict]:
         out.append({
             "artifact": "chat", "message_id": item["id"], "conversation_id": item["conversation_id"],
             "conversation_title": item["conversation_title"], "document_id": item["conversation_document_id"],
+            "conversation_model_id": item.get("conversation_model_id") or UNKNOWN_MODEL,
             "model_id": model_id or UNKNOWN_MODEL, "runtime_model": runtime_model,
             "llm_generated": (runtime_model is not None) if model_id else None,
             "answer_source": ("llm" if runtime_model else "fallback") if model_id else UNKNOWN_MODEL,
@@ -434,6 +439,7 @@ def _md_chat(lines: list[str], answer: dict) -> None:
     first_token = f", first token {_ms(answer['first_token_ms'])}" if answer.get("first_token_ms") is not None else ""
     lines += [f"#### Chat answer `{answer['message_id']}`", "",
               f"- Model: `{answer['model_id']}`" + (f" (runtime `{answer['runtime_model']}`)" if answer["runtime_model"] else "") + generated,
+              f"- Conversation: {answer.get('conversation_title') or '(untitled)'} (chat of `{answer.get('conversation_model_id', UNKNOWN_MODEL)}`)",
               f"- Created: {answer['created_at']}", f"- Response time: {_ms(answer['response_ms'])}{first_token}",
               f"- Grounding: {answer['grounding_status'] or 'not recorded'}", "",
               f"**Question:** {answer['question'] or '(not found)'}", "", "**Answer:**", "", str(answer["answer"]), ""]

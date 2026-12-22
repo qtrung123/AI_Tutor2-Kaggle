@@ -269,7 +269,9 @@ class ConversationFlowAssertions:
 
     def test_new_chat_creates_a_separate_conversation_and_reuses_an_empty_one(self):
         new_chat = self.out["newChat"]
-        self.assertEqual(new_chat["posts"][-1], {"title": "New conversation", "document_ids": ["lecture.pdf"], "new_conversation": True})
+        # "New chat" belongs to the selected model (the default, Qwen, in this harness).
+        self.assertEqual(new_chat["posts"][-1], {"title": "New conversation", "document_ids": ["lecture.pdf"], "new_conversation": True,
+                                                 "model_id": "qwen-2.5-7b"})
         self.assertEqual((new_chat["count"], new_chat["active"], new_chat["header"]), ("3", ["New conversation"], "New conversation"))
         self.assertEqual(len(new_chat["messages"]), 1)   # only the empty-chat hint
         self.assertNotIn("What is an ISR?", new_chat["messages"])

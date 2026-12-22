@@ -93,7 +93,9 @@ class ChatQueryTests(unittest.TestCase):
     # -- helpers --------------------------------------------------------------------------------
 
     def conversation(self, owner="alice", document="lecture.pdf"):
-        return conversation_store.create_conversation(owner, document_ids=[document], new_conversation=True)["id"]
+        # Scoped to the model the chat helper answers with, as the Study Session creates conversations.
+        return conversation_store.create_conversation(owner, document_ids=[document], new_conversation=True,
+                                                      model_id="qwen-2.5-7b")["id"]
 
     def seed(self, conversation_id, exchanges, owner="alice"):
         """`exchanges` question/answer pairs; every third answer has no citations, the others 4."""

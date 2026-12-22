@@ -55,7 +55,8 @@ class FakeModel:
 def ask(question, history=(), streaming=False):
     """One answer through rag_service with storage and retrieval faked: (result, options, prompt, query)."""
     FakeModel.calls = []
-    conversation = {"title": "Chat", "document_id": "os.pdf", "messages": list(history)}
+    conversation = {"id": "c", "title": "Chat", "document_id": "os.pdf", "model_id": "qwen-2.5-7b",
+                    "messages": list(history)}
     with patch.object(rag_service, "ChatOllama", FakeModel), \
             patch.object(rag_service, "resolve_generation_model", return_value="qwen"), \
             patch.object(rag_service, "get_conversation", return_value=conversation), \

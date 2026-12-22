@@ -164,18 +164,27 @@ class ChatTestBase(unittest.TestCase):
 class ChatAttributionTests(ChatTestBase):
     """The RAG chatbot answers with the selected model, and each saved answer names that model."""
 
-    def test_switching_models_mid_conversation_keeps_each_answer_attributed(self):
-        """Qwen answers, the learner switches to Llama (streamed), then Phi (JSON): every saved answer
-        records the model that actually produced it, and that model was the one called."""
-        rag_service.answer_conversation_message(self.user["id"], self.conversation["id"], "What is paging?", "qwen-2.5-7b")
-        events = list(rag_service.stream_conversation_message(self.user["id"], self.conversation["id"], "And the TLB?",
+    def chat_for(self, model_id):
+        return conversation_store.create_conversation(self.user["id"], "New conversation", ["lecture.pdf"],
+                                                      model_id=model_id)
+
+    def test_switching_models_uses_each_models_own_chat_and_records_the_model_that_answered(self):
+        """Qwen answers in its chat, the learner switches to Llama (streamed), then Phi (JSON): each model
+        answers in its own conversation, the model called is the one selected, every saved answer names it,
+        and no prompt carries another model's exchange. (Before model-scoped chats one conversation was
+        continued across models and the second model saw the first model's history.)"""
+        qwen, llama, phi = self.conversation, self.chat_for("llama3.1-8b"), self.chat_for("phi3.5-mini")
+        rag_service.answer_conversation_message(self.user["id"], qwen["id"], "What is paging?", "qwen-2.5-7b")
+        events = list(rag_service.stream_conversation_message(self.user["id"], llama["id"], "And the TLB?",
                                                               "llama3.1-8b"))
-        rag_service.answer_conversation_message(self.user["id"], self.conversation["id"], "Why?", "phi3.5-mini")
+        rag_service.answer_conversation_message(self.user["id"], phi["id"], "Why?", "phi3.5-mini")
         self.assertEqual([instance.options["model"] for instance in FakeStreamingModel.instances],
                          [QWEN_REF, ALL_REFS["llama3.1-8b"], ALL_REFS["phi3.5-mini"]])
         self.assertEqual((events[0]["model_id"], events[-1]["model_id"]), ("llama3.1-8b", "llama3.1-8b"))
         self.assertEqual(events[-1]["assistant_message"]["model_id"], "llama3.1-8b")
-        rows = self.assistant_rows()
+        rows = [message for conversation in (qwen, llama, phi)
+                for message in conversation_store.get_conversation(self.user["id"], conversation["id"])["messages"]
+                if message["role"] == "assistant"]
         self.assertEqual([(row["model_id"], row["runtime_model"]) for row in rows],
                          [("qwen-2.5-7b", QWEN_REF), ("llama3.1-8b", ALL_REFS["llama3.1-8b"]),
                           ("phi3.5-mini", ALL_REFS["phi3.5-mini"])])
@@ -183,10 +192,22 @@ class ChatAttributionTests(ChatTestBase):
             self.assertIsInstance(row["response_ms"], int)
         self.assertIsInstance(rows[1]["first_token_ms"], int)      # streamed
         self.assertIsNone(rows[0]["first_token_ms"])                # JSON answer: nothing streamed
-        # Citations and grounding are unchanged by the model switch.
         self.assertTrue(all(row["citations"] and row["grounding_status"] == "supported" for row in rows))
-        # History is plain text, so the second model sees the first model's exchange.
-        self.assertIn("What is paging?", FakeStreamingModel.instances[1].prompt)
+        # History isolation: Llama and Phi never see Qwen's exchange.
+        self.assertNotIn("What is paging?", FakeStreamingModel.instances[1].prompt)
+        self.assertNotIn("And the TLB?", FakeStreamingModel.instances[2].prompt)
+        self.assertEqual(conversation_store.get_conversation(self.user["id"], qwen["id"])["model_id"], "qwen-2.5-7b")
+
+    def test_another_model_can_never_continue_a_chat(self):
+        rag_service.answer_conversation_message(self.user["id"], self.conversation["id"], "What is paging?", "qwen-2.5-7b")
+        for model_id in ("gemma3-12b", "llama3.1-8b", "mistral-7b", "phi3.5-mini"):
+            with self.subTest(model_id=model_id):
+                with self.assertRaises(conversation_store.ConversationModelMismatch):
+                    rag_service.answer_conversation_message(self.user["id"], self.conversation["id"], "Q?", model_id)
+                with self.assertRaises(conversation_store.ConversationModelMismatch):
+                    rag_service.stream_conversation_message(self.user["id"], self.conversation["id"], "Q?", model_id)
+        self.assertEqual(len(FakeStreamingModel.instances), 1)   # only Qwen was ever called
+        self.assertEqual(len(conversation_store.get_conversation(self.user["id"], self.conversation["id"])["messages"]), 2)
 
     def test_a_fixed_answer_without_a_model_call_records_no_runtime_model(self):
         with patch.object(rag_service, "_retrieve_conversation_docs", return_value=[]):
@@ -211,7 +232,9 @@ class ChatAttributionTests(ChatTestBase):
 class ChatExportTests(ChatTestBase):
     def test_export_groups_chat_answers_by_the_model_that_answered_with_response_time(self):
         rag_service.answer_conversation_message(self.user["id"], self.conversation["id"], "What is paging?", "gemma3-12b")
-        list(rag_service.stream_conversation_message(self.user["id"], self.conversation["id"], "And the TLB?", "mistral-7b"))
+        mistral = conversation_store.create_conversation(self.user["id"], "New conversation", ["lecture.pdf"],
+                                                         model_id="mistral-7b")
+        list(rag_service.stream_conversation_message(self.user["id"], mistral["id"], "And the TLB?", "mistral-7b"))
         with patch.object(evaluation_export.quiz_store, "_connect", lambda: conversation_store._connect()):
             export = evaluation_export.build_export(self.user["id"], resolve_evidence=False)
             only_mistral = evaluation_export.build_export(self.user["id"], model_ids=["mistral-7b"], resolve_evidence=False)
@@ -222,6 +245,8 @@ class ChatExportTests(ChatTestBase):
         self.assertEqual((answer["question"], answer["runtime_model"], answer["llm_generated"]),
                          ("And the TLB?", ALL_REFS["mistral-7b"], True))
         self.assertEqual(answer["answer"], "".join(PIECES))
+        self.assertEqual(answer["conversation_model_id"], "mistral-7b")
+        self.assertEqual(by_model["gemma3-12b"]["chat_answers"][0]["conversation_model_id"], "gemma3-12b")
         self.assertIsInstance(answer["response_ms"], int)
         self.assertEqual(by_model["mistral-7b"]["counts"]["chat_answers"], 1)
         self.assertEqual(by_model["gemma3-12b"]["chat_response_ms"]["answers_timed"], 1)

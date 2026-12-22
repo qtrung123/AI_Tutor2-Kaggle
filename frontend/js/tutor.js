@@ -191,8 +191,11 @@ function formatBackendAnswer(data) {
 // as it is generated. A plain JSON reply (an older backend) is still accepted as the full answer.
 async function requestTutorAnswer(userText, options = {}) {
   const { signal, onDelta = () => {}, onStart } = options;
-  const conversation = await ensureStudySessionConversation();
   const modelId = await ensureSelectedModelReady();
+  const conversation = await ensureStudySessionConversation();
+  if (!conversation || (conversation.model_id && conversation.model_id !== modelId)) {
+    throw new Error("The model changed while sending. Ask your question again in this model's chat.");
+  }
 
   const response = await fetch(`${CONVERSATIONS_API_URL}/${conversation.id}/messages`, {
     method: "POST",
@@ -278,8 +281,73 @@ function conversationDocumentId(conversation) {
   return conversation.document_id || (conversation.document_ids?.length === 1 ? conversation.document_ids[0] : null);
 }
 
+// ---- Model scope: every chat belongs to ONE model, like Summary, Flashcards and Quiz -------------
+// The list is read per model (GET /api/conversations?model_id=), a remembered chat is remembered per
+// document AND model, and switching the model shows only that model's chats (an empty chat when it
+// has none). The backend refuses to continue a chat with another model, so one model's history never
+// reaches another model's prompt.
+function conversationListUrl(modelId = viewModelId()) {
+  return `${CONVERSATIONS_API_URL}?model_id=${encodeURIComponent(modelId)}`;
+}
+
+function conversationOfSelectedModel(conversation) {
+  return Boolean(conversation) && (!conversation.model_id || conversation.model_id === viewModelId());
+}
+
+// The selected model's conversations, or null when the model changed while they were loading (the
+// newer model's own load is the one that counts).
+async function fetchSelectedModelConversations() {
+  const modelId = viewModelId();
+  const list = await fetchJson(conversationListUrl(modelId));
+  if (modelId !== viewModelId()) return null;
+  return list.filter((item) => !item.model_id || item.model_id === modelId);
+}
+
+async function refreshConversationList() {
+  const list = await fetchSelectedModelConversations();
+  if (list) conversations = list;
+}
+
+function rememberedConversationKey(documentId) {
+  return `activeConversationId:${currentUser.id}:${documentId}:${viewModelId()}`;
+}
+
+// Called whenever the selected model changes (applyModelScope): the previous model's open chat is
+// closed, the new model's chats are loaded and the Study Session reopens the chat last used with this
+// model for this document -- or shows an empty, unsaved chat. An answer still streaming for the previous
+// model keeps going and is saved in that model's chat (shown again when switching back).
+let tutorScopeModelId = null;   // the model whose chats are loaded (or loading)
+
+async function switchTutorModelScope() {
+  // Start-up replaces an empty selection with the default model: the same chats, nothing to reload.
+  if (tutorScopeModelId === viewModelId()) return;
+  openConversationSeq += 1;   // a chat of the previous model still loading must not land here
+  activeConversation = null;
+  conversations = [];
+  conversationEditingId = null;
+  conversationConfirmDeleteId = null;
+  renderConversationList();
+  renderConversationSources();
+  renderConversationMessages();
+  updateConversationHeader();
+  const modelId = viewModelId();
+  const listReady = loadConversations().catch((error) => {
+    showToast(error.message || "Could not load conversations");
+  });
+  conversationListReady = listReady;   // ensureStudySessionConversation waits for it
+  await listReady;
+  if (modelId !== viewModelId() || !activeDocumentId || document.body.dataset.page !== "session") return;
+  const ready = ensureStudySessionConversation({ create: false }).catch((error) => {
+    showToast(error.message || "Could not open this model's chat");
+  });
+  sessionConversationPending = ready;
+  ready.then(() => { if (sessionConversationPending === ready) sessionConversationPending = null; });
+  await ready;
+}
+
 function sessionConversations() {
-  return activeDocumentId ? conversations.filter((item) => conversationDocumentId(item) === activeDocumentId) : conversations;
+  const ofModel = conversations.filter(conversationOfSelectedModel);
+  return activeDocumentId ? ofModel.filter((item) => conversationDocumentId(item) === activeDocumentId) : ofModel;
 }
 
 function conversationsLocked() {
@@ -469,7 +537,7 @@ function rememberConversation(conversation) {
   if (!currentUser || !conversation) return;
   writeLocalPref(`activeConversationId:${currentUser.id}`, conversation.id);
   const documentId = conversationDocumentId(conversation);
-  if (documentId) writeLocalPref(`activeConversationId:${currentUser.id}:${documentId}`, conversation.id);
+  if (documentId) writeLocalPref(rememberedConversationKey(documentId), conversation.id);
 }
 
 // Only the most recent open wins: a slower earlier response (quick chat or document switches) must
@@ -485,6 +553,7 @@ async function openConversation(conversationId) {
   try {
     const conversation = await fetchJson(`${CONVERSATIONS_API_URL}/${conversationId}`);
     if (seq !== openConversationSeq) return;
+    if (!conversationOfSelectedModel(conversation)) return;   // another model's chat is never shown
     activeConversation = conversation;
     rememberConversation(activeConversation);
     conversationEditingId = null;
@@ -504,7 +573,8 @@ async function createChatConversation() {
   if (conversationsLocked()) return;
   try {
     const documentItem = getActiveStudySessionDocument();
-    if (activeConversation && conversationDocumentId(activeConversation) === documentItem.id && !(activeConversation.messages || []).length) {
+    if (activeConversation && conversationDocumentId(activeConversation) === documentItem.id
+        && conversationOfSelectedModel(activeConversation) && !(activeConversation.messages || []).length) {
       chatInput.focus({ preventScroll: true });
       showToast("This chat is still empty. Ask your first question.");
       return;
@@ -512,7 +582,7 @@ async function createChatConversation() {
     const created = await fetchJson(CONVERSATIONS_API_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title: "New conversation", document_ids: [documentItem.id], new_conversation: true })
+      body: JSON.stringify({ title: "New conversation", document_ids: [documentItem.id], new_conversation: true, model_id: viewModelId() })
     });
     conversations = [created, ...conversations.filter((item) => item.id !== created.id)];
     await openConversation(created.id);
@@ -577,7 +647,10 @@ async function deleteChatConversation(conversationId) {
 // chat of its own document (the one last used for it) when the session opens. Opening a chat here
 // would fetch messages that are never shown.
 async function loadConversations() {
-  conversations = await fetchJson(CONVERSATIONS_API_URL);
+  tutorScopeModelId = viewModelId();
+  const list = await fetchSelectedModelConversations();
+  if (!list) return;   // the model changed meanwhile: its own load replaces this one
+  conversations = list;
   if (activeConversation && !conversations.some((item) => item.id === activeConversation.id)) activeConversation = null;
   renderConversationList();
   if (!activeConversation) { renderConversationMessages(); updateConversationHeader(); }
@@ -592,7 +665,7 @@ async function applyConversationSources() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ document_ids: documentIds })
     });
-    conversations = await fetchJson(CONVERSATIONS_API_URL);
+    await refreshConversationList();
     renderConversationList();
     renderConversationSources();
     updateConversationHeader();
@@ -665,7 +738,7 @@ async function sendTutorMessage(userText, { restoreOnError = false } = {}) {
     const repliedIn = data.assistant_message?.conversation_id;
     if (repliedIn && activeConversation?.id !== repliedIn) {
       streamRow?.remove();
-      conversations = await fetchJson(CONVERSATIONS_API_URL);
+      await refreshConversationList();
       return;
     }
     let answerElement = streamRow;
@@ -684,7 +757,7 @@ async function sendTutorMessage(userText, { restoreOnError = false } = {}) {
       messageList.scrollTop += answerElement.getBoundingClientRect().top - messageList.getBoundingClientRect().top - 8;
     }
     activeConversation.messages = [...(activeConversation.messages || []), data.user_message, data.assistant_message];
-    conversations = await fetchJson(CONVERSATIONS_API_URL);
+    await refreshConversationList();
     activeConversation.title = conversations.find((item) => item.id === activeConversation.id)?.title || activeConversation.title;
     renderConversationList();
     updateConversationHeader();

@@ -695,6 +695,7 @@ function applyModelScope({ closeQuizPlayer = true } = {}) {
   switchQuizModelView({ closePlayer: closeQuizPlayer });
   homeDocStates = new Map();   // per-model progress: never shown for another model
   if (dashboardData) loadDashboard();   // re-reads the document states too
+  if (currentUser) switchTutorModelScope();   // the AI Tutor shows only the selected model's chats
   if (activeDocumentId && document.body.dataset.page === "session") loadDocumentProgress(activeDocumentId);
 }
 
@@ -787,12 +788,17 @@ async function ensureStudySessionConversation({ create = true } = {}) {
   const documentItem = getActiveStudySessionDocument();
   if (conversationListReady) await conversationListReady;
   const documentIds = [documentItem.id];
-  if (activeConversation?.id && conversationDocumentId(activeConversation) === documentItem.id) {
+  // Chats are per document AND per model: another model's chat is never reused or continued.
+  if (activeConversation?.id && conversationDocumentId(activeConversation) === documentItem.id
+      && conversationOfSelectedModel(activeConversation)) {
     renderConversationList();
     return activeConversation;
   }
-  const forDocument = conversations.filter((conversation) => conversationDocumentId(conversation) === documentItem.id);
-  const rememberedId = currentUser ? readLocalPref(`activeConversationId:${currentUser.id}:${documentItem.id}`) : null;
+  const forDocument = conversations.filter((conversation) => conversationDocumentId(conversation) === documentItem.id
+    && conversationOfSelectedModel(conversation));
+  // The per-model key; else the pre-model-scope key (only ever matched against this model's own chats).
+  const rememberedId = currentUser ? (readLocalPref(rememberedConversationKey(documentItem.id))
+    || readLocalPref(`activeConversationId:${currentUser.id}:${documentItem.id}`)) : null;
   const existing = forDocument.find((conversation) => conversation.id === rememberedId) || forDocument[0];
 
   if (existing) {
@@ -810,11 +816,11 @@ async function ensureStudySessionConversation({ create = true } = {}) {
     return null;
   }
 
-  if (!activeConversation?.id || activeConversation.document_id !== documentItem.id) {
+  if (!activeConversation?.id || activeConversation.document_id !== documentItem.id || !conversationOfSelectedModel(activeConversation)) {
     const created = await fetchJson(CONVERSATIONS_API_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title: "New conversation", document_ids: documentIds })
+      body: JSON.stringify({ title: "New conversation", document_ids: documentIds, model_id: viewModelId() })
     });
     // Created by the first question being sent: the response already is the conversation, and the
     // message list (the question and its loading row) must not be re-rendered under the learner.

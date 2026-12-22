@@ -6,6 +6,7 @@ from uuid import uuid4
 from backend import db
 from config import DATABASE_PATH
 from backend.auth_store import LEGACY_USER_ID, initialize_auth_store
+from config import DEFAULT_GENERATION_MODEL
 
 
 def _now() -> str:
@@ -79,6 +80,47 @@ def _initialize_schema(connection: db.Connection) -> None:
     connection.execute(
         "CREATE INDEX IF NOT EXISTS idx_conversations_owner ON conversations(owner_id, updated_at)"
     )
+    # Every conversation belongs to one generation model, like Summaries, Flashcards and Quizzes: a
+    # model only ever lists, continues and reads the history of its own chats. NULL = not attributed.
+    db.add_column(connection, "conversations", "model_id", "TEXT")
+    _attribute_existing_conversations(connection)
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_conversations_scope ON conversations(owner_id, document_id, model_id)"
+    )
+
+
+def _attribute_existing_conversations(connection: db.Connection) -> None:
+    """Non-destructive backfill of conversations.model_id from what the messages reliably recorded.
+
+    A conversation is attributed only when it has at least one assistant answer, EVERY assistant answer
+    recorded a model_id and they all name the same model. Mixed-model conversations and conversations
+    with any answer whose model was not recorded stay NULL (unattributed): they are never shown to, or
+    continued by, a model, and every message stays in the database and in the Evaluation Export.
+    Conversations without any answer also stay NULL (nothing says which model they belong to).
+    Only NULL rows are updated, so this is idempotent and never re-attributes a conversation."""
+    connection.execute(
+        """
+        UPDATE conversations
+        SET model_id = (
+            SELECT MIN(m.model_id) FROM messages m
+            WHERE m.conversation_id = conversations.id AND m.role = 'assistant'
+        )
+        WHERE model_id IS NULL
+          AND EXISTS (SELECT 1 FROM messages m
+                      WHERE m.conversation_id = conversations.id AND m.role = 'assistant')
+          AND NOT EXISTS (SELECT 1 FROM messages m
+                          WHERE m.conversation_id = conversations.id AND m.role = 'assistant'
+                            AND (m.model_id IS NULL OR m.model_id = ''))
+          AND (SELECT COUNT(DISTINCT m.model_id) FROM messages m
+               WHERE m.conversation_id = conversations.id AND m.role = 'assistant') = 1
+        """
+    )
+
+
+def conversation_model_id(model_id: str | None) -> str:
+    """The model an answer is generated with, as conversations record it: the requested public id,
+    else the default model (what resolve_generation_model uses for None)."""
+    return str(model_id or "").strip() or DEFAULT_GENERATION_MODEL
 
 
 # model_id: public registry id; runtime_model: the reference the model call used (NULL when the fixed
@@ -108,26 +150,33 @@ def create_conversation(
     title: str = "New conversation",
     document_ids: list[str] | None = None,
     new_conversation: bool = False,
+    model_id: str | None = None,
 ) -> dict:
-    """Create a conversation scoped to exactly one document.
+    """Create a conversation scoped to exactly one document and one generation model.
 
-    By default the document's existing conversation is returned instead (one chat per Study Session);
-    new_conversation=True always starts another conversation for the same document ("New chat").
+    By default the document's existing conversation for that model is returned instead (one chat per
+    Study Session and model); new_conversation=True always starts another one ("New chat").
+    Without `model_id` (callers that predate model scoping) the document's first conversation of any
+    model is reused, and a new one is created unattributed: the first model that answers in it claims
+    it (claim_conversation_model), so it still never mixes two models.
     """
     initialize_conversation_store()
     unique_document_ids = list(dict.fromkeys(document_ids or []))
     if len(unique_document_ids) != 1:
         raise ValueError("A Study Session conversation requires exactly one document.")
     document_id = unique_document_ids[0]
-    existing = None if new_conversation else get_conversation_for_document(owner_id, document_id)
+    scope_model = str(model_id or "").strip() or None
+    existing = None if new_conversation else get_conversation_for_document(owner_id, document_id, scope_model)
     if existing:
         return get_conversation(owner_id, existing["id"], include_messages=True)
     conversation_id = str(uuid4())
     timestamp = _now()
     with _connect() as connection:
         connection.execute(
-            "INSERT INTO conversations (id, title, created_at, updated_at, owner_id, document_id) VALUES (?, ?, ?, ?, ?, ?)",
-            (conversation_id, title.strip() or "New conversation", timestamp, timestamp, owner_id, document_id),
+            "INSERT INTO conversations (id, title, created_at, updated_at, owner_id, document_id, model_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (conversation_id, title.strip() or "New conversation", timestamp, timestamp, owner_id, document_id,
+             scope_model),
         )
         connection.execute(
             "INSERT INTO conversation_sources (conversation_id, document_id) VALUES (?, ?)",
@@ -136,24 +185,35 @@ def create_conversation(
     return get_conversation(owner_id, conversation_id, include_messages=True)
 
 
-def list_conversations(owner_id: str) -> list[dict]:
+def list_conversations(owner_id: str, model_id: str | None = None) -> list[dict]:
+    """The owner's conversations, newest first; with `model_id`, only that model's own conversations
+    (unattributed legacy conversations are never listed for a model)."""
     initialize_conversation_store()
     with _connect() as connection:
-        rows = connection.execute(
-            "SELECT * FROM conversations WHERE owner_id = ? ORDER BY updated_at DESC", (owner_id,)
-        ).fetchall()
+        if model_id:
+            rows = connection.execute(
+                "SELECT * FROM conversations WHERE owner_id = ? AND model_id = ? ORDER BY updated_at DESC",
+                (owner_id, model_id),
+            ).fetchall()
+        else:
+            rows = connection.execute(
+                "SELECT * FROM conversations WHERE owner_id = ? ORDER BY updated_at DESC", (owner_id,)
+            ).fetchall()
         return [
             _conversation_result(connection, row)
             for row in rows
         ]
 
 
-def get_conversation_for_document(owner_id: str, document_id: str) -> dict | None:
+def get_conversation_for_document(owner_id: str, document_id: str, model_id: str | None = None) -> dict | None:
+    """The document's first conversation of `model_id`; of any model when None (legacy callers)."""
     initialize_conversation_store()
+    model_sql = " AND model_id = ?" if model_id else ""
     with _connect() as connection:
         row = connection.execute(
-            "SELECT * FROM conversations WHERE owner_id = ? AND document_id = ? ORDER BY created_at LIMIT 1",
-            (owner_id, document_id),
+            f"SELECT * FROM conversations WHERE owner_id = ? AND document_id = ?{model_sql} "
+            "ORDER BY created_at LIMIT 1",
+            (owner_id, document_id, *((model_id,) if model_id else ())),
         ).fetchone()
         return _conversation_result(connection, row) if row else None
 
@@ -231,6 +291,39 @@ def get_conversation(owner_id: str, conversation_id: str, include_messages: bool
                 for message in messages
             ]
         return result
+
+
+class ConversationModelMismatch(ValueError):
+    """The conversation belongs to another model (or to none that is known): answering it with the
+    requested model would mix two models' histories."""
+
+
+def claim_conversation_model(owner_id: str, conversation: dict, model_id: str | None) -> dict:
+    """Check that `model_id` (the default model when None) may continue `conversation`.
+
+    A conversation of another model raises ConversationModelMismatch. An unattributed (NULL) one is
+    claimed for `model_id` only while no model has answered in it; one with any answer stays unattributed and
+    raises, so a legacy or mixed history is never fed to a model. Returns the conversation with model_id."""
+    scope_model = conversation_model_id(model_id)
+    current = conversation.get("model_id")
+    if current == scope_model:
+        return conversation
+    if current:
+        raise ConversationModelMismatch(
+            "This conversation belongs to another model. Open or start a chat for the selected model.")
+    with _connect() as connection:
+        cursor = connection.execute(
+            "UPDATE conversations SET model_id = ? WHERE id = ? AND owner_id = ? AND model_id IS NULL "
+            "AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = conversations.id "
+            "AND m.role = 'assistant')",
+            (scope_model, conversation["id"], owner_id),
+        )
+        claimed = cursor.rowcount > 0
+    if not claimed:
+        raise ConversationModelMismatch(
+            "This earlier conversation has no reliable model record, so it cannot be continued. "
+            "Start a new chat for the selected model.")
+    return {**conversation, "model_id": scope_model}
 
 
 def update_conversation_title(owner_id: str, conversation_id: str, title: str,
