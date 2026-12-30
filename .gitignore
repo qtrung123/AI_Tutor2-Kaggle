@@ -4,6 +4,8 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+.coverage
+htmlcov/
 
 # Virtual environments
 .venv/
@@ -15,10 +17,40 @@ data/
 vectorstore/
 indexed_files.json
 
+# SQLite databases and their sidecar files, wherever they are
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
+
+# Evaluation exports and Google Drive backups (user data: keep them outside the repository)
+/evaluation_samples/
+tutorflow-evaluation-*
+evaluation-reset-*.json
+TutorFlow_Evaluation*/
+TutorFlow_Preserved*/
+AI_Tutor_Colab_Backup*/
+AI_Tutor_Persistence_Test*/
+
 # Environment files
 .env
 .env.*
 !.env.example
+
+# Credentials
+*.pem
+*.key
+client_secret*.json
+credentials.json
+token.json
 
 # Node
 node_modules/
@@ -29,9 +61,15 @@ npm-debug.log*
 ai-tutor-logs/
 ai-tutor-runtime/
 *.pid
+*.log
+.persist/
+.ai-tutor-runtime-markers/
+.ai-tutor-snapshot.json
 
 # OS/editor
 .DS_Store
 Thumbs.db
 .vscode/
 .idea/
+.claude/
+.ipynb_checkpoints/

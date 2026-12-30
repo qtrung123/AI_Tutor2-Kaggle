@@ -1124,22 +1124,6 @@ def delete_document_quiz_data(document_id: str, owner_id: str = LEGACY_USER_ID) 
         connection.execute("DELETE FROM quiz_validation_events WHERE owner_id = ? AND document_id = ?", (owner_id, document_id))
 
 
-def delete_document_attempts(
-    document_id: str, difficulty: str, topic_id: str = LEGACY_TOPIC_ID, owner_id: str = LEGACY_USER_ID
-) -> None:
-    """Reset active progress before regeneration while keeping completed history."""
-    initialize_quiz_store()
-    with _connect() as connection:
-        connection.execute(
-            "UPDATE quiz_attempts SET is_latest = 0 WHERE student_id = ? AND document_id = ? AND topic_id = ? AND difficulty = ?",
-            (owner_id, document_id, topic_id, difficulty),
-        )
-        connection.execute(
-            "DELETE FROM quiz_explanations WHERE owner_id = ? AND document_id = ? AND difficulty = ?",
-            (owner_id, document_id, difficulty),
-        )
-
-
 def save_quiz_validation_event(event: dict) -> dict:
     """Append one automated validation judgment for later evaluation."""
     initialize_quiz_store()

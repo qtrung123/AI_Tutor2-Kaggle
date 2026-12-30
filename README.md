@@ -143,10 +143,11 @@ http://127.0.0.1:8000/docs.
 ### Run the tests
 
 ```powershell
-pip install pytest
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 .\.venv\Scripts\python.exe -m pytest tests
 ```
 
+The versions the tests passed with are listed in [docs/DEPENDENCIES.md](docs/DEPENDENCIES.md).
 Some frontend tests run JavaScript with Node.js. Tests use temporary data directories and never
 read `.env.local`.
 

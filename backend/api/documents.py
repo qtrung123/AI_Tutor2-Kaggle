@@ -11,7 +11,7 @@ from typing import BinaryIO, Optional
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from backend import document_storage, google_calendar_sync, perf_timing, study_planner_store, subject_store
 from backend.api.deps import require_current_user
