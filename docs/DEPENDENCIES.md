@@ -5,8 +5,8 @@
 
 Versions are deliberately not pinned beyond the existing ranges. The table records the versions the full
 automated test suite passed with on 2026-12-30 (Windows, Python 3.13), so a later problem can be
-compared with a known working set. (In the development environment one
-wall-clock test failed under parallel load and passed when repeated alone.) "Clean install" is a new virtual environment created from
+compared with a known working set. In the development environment, one timing test failed under parallel
+load and passed when repeated alone. "Clean install" is a new virtual environment created from
 `requirements-dev.txt` that day; the same versions resolve for Linux with Python 3.12.
 These are not recorded from a Colab runtime: run `pip freeze` there to capture those.
 

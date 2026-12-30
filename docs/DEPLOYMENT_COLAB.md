@@ -1,155 +1,97 @@
-# Triển khai AI Tutor trên Google Colab
+# Deployment on Google Colab
 
-Google Colab là môi trường triển khai chính thức. Notebook:
-[`AI_Tutor_Colab.ipynb`](../AI_Tutor_Colab.ipynb). Triển khai trên Kaggle đã ngừng; notebook và hướng dẫn
-cũ còn trong lịch sử Git (tag `thesis-evaluated`).
-
-- Không đổi `/kaggle/working/AI_Tutor2` dù tên có chữ "kaggle": đường dẫn tuyệt đối của tài liệu được lưu
-  trong cơ sở dữ liệu.
-- `deployment/start_kaggle.sh` chỉ chuyển tiếp sang `start_colab.sh`, để các bản sao notebook cũ vẫn chạy.
-
-## 1. Kiến trúc
+Google Colab is the supported deployment, using [`AI_Tutor_Colab.ipynb`](../AI_Tutor_Colab.ipynb).
 
 ```text
-https://ai-tutor-gateway.<account>.workers.dev        (URL cố định cho người dùng)
-        |  Cloudflare Worker, proxy tới origin lưu trong Workers KV (khoá ORIGIN_URL)
-        v
-https://<random>.trycloudflare.com                    (Quick Tunnel, đổi mỗi lần chạy)
-        v
-nginx 127.0.0.1:7860
-   |-- /api/* --> FastAPI 127.0.0.1:8000 --> Ollama 127.0.0.1:11434 (GPU)
-   `-- /*     --> Node.js 127.0.0.1:3000          SQLite + Chroma + data/ trong /kaggle/working/AI_Tutor2
-                                                  <-> Google Drive (snapshot ~10 phút)
+Cloudflare Worker (permanent URL)  ->  Cloudflare Quick Tunnel (new URL on every start)
+  ->  nginx :7860  ->  /api/*  FastAPI :8000  ->  Ollama :11434 (GPU)
+                   ->  /*      Node.js :3000
 ```
 
-- Notebook mở Quick Tunnel trong lúc service khởi động. Nó chỉ ghi URL vào Workers KV sau khi tunnel trả
-  health đúng với instance id của lần chạy này, nên một phiên khác đang chạy tốt không bị thay sớm.
-- "Permanent AI Tutor URL (verified)" chỉ được in khi URL Worker trả về đúng instance id đó. Workers KV
-  có độ trễ lan truyền khoảng 60 giây.
-- Mã nguồn Cloudflare Worker **không** nằm trong repository này; notebook chỉ cập nhật KV.
-- UI và API cùng origin. Giới hạn upload là 100 MB, timeout 600 giây (`deployment/nginx.conf`).
+## 1. Setup
 
-## 2. Colab Secrets
+1. Open the notebook in Colab and choose **Runtime → Change runtime type → T4 GPU**.
+2. In the configuration cell, set `DRIVE_BACKUP_DIR` to your own Google Drive folder. Leave `PROJECT_ROOT`
+   unchanged: document paths under `/kaggle/working` are stored in the database.
+3. Add the secrets you need under the key icon and enable **Notebook access**. Never paste them into a cell.
 
-Tạo ở biểu tượng chìa khoá bên trái và bật **Notebook access**. Không dán giá trị vào cell.
+All secrets are optional; without one, only its feature is unavailable.
 
-| Secret | Dùng cho |
+| Secrets | Feature |
 | --- | --- |
-| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_CALENDAR_REDIRECT_URI`, `GOOGLE_CALENDAR_TOKEN_ENCRYPTION_KEY`, `AI_TUTOR_FRONTEND_URL` | Google Calendar. Redirect URI và frontend URL nên theo URL Worker cố định |
-| `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_KV_NAMESPACE_ID` | URL cố định. Thiếu thì app vẫn chạy qua URL trycloudflare tạm |
+| `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_KV_NAMESPACE_ID` | Permanent URL. Without them, use the temporary `trycloudflare.com` URL. |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_CALENDAR_REDIRECT_URI`, `GOOGLE_CALENDAR_TOKEN_ENCRYPTION_KEY`, `AI_TUTOR_FRONTEND_URL` | Google Calendar. The redirect URI and frontend URL must use the permanent URL. |
 
-Tất cả đều tuỳ chọn: thiếu secret nào thì chỉ tính năng tương ứng không hoạt động.
+The permanent URL needs a Cloudflare Worker that forwards requests to the address stored under the
+Workers KV key `ORIGIN_URL`. The Worker's code is not part of this repository. With another Cloudflare
+account, also change `GATEWAY_URL` in the tunnel cell.
 
-## 3. Chạy notebook
+## 2. Startup
 
-1. Mở notebook trong Colab và chọn runtime có GPU (đã thử với T4).
-2. Kiểm tra cell cấu hình, đặc biệt là `DRIVE_BACKUP_DIR`. Chỉ sửa giá trị trong cell này.
-3. Chọn **Run All**, cho phép truy cập Drive, rồi mở URL in ở cuối.
+Choose **Runtime → Run all** and allow access to Google Drive. The notebook updates the code from `main`,
+restores the saved data, installs the dependencies, opens the tunnel and runs `deployment/start_colab.sh`.
+That script starts Ollama, prepares the models, checks and updates the document index, and starts FastAPI,
+Node.js and nginx.
 
-Khi Run All lại trong cùng runtime, các bước không đổi (cài đặt, kéo model, khởi động service) được bỏ
-qua. Đặt `FORCE_RESTART = True` để buộc khởi động lại.
+Open the URL printed at the end. The permanent URL is shown as "verified" only after it reaches this
+runtime. Running all cells again reuses healthy services; set `FORCE_RESTART = True` to restart them.
 
-`start_colab.sh` kiểm tra chế độ lưu trữ, chạy Ollama, kéo và warm model mặc định cùng `bge-m3`, kiểm
-tra embedding marker của Chroma, index tăng dần `data/`, khởi động Uvicorn, Node và nginx, rồi kiểm tra
-`/api/health`. Trong lúc đó Qwen được warm song song.
+`deployment/start_kaggle.sh` only forwards to `start_colab.sh`, so that older notebook copies still work.
 
-## 4. Model
+## 3. Models
 
-- Năm model cho người dùng chọn: `qwen-2.5-7b` (mặc định), `gemma3-12b`, `llama3.1-8b`, `mistral-7b`,
-  `phi3.5-mini`. Cell cấu hình chỉ ghi Qwen; `start_colab.sh` tự thêm bốn model còn lại.
-- Chỉ Qwen và `bge-m3` được kéo khi khởi động. Các model khác được kéo khi dùng lần đầu.
-  `PRELOAD_ALL_MODELS = True` chỉ dành cho benchmark.
-- `AI_TUTOR_VISION = "auto"` đọc hình trong PDF bằng `qwen2.5vl:3b` khi có GPU. Kéo lỗi thì dùng OCR.
-- `OLLAMA_EMBEDDING_MODEL` phải là model đã dùng để tạo Chroma. Tên được ghi trong
-  `vectorstore/.embedding_model`. Nếu khác, script giữ bản Chroma cũ dưới tên có timestamp rồi index lại;
-  `REBUILD_CHROMA_ON_EMBEDDING_CHANGE=0` làm script dừng thay vì tự rebuild.
-- GGUF cục bộ (tuỳ chọn): nếu `OLLAMA_CHAT_MODEL` không phải `hf.co/...` và chưa có, script tạo model từ
-  `GGUF_MODEL_PATH`.
-- vLLM (tuỳ chọn): `LLM_BACKEND=vllm`, `deployment/start_vllm.sh`, cổng 8001. Notebook không dùng.
+- Startup downloads only `qwen-2.5-7b` and `bge-m3`. The other four models are downloaded when first used, so
+  their first response takes longer.
+- One language model is kept in GPU memory at a time, to fit a T4.
+- Do not change `OLLAMA_EMBEDDING_MODEL` for existing data: the vector store is then rebuilt.
+- `AI_TUTOR_VISION = "off"` disables figure descriptions; OCR still works.
 
-## 5. Lưu và khôi phục dữ liệu (Google Drive)
+## 4. Persistence and shutdown
 
-Ổ đĩa Colab mất khi runtime bị xoá. Notebook lưu `data/` và `vectorstore/` vào `DRIVE_BACKUP_DIR`:
+The Colab disk is deleted with the runtime. The notebook therefore saves `data/` and `vectorstore/` to
+`DRIVE_BACKUP_DIR`:
 
-- **Lưu** tự động khoảng 10 phút một lần và khi chạy cell lưu thủ công. Mọi database SQLite được sao chép
-  bằng backup API và kiểm tra. Bản mới chỉ thay bản cũ sau khi đọc lại từ Drive và khớp checksum; bản
-  trước đó được giữ trong `data.previous` và `vectorstore.previous`.
-- **Khôi phục** khi khởi động, chỉ khi runtime chưa có dữ liệu. Snapshot được kiểm tra trên bản sao cục
-  bộ trước. Backup của notebook cũ (không có checksum) vẫn dùng được.
-- `RESTORE_SNAPSHOT` để `"auto"`. Chỉ đổi khi notebook dừng và yêu cầu chọn `"current"` hoặc `"previous"`.
-- Trước khi ngắt kết nối: chạy cell lưu, chờ `Saved state to Google Drive (verified)`, rồi chạy
-  `drive.flush_and_unmount()` để Drive tải lên xong.
-- Notebook từ chối ghi vào thư mục có tên chứa `TutorFlow_Preserved` (dữ liệu đánh giá).
+- **Saving:** about every 10 minutes, and when the manual save cell runs. Databases are copied consistently,
+  and a new snapshot replaces the old one only after its checksums match on Drive. The snapshot before it
+  is kept in `data.previous` and `vectorstore.previous`.
+- **Restoring:** at startup, only when the runtime has no data yet. Keep `RESTORE_SNAPSHOT = "auto"` unless the
+  notebook stops and asks for `"current"` or `"previous"`.
 
-## 6. Kiểm tra service và log
+**Before disconnecting:**
 
-```bash
-curl -fsS http://127.0.0.1:7860/api/health
-ollama list
-ollama ps
-nvidia-smi
-tail -n 100 /kaggle/working/ai-tutor-logs/backend.log   # hoặc ollama.log, frontend.log, nginx.log, cloudflared.log
-```
+1. Run the manual save cell and wait for `Saved state to Google Drive (verified)`.
+2. Run `from google.colab import drive; drive.flush_and_unmount()` in a new cell to finish the upload.
+3. Choose **Runtime → Disconnect and delete runtime**.
 
-`/api/health` không chạy inference; nó báo model nào còn thiếu. Sau khi model trả lời ít nhất một lần, cột
-`PROCESSOR` của `ollama ps` cho biết model chạy trên GPU hay bị offload sang CPU.
+## 5. Troubleshooting
 
-## 7. Tuỳ chọn: durable mode (Supabase)
+Logs are in `/kaggle/working/ai-tutor-logs/` (`backend.log`, `ollama.log`, `nginx.log`, `cloudflared.log`).
+`curl -fsS http://127.0.0.1:7860/api/health` reports missing models.
 
-Cấu hình này **không** dùng trong notebook. Khi có `DATABASE_URL`, dữ liệu nằm ngoài runtime:
-
-| Dữ liệu | Nơi lưu |
+| Problem | Action |
 | --- | --- |
-| Tài khoản, hội thoại, tài liệu, summary, flashcard, quiz, planner, Google Calendar | Supabase PostgreSQL |
-| Chunk và embedding `bge-m3` (1024 chiều) | pgvector, bảng `document_chunks` |
-| File gốc PDF/TXT | Supabase Storage, bucket **private** `ai-tutor-documents` |
+| The restore stops because of checksums | Read the message, then set `RESTORE_SNAPSHOT` as it suggests. |
+| `BACKUP FAILED` | Do not disconnect. The last complete snapshot is still on Drive; fix the printed error and save again. |
+| The permanent URL is not verified | Wait about a minute for Cloudflare, or use the temporary URL. Check the three `CLOUDFLARE_*` secrets. |
+| 502 Bad Gateway | Check `backend.log`, then run again with `FORCE_RESTART = True`. |
+| Health reports a missing model | Check `ollama.log` and `ollama-pull-*.log`, and compare `ollama list` with the configuration. |
+| Slow answers | Check that `ollama ps` shows the GPU, and that a GPU runtime is selected. |
+| Google sign-in returns to the wrong page | Set `GOOGLE_CALENDAR_REDIRECT_URI` and `AI_TUTOR_FRONTEND_URL` to the permanent URL. |
+| `DATABASE_URL is not set` | Keep `AI_TUTOR_ALLOW_SQLITE` in the configuration cell. |
+| `git pull --ff-only` fails | Save the data, then use a new runtime. |
 
-Để bật, bỏ `AI_TUTOR_ALLOW_SQLITE` khỏi `APP_ENV` và đặt ba biến môi trường sau trước cell service. Notebook
-hiện không tự đọc chúng từ Colab Secrets, nên phải thêm tên vào `SECRET_KEYS`.
+## 6. Optional: durable mode
 
-| Biến | Giá trị |
-| --- | --- |
-| `DATABASE_URL` | `postgresql://USER:PASSWORD@HOST:PORT/postgres?sslmode=require`. Dùng **pooler** nếu runtime không có IPv6. Percent-encode ký tự đặc biệt trong mật khẩu (`@` → `%40`) |
-| `SUPABASE_URL` | `https://<project-ref>.supabase.co` |
-| `SUPABASE_SERVICE_ROLE_KEY` | Chỉ dùng phía server, không bao giờ gửi xuống trình duyệt |
+With an external Supabase project, data survives without Drive snapshots. The notebook does not use this
+mode. To enable it, remove `AI_TUTOR_ALLOW_SQLITE` from `APP_ENV`, and add `DATABASE_URL`, `SUPABASE_URL` and
+`SUPABASE_SERVICE_ROLE_KEY` to `SECRET_KEYS` and Colab Secrets.
 
-Script chạy `python -m backend.durable_setup` trước khi tải model và dừng nếu thiếu cấu hình, không kết nối
-được, thiếu pgvector hoặc bucket đang public. Nó không âm thầm quay về SQLite. Khi thành công, log có bốn
-dòng `[db]`, `[vectors]`, `[storage]`, `[security]`. `AI_TUTOR_DOCUMENT_STORAGE=local` giữ file gốc trên đĩa.
-Bảng chỉ được tạo hoặc bổ sung, không bị xoá. Dữ liệu SQLite cũ **không** được tự động chuyển sang.
-
-Nếu role không đủ quyền tạo pgvector, chạy một lần trong Supabase SQL Editor:
-
-```sql
-create extension if not exists vector with schema extensions;
-```
-
-App tự bật Row Level Security và thu hồi quyền của `anon`/`authenticated` trên các bảng của nó. Kiểm tra
-hoặc chạy tay:
-
-```sql
-select relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
-where n.nspname = 'public' and c.relkind = 'r' and not c.relrowsecurity;   -- phải rỗng
-alter table public.<table> enable row level security;
-revoke all on table public.<table> from anon, authenticated;
-```
-
-**Nghiệm thu:**
-
-1. Tạo tài khoản test, upload một PDF, hỏi một câu RAG, tạo summary, flashcard, quiz và study plan.
-2. Ghi lại kết quả của `python -m deployment.db_status --email <email-test>` (chạy trong thư mục project).
-3. Xoá runtime, Run All lại, chạy lại lệnh đó: `user_id`, `document_id`, `vectors` và số dòng phải giống hệt.
-4. Mở tài liệu trong trình xem và hỏi lại câu RAG.
-5. Đăng nhập tài khoản thứ hai: không thấy dữ liệu của tài khoản test.
-
-## 8. Lỗi thường gặp
-
-- **Notebook dừng vì checksum không khớp:** đọc thông báo, rồi chọn `RESTORE_SNAPSHOT` (mục 5).
-- **`BACKUP FAILED`:** snapshot trước vẫn còn trên Drive. Chưa ngắt kết nối; xử lý lỗi được in rồi lưu lại.
-- **URL Worker chưa "verified":** KV hoặc DNS có thể đang lan truyền. Kiểm tra ba secret `CLOUDFLARE_*`; trong lúc chờ dùng URL trycloudflare tạm.
-- **Google OAuth quay về sai trang:** `GOOGLE_CALENDAR_REDIRECT_URI` và `AI_TUTOR_FRONTEND_URL` phải trỏ tới URL Worker cố định.
-- **`DATABASE_URL is not set`:** cell cấu hình thiếu `AI_TUTOR_ALLOW_SQLITE: 1`.
-- **Health báo thiếu model:** xem `ollama.log` và `ollama-pull-*.log`; tên trong `ollama list` phải khớp cấu hình.
-- **502 Bad Gateway:** xem log backend và frontend, rồi chạy lại với `FORCE_RESTART = True`.
-- **Model chạy trên CPU:** kiểm tra `ollama ps` và VRAM; chọn runtime có GPU.
-- **`git pull --ff-only` thất bại:** thư mục project trong runtime có thay đổi cục bộ. Lưu dữ liệu trước, vì `data/` và `vectorstore/` cũng nằm trong thư mục đó, rồi dùng runtime mới.
+- Use the connection pooler URL with `sslmode=require`, and percent-encode special characters in the password.
+- The service-role key must stay on the server.
+- Before loading models, the script runs `python -m backend.durable_setup` and stops if the database, pgvector
+  or the private storage bucket is not ready. It never falls back to SQLite.
+- If the database role cannot create pgvector, run
+  `create extension if not exists vector with schema extensions;` once in the Supabase SQL editor.
+- Existing SQLite data is not migrated.
+- `python -m deployment.db_status --email <account>` prints the stored record counts, to compare before and
+  after a restart.
