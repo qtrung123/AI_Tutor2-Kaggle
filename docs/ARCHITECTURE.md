@@ -41,9 +41,8 @@ frontend/
   index.html  styles.css  server.js
   js/                     # Các classic script theo tính năng, nạp TRƯỚC app.js
   app.js                  # Tra cứu DOM, gắn event listener, khởi động ứng dụng
-deployment/               # start_kaggle.sh, start_vllm.sh, nginx.kaggle.conf, kaggle_persist.py, db_status.py
-kaggle_run_ollama_cloudflare.ipynb  # Notebook Kaggle đang dùng (Cloudflare, SQLite mode)
-kaggle_run.ipynb          # Notebook Kaggle cũ (ngrok); xem KAGGLE_DEPLOYMENT.md
+deployment/               # start_kaggle.sh, start_vllm.sh, nginx.kaggle.conf, db_status.py
+AI_Tutor_Colab_Demo (1).ipynb  # Notebook Google Colab (Cloudflare, SQLite mode, lưu vào Google Drive)
 config.py                 # Đường dẫn, model, tham số (đọc từ biến môi trường, .env.local khi chạy local)
 prompts/                  # Prompt LLM theo tính năng: chat/, quiz/, summary/, flashcards/, topics/ (đọc qua backend/prompt_loader.py)
 tests/                    # unittest/pytest; tests/frontend_source.py đọc toàn bộ JS frontend
@@ -182,19 +181,18 @@ Trình duyệt
 
 ## 8. Triển khai
 
-Chi tiết từng bước nằm trong [`KAGGLE_DEPLOYMENT.md`](../KAGGLE_DEPLOYMENT.md); sơ đồ ở
+Chi tiết từng bước nằm trong [`DEPLOYMENT_COLAB.md`](DEPLOYMENT_COLAB.md); sơ đồ ở
 [`docs/system-architecture/`](system-architecture/README.md). Tóm tắt:
 
 | Cấu hình | Lối vào | Lưu trữ |
 | --- | --- | --- |
 | Local | Trình duyệt -> Node :3000 (UI) và FastAPI :8000 (API, CORS) | SQLite mode (hoặc `DATABASE_URL` trong `.env.local`) |
-| **Kaggle đang dùng** (`kaggle_run_ollama_cloudflare.ipynb`) | Cloudflare Worker (URL cố định) -> Cloudflare Quick Tunnel -> nginx :7860 | SQLite mode (`AI_TUTOR_ALLOW_SQLITE=1`) + snapshot Kaggle Dataset mỗi ~10 phút |
-| Kaggle durable mode (tuỳ chọn) | Tunnel công khai -> nginx :7860 | Supabase PostgreSQL + pgvector + Storage |
-| Kaggle cũ (`kaggle_run.ipynb`) | ngrok -> nginx :7860 | Không đặt `AI_TUTOR_ALLOW_SQLITE`, nên chỉ chạy được ở durable mode |
+| **Google Colab** (`AI_Tutor_Colab_Demo (1).ipynb`) | Cloudflare Worker (URL cố định) -> Cloudflare Quick Tunnel -> nginx :7860 | SQLite mode (`AI_TUTOR_ALLOW_SQLITE=1`) + snapshot Google Drive mỗi ~10 phút |
+| Durable mode (tuỳ chọn, `start_kaggle.sh`) | Tunnel công khai -> nginx :7860 | Supabase PostgreSQL + pgvector + Storage |
 
-Trên Kaggle, notebook: cấu hình -> clone/cập nhật repo -> khôi phục `data/` + `vectorstore/` từ
-Kaggle Dataset (một lần mỗi runtime) -> cài apt/Ollama/pip/npm/cloudflared song song -> mở tunnel
-và cập nhật Worker -> chạy `deployment/start_kaggle.sh`. Script này: kiểm tra lưu trữ (SQLite mode
+Trên Colab, notebook: cấu hình -> clone/cập nhật repo -> khôi phục `data/` + `vectorstore/` từ
+Google Drive (chạy nền) và cài apt/Ollama/pip/npm/cloudflared song song -> mở tunnel -> chờ khôi phục
+xong -> chạy `deployment/start_kaggle.sh` -> kiểm tra tunnel rồi mới cập nhật Worker. Script này: kiểm tra lưu trữ (SQLite mode
 hoặc `durable_setup`) -> `ollama serve` -> kéo/warm Qwen + `bge-m3` -> kiểm tra Chroma -> index tăng
 dần `data/` -> `uvicorn backend.main:app` (:8000) -> `node frontend/server.js` (:3000,
 `API_BASE_URL=""`) -> nginx (:7860: `/api/` -> 8000, `/` -> 3000) -> kiểm tra `/api/health`.
@@ -216,4 +214,4 @@ dần `data/` -> `uvicorn backend.main:app` (:8000) -> `node frontend/server.js`
 | Google Calendar | `api/google_calendar.py`, `google_calendar_service.py`, `google_calendar_sync.py`, `google_calendar_store.py` | `js/planner.js` |
 | Model/benchmark | `model_registry.py`, `llm_backend.py`, `main.py` (admin), `model_benchmark_service.py` | `app.js` (model selector, admin) |
 | CSDL / lưu trữ bền vững | `db.py`, `vector_store.py`, `document_storage.py`, `durable_setup.py` | — |
-| Chạy trên Kaggle | `deployment/`, `kaggle_run_ollama_cloudflare.ipynb`, `config.py` | `frontend/server.js` |
+| Chạy trên Colab | `deployment/`, `AI_Tutor_Colab_Demo (1).ipynb`, `config.py` | `frontend/server.js` |

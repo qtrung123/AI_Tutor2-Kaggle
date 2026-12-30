@@ -1,8 +1,9 @@
-"""Kaggle startup critical path: overlapped model warmup in start_kaggle.sh, parallel dependency
-installs, and the early Cloudflare tunnel / gateway update in kaggle_run_ollama_cloudflare.ipynb.
+"""Startup critical path: overlapped model warmup and vision pull in start_kaggle.sh (the startup script
+the Colab notebook runs), and the notebook's parallel dependency installs, service timing and cell order.
+The notebook's Drive persistence and Cloudflare cells: test_colab_persistence.py, test_colab_startup.py.
 
 The shell tests run the script's own warmup functions under bash with fake curl/ollama/nvidia-smi
-binaries; the notebook tests execute the real cell sources with faked processes and HTTP."""
+binaries; the notebook tests execute the real cell sources with faked processes."""
 
 import io
 import json
@@ -10,7 +11,6 @@ import os
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import threading
 import time
@@ -23,7 +23,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).parents[1]
 STARTUP = (ROOT / "deployment" / "start_kaggle.sh").read_text(encoding="utf-8")
-NOTEBOOK = json.loads((ROOT / "kaggle_run_ollama_cloudflare.ipynb").read_text(encoding="utf-8"))
+NOTEBOOK = json.loads((ROOT / "AI_Tutor_Colab_Demo (1).ipynb").read_text(encoding="utf-8"))
 QWEN = "hf.co/bartowski/Qwen2.5-7B-Instruct-GGUF:Q4_K_M"
 BASH = shutil.which("bash")
 
@@ -33,8 +33,7 @@ def cell(cell_id: str) -> str:
     return "".join(match["source"])
 
 
-DEPENDENCIES_CELL, EARLY_TUNNEL_CELL, SERVICES_CELL, CLOUDFLARE_CELL = (
-    cell("d9adf282"), cell("3f1c2a7e"), cell("b57020be"), cell("57b57f91"))
+DEPENDENCIES_CELL, SERVICES_CELL = cell("d9adf282"), cell("b57020be")
 
 FAKE_CURL = r"""#!/usr/bin/env bash
 out="" url="" payload=""
@@ -177,7 +176,7 @@ class OverlappedModelWarmupTests(unittest.TestCase):
         self.assertLess(elapsed, 20)
         self.assertEqual(self.markers(), [])
         pid_file = self.tmp / "generate.pid"
-        if shutil.which("pkill") and pid_file.exists():   # Linux/Kaggle: the in-flight request is killed too
+        if shutil.which("pkill") and pid_file.exists():   # Linux: the in-flight request is killed too
             alive = subprocess.run(["kill", "-0", pid_file.read_text().strip()], capture_output=True).returncode == 0
             self.assertFalse(alive)
 
@@ -431,7 +430,7 @@ def notebook_namespace(**extra):
             timings[stage] = time.time() - started
 
     return {"timed": timed, "STARTUP_TIMINGS": timings, "PUBLIC_PORT": 7860, "OLLAMA_CHAT_MODEL": QWEN,
-            "OLLAMA_EMBEDDING_MODEL": "bge-m3", "EARLY_GATEWAY_UPDATE": True, **extra}
+            "OLLAMA_EMBEDDING_MODEL": "bge-m3", **extra}
 
 
 class ParallelDependenciesCellTests(unittest.TestCase):
@@ -533,140 +532,6 @@ class FakeClock:
             self.now += seconds
 
 
-class FakeResponse(io.BytesIO):
-    def __init__(self, status, body):
-        super().__init__(body.encode())
-        self.status = status
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-
-class CloudflareCellsTests(unittest.TestCase):
-    TUNNEL = "https://quiet-river-1234.trycloudflare.com"
-    GATEWAY = "https://ai-tutor-gateway.quoctrung121212.workers.dev"
-
-    def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
-        (self.tmp / "cloudflared").write_text("binary")
-        self.paths = {
-            '"/kaggle/working/ai-tutor-runtime"': repr((self.tmp / "runtime").as_posix()),
-            '"/kaggle/working/ai-tutor-logs/cloudflared.log"': repr((self.tmp / "logs" / "cloudflared.log").as_posix()),
-            '"/usr/local/bin/cloudflared"': repr((self.tmp / "cloudflared").as_posix()),
-        }
-        self.requests = []
-        self.gateway_payload = {"status": "ok", "chat_model": QWEN, "embedding_model": "bge-m3"}
-        self.tunnel_log = f"INF |  {self.TUNNEL}  |\nINF Registered tunnel connection connIndex=0\n"
-        self.exit_code = None
-        self.clock = FakeClock()
-        secrets = types.ModuleType("kaggle_secrets")
-        secrets.UserSecretsClient = lambda: types.SimpleNamespace(get_secret=lambda name: f"secret-{name}")
-        patches = [patch.dict(sys.modules, {"kaggle_secrets": secrets}),
-                   patch("urllib.request.urlopen", side_effect=self.urlopen),
-                   patch("subprocess.Popen", side_effect=self.popen),
-                   patch("shutil.which", return_value=None),
-                   patch("time.time", side_effect=self.clock.time),
-                   patch("time.sleep", side_effect=self.clock.sleep)]
-        for item in patches:
-            item.start()
-            self.addCleanup(item.stop)
-
-    def source(self, text):
-        for old, new in self.paths.items():
-            text = text.replace(old, new)
-        return text
-
-    def popen(self, command, stdout, **kwargs):
-        stdout.write(self.tunnel_log)
-        stdout.flush()
-        return types.SimpleNamespace(pid=4242, returncode=self.exit_code, poll=lambda: self.exit_code)
-
-    def urlopen(self, request, timeout=None):
-        if isinstance(request, urllib.request.Request):
-            self.requests.append(("PUT", request.data.decode(), self.clock.time()))
-            return FakeResponse(200, '{"success": true}')
-        self.requests.append(("GET", request, self.clock.time()))
-        if request.startswith(self.GATEWAY):
-            return FakeResponse(200, json.dumps(self.gateway_payload))
-        return FakeResponse(200, json.dumps({"status": "ok", "chat_model": QWEN, "embedding_model": "bge-m3"}))
-
-    def run_cells(self, early=True, services_seconds=150):
-        namespace = notebook_namespace(EARLY_GATEWAY_UPDATE=early)
-        with capture() as out:
-            exec(compile(self.source(EARLY_TUNNEL_CELL), "early-tunnel-cell", "exec"), namespace)
-            namespace["TUNNEL_THREAD"].join(timeout=10)   # the services cell would run meanwhile
-            self.clock.sleep(services_seconds)
-            try:
-                exec(compile(self.source(CLOUDFLARE_CELL), "cloudflare-cell", "exec"), namespace)
-            finally:
-                self.output = out.getvalue()
-        return namespace
-
-    def puts(self):
-        return [r for r in self.requests if r[0] == "PUT"]
-
-    def test_tunnel_and_gateway_are_prepared_while_the_services_start(self):
-        namespace = self.run_cells()
-        # One KV write, made before the services finished (the clock only advanced after the thread joined).
-        [(_, origin, written_at)] = self.puts()
-        self.assertEqual(origin, self.TUNNEL)
-        self.assertLess(written_at, self.clock.time() - 100)
-        self.assertTrue(namespace["GATEWAY_UPDATED"])
-        self.assertTrue(namespace["GATEWAY_READY"])
-        self.assertEqual(namespace["PUBLIC_URL"], self.TUNNEL)
-        self.assertIn("Permanent AI Tutor URL (verified)", self.output)
-        # Propagation already elapsed during startup: the gateway check is not a fixed 60s wait.
-        self.assertLess(namespace["STARTUP_TIMINGS"]["cloudflare gateway"], 1)
-        self.assertIn("cloudflare > tunnel registered (background)", namespace["STARTUP_TIMINGS"])
-
-    def test_gateway_is_not_reported_ready_when_it_serves_another_deployment(self):
-        self.gateway_payload = {"status": "ok", "chat_model": "some-other-model", "embedding_model": "bge-m3"}
-        namespace = self.run_cells()
-        self.assertTrue(namespace["GATEWAY_UPDATED"])
-        self.assertFalse(namespace["GATEWAY_READY"])
-        self.assertIn("NOT verified yet", self.output)
-        self.assertNotIn("Permanent AI Tutor URL (verified)", self.output)
-
-    def test_without_early_update_the_gateway_is_written_after_the_public_health_check(self):
-        namespace = self.run_cells(early=False)
-        [(_, origin, written_at)] = self.puts()
-        public_health = next(t for kind, url, t in self.requests if kind == "GET" and url.startswith(self.TUNNEL))
-        self.assertEqual(origin, self.TUNNEL)
-        self.assertGreaterEqual(written_at, public_health)
-        self.assertTrue(namespace["GATEWAY_READY"])
-
-    def test_a_failed_early_kv_write_is_retried_after_the_public_health_check(self):
-        put_results = iter([500, 200])
-        original = self.urlopen
-
-        def urlopen(request, timeout=None):
-            if isinstance(request, urllib.request.Request):
-                self.requests.append(("PUT", request.data.decode(), self.clock.time()))
-                status = next(put_results)
-                return FakeResponse(status, '{"success": %s}' % ("true" if status == 200 else "false"))
-            return original(request, timeout)
-
-        with patch("urllib.request.urlopen", side_effect=urlopen):
-            namespace = self.run_cells()
-        early, retry = self.puts()
-        public_health = next(t for kind, url, t in self.requests if kind == "GET" and url.startswith(self.TUNNEL))
-        self.assertLess(early[2], public_health)
-        self.assertGreaterEqual(retry[2], public_health)
-        self.assertTrue(namespace["GATEWAY_UPDATED"])
-        self.assertTrue(namespace["GATEWAY_READY"])
-
-    def test_a_tunnel_that_exits_fails_the_cloudflare_cell(self):
-        self.tunnel_log = "ERR failed to request quick Tunnel\n"
-        self.exit_code = 1
-        with self.assertRaisesRegex(RuntimeError, "Cloudflare tunnel failed to start"):
-            self.run_cells()
-        self.assertEqual(self.puts(), [])
-
-
 class ServicesCellTimingTests(unittest.TestCase):
     SCRIPT_OUTPUT = [
         "[ai-tutor] Warming chat model in the background\n",
@@ -695,7 +560,7 @@ class ServicesCellTimingTests(unittest.TestCase):
         process = types.SimpleNamespace(stdout=stdout(), wait=lambda: 0)
         source = SERVICES_CELL.replace('"/kaggle/working/ai-tutor-runtime"', repr((tmp / "runtime").as_posix()))
         namespace = notebook_namespace(PROJECT_ROOT=str(tmp / "project"), LECTURE_INPUT_DIR="", APP_ENV={},
-                                       FORCE_RESTART=True)
+                                       FORCE_RESTART=True, wait_for_state_restore=lambda: None)
         with patch("subprocess.Popen", return_value=process), \
                 patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, stdout="abc\n")), \
                 patch("time.time", side_effect=clock.time), capture():
@@ -723,11 +588,16 @@ class NotebookStructureTests(unittest.TestCase):
         for item in NOTEBOOK["cells"]:
             if item["cell_type"] == "code":
                 compile("".join(item["source"]), item["id"], "exec")
-        config = cell("9f872e66")
-        self.assertIn("EARLY_GATEWAY_UPDATE = True", config)
+        self.assertLess(ids.index("57fe69ec"), ids.index("b57020be"))   # Drive restore, then services
+        self.assertLess(ids.index("b57020be"), ids.index("d1b5b6fb"))   # periodic saves only after them
 
-    def test_snapshot_restore_and_autosave_are_untouched(self):
-        self.assertIn('_restore_once(\n    "state",', cell("57fe69ec"))
+    def test_the_notebook_persists_to_drive_and_needs_nothing_from_kaggle(self):
+        source = "\n".join("".join(item["source"]) for item in NOTEBOOK["cells"] if item["cell_type"] == "code")
+        for removed in ("kaggle_persist", "kaggle_secrets", "STATE_DATASET_SLUG", "ngrok"):
+            self.assertNotIn(removed, source)
+        config = cell("9f872e66")
+        self.assertIn('PROJECT_ROOT = "/kaggle/working/AI_Tutor2"', config)   # absolute paths are stored in the database
+        self.assertIn('DRIVE_BACKUP_DIR = "/content/drive/MyDrive/AI_Tutor_Colab_Backup_Test_v3"', config)
         self.assertIn('save_state_snapshot(message="Automatic 10-minute snapshot")', cell("d1b5b6fb"))
 
 

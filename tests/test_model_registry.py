@@ -11,6 +11,7 @@ from frontend_source import frontend_script_text
 
 
 ROOT = Path(__file__).parents[1]
+NOTEBOOK_PATH = ROOT / "AI_Tutor_Colab_Demo (1).ipynb"
 DEEPSEEK_REF = "hf.co/bartowski/DeepSeek-R1-Distill-Qwen-14B-GGUF:Q4_K_M"
 FIVE_MODELS = ("qwen-2.5-7b", "gemma3-12b", "llama3.1-8b", "mistral-7b", "phi3.5-mini")
 
@@ -50,13 +51,13 @@ class ModelRegistryTests(unittest.TestCase):
                 "hf.co/Qwen/Qwen3-4B-GGUF:Q4_K_M",
             )
 
-    def test_kaggle_startup_repairs_an_older_environment_allowlist(self):
+    def test_startup_completes_the_notebook_allowlist_to_the_five_models(self):
         startup = (ROOT / "deployment" / "start_kaggle.sh").read_text(encoding="utf-8")
-        notebook = (ROOT / "kaggle_run.ipynb").read_text(encoding="utf-8")
+        notebook = NOTEBOOK_PATH.read_text(encoding="utf-8")
 
         self.assertIn("for required_model_id in qwen-2.5-7b gemma3-12b llama3.1-8b mistral-7b phi3.5-mini; do", startup)
         self.assertIn('case ",$OLLAMA_GENERATION_MODELS,"', startup)
-        self.assertIn('OLLAMA_GENERATION_MODELS = \\"qwen-2.5-7b,gemma3-12b\\"', notebook)
+        self.assertIn('OLLAMA_GENERATION_MODELS = \\"qwen-2.5-7b\\"', notebook)   # the script adds the other four
         self.assertNotIn("qwen3-4b", startup)
         self.assertNotIn("qwen3-4b", notebook)
 
@@ -170,7 +171,6 @@ class ModelRegistryTests(unittest.TestCase):
     def test_quiz_calls_disable_reasoning_and_share_the_chat_residency(self):
         quiz = (ROOT / "backend" / "quiz_service.py").read_text(encoding="utf-8")
         startup = (ROOT / "deployment" / "start_kaggle.sh").read_text(encoding="utf-8")
-        notebook = (ROOT / "kaggle_run.ipynb").read_text(encoding="utf-8")
 
         # Live pipeline only (single-choice calls; fill_blank needs no call). The legacy V2 engines are gone.
         self.assertFalse((ROOT / "backend" / "quiz_legacy_v2.py").exists())
@@ -179,23 +179,20 @@ class ModelRegistryTests(unittest.TestCase):
         self.assertEqual(quiz.count("keep_alive=QUIZ_GENERATION_KEEP_ALIVE"), 1)
         self.assertIn('OLLAMA_GEMMA3_12B_MODEL="${OLLAMA_GEMMA3_12B_MODEL:-gemma3:12b-it-q4_K_M}"', startup)
         self.assertNotIn('"keep_alive": 0', startup)   # Qwen stays resident after the warmup
-        self.assertIn('OLLAMA_QUIZ_DEFAULT_GENERATION_MODEL = \\"qwen-2.5-7b\\"', notebook)
+        self.assertIn('QUIZ_DEFAULT_MODEL="${OLLAMA_QUIZ_DEFAULT_GENERATION_MODEL:-qwen-2.5-7b}"', startup)
 
-    def test_kaggle_pulls_qwen_with_the_hugging_face_mechanism_and_no_qwen3(self):
-        """The notebook configures exactly Qwen2.5-7B (default, hf.co GGUF) and Gemma 3 12B (an
-        official Ollama library model); DeepSeek, GLM and Qwen3 are gone from the notebook and the
-        startup script."""
+    def test_startup_pulls_qwen_with_the_hugging_face_mechanism_and_no_qwen3(self):
+        """The Colab notebook configures Qwen2.5-7B (default, hf.co GGUF); start_kaggle.sh supplies the
+        references of the other four. DeepSeek, GLM and Qwen3 are gone from both."""
         import json
         startup = (ROOT / "deployment" / "start_kaggle.sh").read_text(encoding="utf-8")
-        notebook = (ROOT / "kaggle_run.ipynb").read_text(encoding="utf-8")
+        notebook = NOTEBOOK_PATH.read_text(encoding="utf-8")
         json.loads(notebook)  # the notebook is still valid JSON
         config_cell = "".join(json.loads(notebook)["cells"][1]["source"])
 
         self.assertIn('OLLAMA_CHAT_MODEL = "hf.co/bartowski/Qwen2.5-7B-Instruct-GGUF:Q4_K_M"', config_cell)
-        self.assertIn('OLLAMA_GEMMA3_12B_MODEL = "gemma3:12b-it-q4_K_M"', config_cell)
-        self.assertIn('"OLLAMA_GEMMA3_12B_MODEL": OLLAMA_GEMMA3_12B_MODEL', config_cell)
-        self.assertIn('AVAILABLE_MODELS = f"{OLLAMA_CHAT_MODEL},{OLLAMA_GEMMA3_12B_MODEL}"', config_cell)
-        self.assertIn('OLLAMA_GENERATION_MODELS = "qwen-2.5-7b,gemma3-12b"', config_cell)
+        self.assertIn('OLLAMA_GEMMA3_12B_MODEL="${OLLAMA_GEMMA3_12B_MODEL:-gemma3:12b-it-q4_K_M}"', startup)
+        self.assertNotIn("AVAILABLE_MODELS", config_cell)   # never narrowed here
         self.assertIn('AVAILABLE_MODELS="${AVAILABLE_MODELS:-$OLLAMA_CHAT_MODEL,$OLLAMA_GEMMA3_12B_MODEL,'
                       '$OLLAMA_LLAMA31_8B_MODEL,$OLLAMA_MISTRAL_7B_MODEL,$OLLAMA_PHI35_MINI_MODEL}"', startup)
         # DeepSeek and GLM are neither configured nor pulled by the normal runtime.
@@ -227,7 +224,7 @@ class ModelRegistryTests(unittest.TestCase):
         self.assertIn('IFS=\',\' read -r -a generation_models <<< "$AVAILABLE_MODELS"', preload)
         self.assertNotIn("hf.co/*", preload)   # generic now: pulls any reference kind, not just hf.co
 
-    def test_kaggle_warmup_only_warms_the_startup_default_and_embedding_model(self):
+    def test_startup_warmup_only_warms_the_startup_default_and_embedding_model(self):
         """Only Qwen (the startup default) and the embedding model are warmed at startup, both kept
         resident for AI_TUTOR_GENERATION_KEEP_ALIVE (Qwen with the Chat num_ctx); DeepSeek/Gemma/GLM
         are never pulled or warmed here."""
@@ -246,7 +243,7 @@ class ModelRegistryTests(unittest.TestCase):
         self.assertNotIn("OLLAMA_GEMMA3_12B_MODEL", body)
         self.assertNotIn("OLLAMA_GLM4_9B_MODEL", body)
         # The two requests overlap (both fit in VRAM), but each background job is awaited and its status
-        # checked before startup reports success (see tests/test_kaggle_startup_perf.py).
+        # checked before startup reports success (see tests/test_startup_perf.py).
         self.assertIn('wait "$embedding_pid" || embedding_status=$?', body)
         self.assertIn('wait "$CHAT_WARMUP_PID" || status=$?', body)
         self.assertNotIn("PRELOAD", body)

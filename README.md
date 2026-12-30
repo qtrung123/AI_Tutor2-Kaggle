@@ -150,11 +150,11 @@ pip install pytest
 Some frontend tests run JavaScript with Node.js. Tests use temporary data directories and never
 read `.env.local`.
 
-## Kaggle deployment
+## Google Colab deployment
 
-The full stack (Ollama on a GPU, backend, frontend and nginx) can run inside a Kaggle notebook
-behind a permanent Cloudflare Worker URL. App data is saved as snapshots to a private Kaggle
-Dataset. See [KAGGLE_DEPLOYMENT.md](KAGGLE_DEPLOYMENT.md) (in Vietnamese) for setup, secrets and
+The full stack (Ollama on a GPU, backend, frontend and nginx) runs inside a Google Colab notebook
+behind a permanent Cloudflare Worker URL. App data is saved as verified snapshots to Google Drive.
+See [docs/DEPLOYMENT_COLAB.md](docs/DEPLOYMENT_COLAB.md) (in Vietnamese) for setup, secrets and
 troubleshooting.
 
 ## Project structure
@@ -170,11 +170,11 @@ frontend/
   js/                   Feature scripts (chat, quiz, planner, session, ...)
   server.js             Static file server
 prompts/                LLM prompts by feature (chat, quiz, summary, flashcards, vision)
-deployment/             Kaggle startup, nginx and persistence scripts
+deployment/             Startup, nginx and database status scripts (used on Colab)
 docs/                   Architecture and flow diagrams
 tests/                  pytest suite
 config.py               Paths, models and settings
-kaggle_run_ollama_cloudflare.ipynb   Kaggle notebook (current)
+AI_Tutor_Colab_Demo (1).ipynb        Google Colab notebook
 ```
 
 ## Troubleshooting

@@ -3,18 +3,22 @@
 The real cell source runs against temporary folders and real SQLite databases; Google Drive is a plain
 temporary directory. Nothing here reads or writes a real backup."""
 
+import contextlib
 import json
 import os
 import shutil
 import sqlite3
 import sys
 import tempfile
+import threading
 import time
 import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from backend import conversation_store, indexed_document_store, study_planner_store, subject_store
+from planner_fixtures import PlannerDatabaseMixin
 from test_colab_startup import NOTEBOOK_PATH, STATE_CELL, capture, cell, timed_namespace
 
 MANIFEST = ".ai-tutor-snapshot.json"
@@ -177,6 +181,29 @@ class SaveTests(PersistenceTestCase):
                 self.assert_restores("committed")
                 shutil.rmtree(self.drive)
 
+    def test_a_large_write_that_commits_during_the_save_is_saved_whole(self):
+        """A write that spilled to disk leaves a hot journal and locks the file: the save waits for it."""
+        runtime = self.runtime()
+        runtime.start()
+        runtime.write("old")
+        path = runtime.project / "data" / "conversations.db"
+        writer = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        writer.execute("PRAGMA cache_size=5")
+        writer.execute("BEGIN IMMEDIATE")
+        writer.execute("UPDATE state SET value = 'new'")
+        writer.executemany("INSERT INTO state VALUES (?)", [("x" * 3000,)] * 200)
+        self.assertGreater(path.with_name("conversations.db-journal").stat().st_size, 512)
+        commit = threading.Timer(0.5, lambda: writer.execute("COMMIT"))
+        commit.start()
+        saved, out = runtime.save()
+        commit.join()
+        writer.close()
+        self.assertTrue(saved, out)
+        connection = sqlite3.connect(self.drive / "data" / "conversations.db")
+        self.assertEqual(connection.execute("SELECT COUNT(*), MIN(value) FROM state").fetchone(), (201, "new"))
+        connection.close()
+        self.assertFalse((self.drive / "data" / "conversations.db-journal").exists())
+
     def test_wal_content_that_is_not_checkpointed_yet_is_saved(self):
         runtime = self.runtime()
         runtime.start()
@@ -301,6 +328,15 @@ class RestoreTests(PersistenceTestCase):
         self.assertEqual(list(runtime.project.iterdir()), [])
         self.assertFalse(runtime.save()[0])
         self.assertEqual(tree(self.drive), before)
+
+    def test_an_older_backup_without_its_data_folder_is_refused(self):
+        self.legacy_backup("legacy")
+        shutil.rmtree(self.drive / "data")
+        runtime = self.runtime()
+        with self.assertRaisesRegex(RuntimeError, "there is no data/ folder"):
+            runtime.start()
+        self.assertEqual(list(runtime.project.iterdir()), [])
+        self.assertFalse(runtime.save()[0])
 
     def test_a_corrupt_current_snapshot_falls_back_to_the_previous_one(self):
         for path in ("data/conversations.db", "vectorstore/chroma.sqlite3"):
@@ -454,6 +490,80 @@ class InterruptedSaveTests(PersistenceTestCase):
         self.assertEqual(manifests[0]["snapshot_id"], manifests[1]["snapshot_id"])
         self.assertEqual(set(manifests[0]["files"]), {"conversations.db", "users/u1/lecture.pdf"})
         self.assertEqual(set(manifests[1]["files"]), {"chroma.sqlite3", "segment/index.bin"})
+
+
+class LegacySnapshotMigrationTests(PlannerDatabaseMixin, PersistenceTestCase):
+    """A Drive backup saved before Subject Management restores and migrates with every row intact."""
+
+    def setUp(self):
+        super().setUp()
+        self.start_planner_database()
+        self.database = Path(study_planner_store.DATABASE_PATH)
+        conversation_patch = patch.object(conversation_store, "DATABASE_PATH", self.database)
+        conversation_patch.start()
+        self.addCleanup(conversation_patch.stop)
+        self.alice, self.bob = self.user("Alice"), self.user("Bob")
+        for owner in (self.alice, self.bob):
+            self.add_document(owner, "lecture.pdf", "Lecture")
+            self.add_summary(owner, "lecture.pdf")
+            self.add_flashcards(owner, "lecture.pdf", 3)
+            self.add_quiz(owner, "lecture.pdf", f"quiz-{owner[:6]}")
+            self.add_attempt(owner, "lecture.pdf", f"quiz-{owner[:6]}", score=7, answered=10, completed=True)
+            conversation_store.create_conversation(owner, "Chat", ["lecture.pdf"])
+            plan = study_planner_store.create_plan(owner, "Exams")
+            study_planner_store.add_material(owner, plan["plan_id"], "lecture.pdf", deadline="2026-10-20")
+            study_planner_store.create_session(owner, plan["plan_id"], {
+                "document_id": "lecture.pdf", "activity_type": "summary", "scheduled_start": "2026-10-01T18:00:00",
+                "scheduled_end": "2026-10-01T18:45:00", "duration_minutes": 45, "reason": "new_material"})
+        subject_store.list_subjects(self.alice)   # make sure the current schema exists, then roll it back
+        connection = sqlite3.connect(self.database)
+        connection.executescript("""
+            DROP INDEX IF EXISTS idx_indexed_documents_subject;
+            ALTER TABLE indexed_documents DROP COLUMN subject_id;
+            DROP TABLE subjects;
+        """)
+        connection.close()
+
+    def table_rows(self, path: Path) -> dict:
+        connection = sqlite3.connect(path)
+        connection.row_factory = sqlite3.Row
+        try:
+            tables = [row[0] for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT IN ('subjects', 'sqlite_sequence')")]
+            return {table: sorted(tuple((key, row[key]) for key in row.keys() if key != "subject_id")
+                                  for row in connection.execute(f"SELECT * FROM {table}")) for table in tables}
+        finally:
+            connection.close()
+
+    def test_pre_subject_snapshot_restores_and_migrates_every_row_intact(self):
+        before = self.table_rows(self.database)
+        for table in ("users", "indexed_documents", "conversations", "document_summaries", "flashcard_sets",
+                      "quizzes", "quiz_attempts", "study_plans", "study_plan_materials", "study_sessions"):
+            self.assertTrue(before.get(table), table)   # every feature really has data
+        live = self.runtime()
+        live.start()
+        live.write("x")                                 # a vectorstore and an uploaded file
+        shutil.copy(self.database, live.project / "data" / "conversations.db")
+        saved, out = live.save()
+        self.assertTrue(saved, out)
+        after = self.runtime()
+        after.start()
+        restored = after.project / "data" / "conversations.db"
+        modules = [module for module in sys.modules.values()
+                   if getattr(module, "__name__", "").startswith("backend.") and hasattr(module, "DATABASE_PATH")]
+        with contextlib.ExitStack() as stack:
+            for module in modules:
+                stack.enter_context(patch.object(module, "DATABASE_PATH", restored))
+            self.assertEqual(subject_store.list_subjects(self.alice), [])   # runs the Subject migration
+            documents = indexed_document_store.list_indexed_documents(self.alice)
+            self.assertEqual([(d["document_id"], d["subject_id"]) for d in documents], [("lecture.pdf", None)])
+            self.assertEqual(len(conversation_store.list_conversations(self.bob)), 1)
+            self.assertEqual(len(study_planner_store.list_sessions(self.bob)), 1)
+        self.assertEqual(self.table_rows(restored), before)   # no existing row changed, nothing lost
+        connection = sqlite3.connect(restored)
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(indexed_documents)")}
+        connection.close()
+        self.assertIn("subject_id", columns)
 
 
 if __name__ == "__main__":

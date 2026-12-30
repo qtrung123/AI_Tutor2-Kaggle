@@ -1,4 +1,4 @@
-"""Shared deployment scripts used by the Kaggle and Colab notebooks: portable start_kaggle.sh paths, its
+"""Shared deployment scripts used by the Colab notebook: portable start_kaggle.sh paths, its
 Chroma guard, and the request-path check used for the Chapter 5 measurements.
 Nothing here needs a GPU, Ollama or network access."""
 import io

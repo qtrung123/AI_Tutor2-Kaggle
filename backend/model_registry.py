@@ -78,7 +78,7 @@ DEEPSEEK_R1_14B_OLLAMA_MODEL = os.getenv(
     "hf.co/bartowski/DeepSeek-R1-Distill-Qwen-14B-GGUF:Q4_K_M",
 )
 # The Qwen3 entries are kept resolvable (but no longer offered in quiz model selection, and no
-# longer configured by kaggle_run.ipynb or start_kaggle.sh) so that quizzes generated earlier keep
+# longer configured by the Colab notebook or start_kaggle.sh) so that quizzes generated earlier keep
 # a readable model name and any external deployment that still sets
 # OLLAMA_GENERATION_MODELS/OLLAMA_QUIZ_DEFAULT_GENERATION_MODEL to qwen3-4b/qwen3-8b keeps working.
 QWEN3_4B_OLLAMA_MODEL = os.getenv(

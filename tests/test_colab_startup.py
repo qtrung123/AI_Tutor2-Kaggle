@@ -2,7 +2,7 @@
 installs, and the Cloudflare gateway check (User-Agent and this deployment's instance id).
 
 The real cell sources are executed with faked Drive, processes, HTTP and clock, as in
-tests/test_kaggle_startup_perf.py for the Kaggle notebook."""
+tests/test_startup_perf.py."""
 
 import io
 import json
@@ -267,6 +267,9 @@ class GatewayCheckTests(unittest.TestCase):
         # after the write; None: it never does within the test.
         self.propagation_seconds = 20
         self.gateway_instance_before_write = "old-instance"
+        self.kv_write_status = 200
+        self.tunnel_log = f"INF |  {self.TUNNEL}  |\nINF Registered tunnel connection connIndex=0\n"
+        self.tunnel_exit_code = None
         patches = [
             patch.dict(os.environ, {"CLOUDFLARE_API_TOKEN": "token", "CLOUDFLARE_ACCOUNT_ID": "account",
                                     "CLOUDFLARE_KV_NAMESPACE_ID": "namespace"}),
@@ -281,9 +284,9 @@ class GatewayCheckTests(unittest.TestCase):
             self.addCleanup(item.stop)
 
     def popen(self, command, stdout, **kwargs):
-        stdout.write(f"INF |  {self.TUNNEL}  |\nINF Registered tunnel connection connIndex=0\n")
+        stdout.write(self.tunnel_log)
         stdout.flush()
-        return types.SimpleNamespace(pid=4242, returncode=None, poll=lambda: None)
+        return types.SimpleNamespace(pid=4242, returncode=self.tunnel_exit_code, poll=lambda: self.tunnel_exit_code)
 
     def gateway_instance(self):
         if self.put_at is not None and self.propagation_seconds is not None \
@@ -293,8 +296,10 @@ class GatewayCheckTests(unittest.TestCase):
 
     def urlopen(self, request, timeout=None):
         if request.get_method() == "PUT":
+            self.requests.append(("PUT", request.data.decode(), self.clock.time()))
+            if self.kv_write_status != 200:
+                return FakeResponse(self.kv_write_status, '{"success": false}')
             self.put_at = self.clock.time()
-            self.requests.append(("PUT", request.data.decode(), self.put_at))
             return FakeResponse(200, '{"success": true}')
         url = request.full_url
         agent = request.get_header("User-agent") or "Python-urllib/3.13"
@@ -338,6 +343,22 @@ class GatewayCheckTests(unittest.TestCase):
         waited = namespace["STARTUP_TIMINGS"]["cloudflare gateway"]
         self.assertGreaterEqual(waited, 20)    # the older deployment was never taken for this one
         self.assertLess(waited, 30)            # but no fixed 60 s wait either
+
+    def test_a_tunnel_that_exits_fails_the_cloudflare_cell(self):
+        self.tunnel_log = "ERR failed to request quick Tunnel\n"
+        self.tunnel_exit_code = 1
+        with self.assertRaisesRegex(RuntimeError, "Cloudflare tunnel failed to start"):
+            self.run_cells()
+        self.assertEqual(self.puts(), [])
+
+    def test_a_rejected_kv_write_is_never_reported_as_a_ready_gateway(self):
+        self.kv_write_status = 500
+        namespace = self.run_cells()
+        self.assertEqual([origin for _, origin, _ in self.puts()], [self.TUNNEL])
+        self.assertFalse(namespace["GATEWAY_UPDATED"])
+        self.assertFalse(namespace["GATEWAY_READY"])
+        self.assertEqual(namespace["PUBLIC_URL"], self.TUNNEL)     # the app stays reachable through the tunnel
+        self.assertNotIn("Permanent AI Tutor URL (verified)", self.output)
 
     def test_every_check_sends_a_user_agent_cloudflare_accepts(self):
         self.run_cells()
