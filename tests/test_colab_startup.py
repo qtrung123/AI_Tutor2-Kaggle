@@ -8,6 +8,7 @@ import io
 import json
 import os
 import shutil
+import sqlite3
 import sys
 import tempfile
 import threading
@@ -42,6 +43,22 @@ def capture():
         yield out
 
 
+def write_database(path, value):
+    connection = sqlite3.connect(path)
+    connection.execute("CREATE TABLE state (value TEXT)")
+    connection.execute("INSERT INTO state VALUES (?)", (value,))
+    connection.commit()
+    connection.close()
+
+
+def read_database(path):
+    connection = sqlite3.connect(path)
+    try:
+        return connection.execute("SELECT value FROM state").fetchone()[0]
+    finally:
+        connection.close()
+
+
 def timed_namespace(**extra):
     timings = {}
 
@@ -66,7 +83,7 @@ class DriveRestoreTests(unittest.TestCase):
         self.drive = self.tmp / "drive" / "backup"
         for name, filename in (("data", "conversations.db"), ("vectorstore", "chroma.sqlite3")):
             (self.drive / name).mkdir(parents=True)
-            (self.drive / name / filename).write_text(f"saved {name}")
+            write_database(self.drive / name / filename, f"saved {name}")
         google = types.ModuleType("google")
         colab = types.ModuleType("google.colab")
         colab.drive = types.SimpleNamespace(mount=lambda path: None)
@@ -79,7 +96,7 @@ class DriveRestoreTests(unittest.TestCase):
         self.addCleanup(env.stop)
         self.source = cell(STATE_CELL).replace("/kaggle/working", self.tmp.as_posix())
         self.namespace = timed_namespace(ENABLE_DRIVE_BACKUP=True, DRIVE_BACKUP_DIR=str(self.drive),
-                                         PROJECT_ROOT=str(self.project))
+                                         PROJECT_ROOT=str(self.project), RESTORE_SNAPSHOT="auto")
 
     def run_state_cell(self):
         with capture() as out:
@@ -108,8 +125,8 @@ class DriveRestoreTests(unittest.TestCase):
             with capture() as wait_out:
                 self.namespace["wait_for_state_restore"]()
         self.assertFalse(thread.is_alive())
-        self.assertEqual((self.project / "data" / "conversations.db").read_text(), "saved data")
-        self.assertEqual((self.project / "vectorstore" / "chroma.sqlite3").read_text(), "saved vectorstore")
+        self.assertEqual(read_database(self.project / "data" / "conversations.db"), "saved data")
+        self.assertEqual(read_database(self.project / "vectorstore" / "chroma.sqlite3"), "saved vectorstore")
         self.assertIn("Restored from Google Drive: data", wait_out.getvalue())
         timings = self.namespace["STARTUP_TIMINGS"]
         for stage in ("state restore", "state restore wait", "state restore > Drive copy (background)"):
@@ -117,11 +134,11 @@ class DriveRestoreTests(unittest.TestCase):
 
     def test_newer_local_files_are_never_overwritten(self):
         (self.project / "data").mkdir()
-        (self.project / "data" / "conversations.db").write_text("newer local")
+        write_database(self.project / "data" / "conversations.db", "newer local")
         self.run_state_cell()
         with capture() as out:
             self.namespace["wait_for_state_restore"]()
-        self.assertEqual((self.project / "data" / "conversations.db").read_text(), "newer local")
+        self.assertEqual(read_database(self.project / "data" / "conversations.db"), "newer local")
         self.assertIn("Kept existing runtime files instead of overwriting: data", out.getvalue())
 
     def partial_copytree(self, failing_name):
@@ -137,41 +154,39 @@ class DriveRestoreTests(unittest.TestCase):
 
         return copytree
 
-    def test_a_failed_copy_stops_the_services_removes_the_partial_folder_and_a_rerun_retries(self):
+    def test_a_failed_copy_stops_the_services_leaves_nothing_partial_and_a_rerun_retries(self):
         with patch("shutil.copytree", side_effect=self.partial_copytree("vectorstore")):
             self.run_state_cell()
-            with capture() as out, self.assertRaisesRegex(RuntimeError, "partial copy was removed.*Drive read failed"):
+            with capture(), self.assertRaisesRegex(RuntimeError, "Drive read failed.*rerun the state cell"):
                 self.namespace["wait_for_state_restore"]()
-        self.assertIn("Removed the partial copy of vectorstore/", out.getvalue())
-        self.assertFalse((self.project / "vectorstore").exists())             # nothing half-written left
-        self.assertEqual((self.project / "data" / "conversations.db").read_text(), "saved data")   # complete, kept
+        # A snapshot appears in the project as a whole: not even the folder that copied fine is there yet.
+        self.assertEqual(list(self.project.iterdir()), [])
         with capture():
             self.assertFalse(self.namespace["save_state_snapshot"]("test"))    # never back up a failed restore
-        # The rerun keeps the complete data/ and restores only the removed vectorstore/.
         self.run_state_cell()
-        with capture() as out:
+        with capture():
             self.namespace["wait_for_state_restore"]()
-        self.assertIn("Kept existing runtime files instead of overwriting: data", out.getvalue())
-        self.assertEqual((self.project / "vectorstore" / "chroma.sqlite3").read_text(), "saved vectorstore")
+        self.assertEqual(read_database(self.project / "data" / "conversations.db"), "saved data")
+        self.assertEqual(read_database(self.project / "vectorstore" / "chroma.sqlite3"), "saved vectorstore")
         self.assertIsNone(self.namespace["STATE_RESTORE"]["error"])
 
-    def test_if_the_partial_folder_cannot_be_removed_the_failure_survives_a_rerun(self):
+    def test_a_partial_copy_that_cannot_be_removed_never_reaches_the_project(self):
         with patch("shutil.copytree", side_effect=self.partial_copytree("data")), \
-                patch("shutil.rmtree", side_effect=OSError("busy")):
+                patch("shutil.rmtree", side_effect=lambda path, ignore_errors=False: None):
             self.run_state_cell()
-            with capture() as out, self.assertRaisesRegex(RuntimeError, "restart the runtime"):
+            with capture(), self.assertRaisesRegex(RuntimeError, "Drive read failed"):
                 self.namespace["wait_for_state_restore"]()
-        self.assertIn("Could not remove the partial copy of data/", out.getvalue())
-        failed_thread = self.namespace["STATE_RESTORE"]["thread"]
-        out = self.run_state_cell()
-        self.assertIn("earlier Google Drive restore failed", out)
-        self.assertIs(self.namespace["STATE_RESTORE"]["thread"], failed_thread)   # no copy over partial data
-        with self.assertRaises(RuntimeError):
-            self.namespace["wait_for_state_restore"]()
+        self.assertTrue((self.tmp / ".persist" / "restore" / "data" / "half-written.bin").exists())
+        self.assertEqual(list(self.project.iterdir()), [])
         with capture():
             self.assertFalse(self.namespace["save_state_snapshot"]("test"))
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(RuntimeError):                                  # the services stay blocked
             self.namespace["wait_for_state_restore"]()
+        self.run_state_cell()                                                  # the retry starts from a clean copy
+        with capture():
+            self.namespace["wait_for_state_restore"]()
+        self.assertEqual([path.name for path in (self.project / "data").iterdir()], ["conversations.db"])
+        self.assertEqual(read_database(self.project / "data" / "conversations.db"), "saved data")
 
     def test_without_drive_backup_nothing_is_restored_and_the_wait_is_free(self):
         self.namespace["ENABLE_DRIVE_BACKUP"] = False
