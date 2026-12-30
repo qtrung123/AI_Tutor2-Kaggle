@@ -87,4 +87,5 @@ Passwords are hashed with Argon2, session tokens are stored as hashes, and Googl
 
 The diagrams and reports are kept as written for the thesis and can differ from the current code. In
 particular, topic extraction and topic mastery (`topic_extractor.py`, `mastery_service.py`) have been removed
-but still appear in the document upload, quiz submission, study session and progress diagrams.
+but still appear in the document upload, quiz submission, study session and progress diagrams, which are
+marked as historical.

@@ -1,9 +1,9 @@
-"""Read-only summary of the configured database, for checking persistence across Kaggle restarts.
+"""Read-only summary of the configured database, for checking persistence across Colab restarts.
 
     python -m deployment.db_status                      # backend + row count per table
     python -m deployment.db_status --email you@x.com    # ...plus that account's user_id and its rows
 
-Run it before and after restarting the Kaggle session: the user_id and the counts must match.
+Run it before and after restarting the Colab runtime: the user_id and the counts must match.
 Only SELECTs; never writes, drops or truncates. Never prints DATABASE_URL or credentials.
 """
 
