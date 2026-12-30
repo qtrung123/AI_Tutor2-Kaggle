@@ -132,7 +132,7 @@ def source_content(document_id: str, current_user: dict = Depends(require_curren
 # uploads never write the same data/ file or index the same document concurrently, a delete never
 # races an index of the same document, and Ollama embeds one document at a time. A waiting upload
 # holds a threadpool thread, never the event loop. This is a per-process lock: it relies on the
-# single Uvicorn worker that deployment/start_kaggle.sh starts; several workers would need a
+# single Uvicorn worker that deployment/start_colab.sh starts; several workers would need a
 # cross-process lock (e.g. a PostgreSQL advisory lock) instead.
 _INDEXING_LOCK = INDEXING_LOCK
 

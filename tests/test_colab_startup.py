@@ -1,4 +1,4 @@
-"""Colab launcher (AI_Tutor_Colab_Demo (1).ipynb): the Google Drive restore overlapping the dependency
+"""Colab launcher (AI_Tutor_Colab.ipynb): the Google Drive restore overlapping the dependency
 installs, and the Cloudflare gateway check (User-Agent and this deployment's instance id).
 
 The real cell sources are executed with faked Drive, processes, HTTP and clock, as in
@@ -22,7 +22,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).parents[1]
-NOTEBOOK_PATH = ROOT / "AI_Tutor_Colab_Demo (1).ipynb"
+NOTEBOOK_PATH = ROOT / "AI_Tutor_Colab.ipynb"
 QWEN = "hf.co/bartowski/Qwen2.5-7B-Instruct-GGUF:Q4_K_M"
 
 
@@ -73,7 +73,6 @@ def timed_namespace(**extra):
     return {"timed": timed, "STARTUP_TIMINGS": timings, **extra}
 
 
-@unittest.skipUnless(NOTEBOOK_PATH.exists(), "Colab notebook not present")
 class DriveRestoreTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -196,12 +195,11 @@ class DriveRestoreTests(unittest.TestCase):
         self.assertEqual(self.namespace["STARTUP_TIMINGS"]["state restore wait"] < 1, True)
 
 
-@unittest.skipUnless(NOTEBOOK_PATH.exists(), "Colab notebook not present")
 class ServicesCellOrderTests(unittest.TestCase):
     def test_the_restore_is_awaited_before_any_service_or_lecture_copy(self):
         source = cell(SERVICES_CELL)
         wait = source.index("wait_for_state_restore()")
-        for later in ("data_dir.mkdir", "LECTURE_INPUT_DIR:", "deployment/start_kaggle.sh"):
+        for later in ("data_dir.mkdir", "LECTURE_INPUT_DIR:", "startup_script = "):
             self.assertLess(wait, source.index(later))
 
     def test_the_timing_table_includes_the_restore_wait(self):
@@ -211,7 +209,7 @@ class ServicesCellOrderTests(unittest.TestCase):
         config = cell("9f872e66")
         self.assertIn("WARMUP_REPEAT_PROBE = False", config)
         self.assertIn('"AI_TUTOR_WARMUP_REPEAT_PROBE": int(WARMUP_REPEAT_PROBE)', config)
-        startup = (ROOT / "deployment" / "start_kaggle.sh").read_text(encoding="utf-8")
+        startup = (ROOT / "deployment" / "start_colab.sh").read_text(encoding="utf-8")
         self.assertIn('AI_TUTOR_WARMUP_REPEAT_PROBE="${AI_TUTOR_WARMUP_REPEAT_PROBE:-0}"', startup)
 
 
@@ -242,7 +240,6 @@ class FakeResponse(io.BytesIO):
         return False
 
 
-@unittest.skipUnless(NOTEBOOK_PATH.exists(), "Colab notebook not present")
 class GatewayCheckTests(unittest.TestCase):
     TUNNEL = "https://quiet-river-1234.trycloudflare.com"
     GATEWAY = "https://ai-tutor-gateway.quoctrung121212.workers.dev"

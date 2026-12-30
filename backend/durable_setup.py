@@ -1,4 +1,4 @@
-"""Startup check and setup for durable deployments (run by deployment/start_kaggle.sh).
+"""Startup check and setup for durable deployments (run by deployment/start_colab.sh).
 
     python -m backend.durable_setup
 

@@ -113,7 +113,7 @@ class SizingTests(unittest.TestCase):
         self.assertLess(worst_prompt_tokens + quiz_units.QUIZ_MAX_NEW_TOKENS, quiz_units.QUIZ_NUM_CTX)
 
     def test_the_whole_pipeline_has_a_wall_clock_budget_inside_the_reverse_proxy_limit(self):
-        proxy_limit = 600  # deployment/nginx.kaggle.conf: proxy_read_timeout for /api/
+        proxy_limit = 600  # deployment/nginx.conf: proxy_read_timeout for /api/
         self.assertLess(quiz_units.QUIZ_TOTAL_DEADLINE_S, proxy_limit)
         self.assertLess(quiz_units.QUIZ_FIRST_CALL_DEADLINE_S, quiz_units.QUIZ_TOTAL_DEADLINE_S)
         self.assertLessEqual(quiz_units.QUIZ_FOLLOWUP_DEADLINE_S, quiz_units.QUIZ_FIRST_CALL_DEADLINE_S)

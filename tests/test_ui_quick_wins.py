@@ -143,7 +143,7 @@ def free_port() -> int:
 
 @unittest.skipUnless(shutil.which("node"), "Node.js is not installed")
 class FrontendServerCacheTests(unittest.TestCase):
-    """The deployed frontend (deployment/start_kaggle.sh runs `node server.js` behind nginx) must
+    """The deployed frontend (deployment/start_colab.sh runs `node server.js` behind nginx) must
     never let a browser or proxy keep an old page or script after a redeploy."""
 
     def test_page_and_scripts_are_served_no_store(self):

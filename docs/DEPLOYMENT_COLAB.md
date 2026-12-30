@@ -1,12 +1,12 @@
 # Triển khai AI Tutor trên Google Colab
 
 Google Colab là môi trường triển khai chính thức. Notebook:
-[`AI_Tutor_Colab_Demo (1).ipynb`](<../AI_Tutor_Colab_Demo (1).ipynb>). Triển khai trên Kaggle đã ngừng;
-notebook và hướng dẫn cũ còn trong lịch sử Git (tag `thesis-evaluated`).
+[`AI_Tutor_Colab.ipynb`](../AI_Tutor_Colab.ipynb). Triển khai trên Kaggle đã ngừng; notebook và hướng dẫn
+cũ còn trong lịch sử Git (tag `thesis-evaluated`).
 
-Một số tên vẫn chứa chữ "kaggle" (`deployment/start_kaggle.sh`, `deployment/nginx.kaggle.conf`,
-`/kaggle/working`) nhưng **đang được Colab sử dụng**. Không đổi `/kaggle/working/AI_Tutor2`: đường dẫn
-tuyệt đối của tài liệu được lưu trong cơ sở dữ liệu.
+- Không đổi `/kaggle/working/AI_Tutor2` dù tên có chữ "kaggle": đường dẫn tuyệt đối của tài liệu được lưu
+  trong cơ sở dữ liệu.
+- `deployment/start_kaggle.sh` chỉ chuyển tiếp sang `start_colab.sh`, để các bản sao notebook cũ vẫn chạy.
 
 ## 1. Kiến trúc
 
@@ -27,7 +27,7 @@ nginx 127.0.0.1:7860
 - "Permanent AI Tutor URL (verified)" chỉ được in khi URL Worker trả về đúng instance id đó. Workers KV
   có độ trễ lan truyền khoảng 60 giây.
 - Mã nguồn Cloudflare Worker **không** nằm trong repository này; notebook chỉ cập nhật KV.
-- UI và API cùng origin. Giới hạn upload là 100 MB, timeout 600 giây (`deployment/nginx.kaggle.conf`).
+- UI và API cùng origin. Giới hạn upload là 100 MB, timeout 600 giây (`deployment/nginx.conf`).
 
 ## 2. Colab Secrets
 
@@ -49,14 +49,14 @@ Tất cả đều tuỳ chọn: thiếu secret nào thì chỉ tính năng tươ
 Khi Run All lại trong cùng runtime, các bước không đổi (cài đặt, kéo model, khởi động service) được bỏ
 qua. Đặt `FORCE_RESTART = True` để buộc khởi động lại.
 
-`start_kaggle.sh` kiểm tra chế độ lưu trữ, chạy Ollama, kéo và warm model mặc định cùng `bge-m3`, kiểm
+`start_colab.sh` kiểm tra chế độ lưu trữ, chạy Ollama, kéo và warm model mặc định cùng `bge-m3`, kiểm
 tra embedding marker của Chroma, index tăng dần `data/`, khởi động Uvicorn, Node và nginx, rồi kiểm tra
 `/api/health`. Trong lúc đó Qwen được warm song song.
 
 ## 4. Model
 
 - Năm model cho người dùng chọn: `qwen-2.5-7b` (mặc định), `gemma3-12b`, `llama3.1-8b`, `mistral-7b`,
-  `phi3.5-mini`. Cell cấu hình chỉ ghi Qwen; `start_kaggle.sh` tự thêm bốn model còn lại.
+  `phi3.5-mini`. Cell cấu hình chỉ ghi Qwen; `start_colab.sh` tự thêm bốn model còn lại.
 - Chỉ Qwen và `bge-m3` được kéo khi khởi động. Các model khác được kéo khi dùng lần đầu.
   `PRELOAD_ALL_MODELS = True` chỉ dành cho benchmark.
 - `AI_TUTOR_VISION = "auto"` đọc hình trong PDF bằng `qwen2.5vl:3b` khi có GPU. Kéo lỗi thì dùng OCR.

@@ -1,4 +1,4 @@
-"""Startup critical path: overlapped model warmup and vision pull in start_kaggle.sh (the startup script
+"""Startup critical path: overlapped model warmup and vision pull in start_colab.sh (the startup script
 the Colab notebook runs), and the notebook's parallel dependency installs, service timing and cell order.
 The notebook's Drive persistence and Cloudflare cells: test_colab_persistence.py, test_colab_startup.py.
 
@@ -22,8 +22,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).parents[1]
-STARTUP = (ROOT / "deployment" / "start_kaggle.sh").read_text(encoding="utf-8")
-NOTEBOOK = json.loads((ROOT / "AI_Tutor_Colab_Demo (1).ipynb").read_text(encoding="utf-8"))
+STARTUP = (ROOT / "deployment" / "start_colab.sh").read_text(encoding="utf-8")
+NOTEBOOK = json.loads((ROOT / "AI_Tutor_Colab.ipynb").read_text(encoding="utf-8"))
 QWEN = "hf.co/bartowski/Qwen2.5-7B-Instruct-GGUF:Q4_K_M"
 BASH = shutil.which("bash")
 
@@ -381,7 +381,7 @@ class StartupScriptOrderTests(unittest.TestCase):
     def test_chat_warmup_is_awaited_after_the_public_gateway_check_and_before_the_summary(self):
         start = STARTUP.index("\nstart_model_warmup\n")
         self.assertLess(STARTUP.index('log_timing "model pulls (total)"'), start)
-        self.assertLess(start, STARTUP.index("prepare_kaggle_chroma\n", start))
+        self.assertLess(start, STARTUP.index("prepare_chroma\n", start))
         finish = STARTUP.index("\nfinish_model_warmup\n")
         self.assertLess(STARTUP.index('assert_health_models "http://127.0.0.1:$PUBLIC_PORT/api/health"'), finish)
         self.assertLess(finish, STARTUP.index('log "All services are running"'))
@@ -403,7 +403,7 @@ class StartupScriptOrderTests(unittest.TestCase):
         self.assertLess(verified, published)
         self.assertLess(published, STARTUP.index("\nfinish_model_warmup\n"))
         # nginx sends it on every /api/ response; the glob lets nginx start without the file.
-        conf = (ROOT / "deployment" / "nginx.kaggle.conf").read_text(encoding="utf-8")
+        conf = (ROOT / "deployment" / "nginx.conf").read_text(encoding="utf-8")
         api = conf[conf.index("location /api/ {"):conf.index("location / {")]
         self.assertIn("include /kaggle/working/ai-tutor-runtime/nginx-instance*.conf;", api)
 
@@ -571,11 +571,35 @@ class ServicesCellTimingTests(unittest.TestCase):
         self.assertAlmostEqual(timings["ollama/models"], 5 + 5 + 50 + 30)
         self.assertAlmostEqual(timings["indexing/app startup"], 5 + 5 + 35 + 5 - 30)
 
+    def started_script(self, *scripts):
+        """The command the services cell runs in a checkout that holds `scripts`."""
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        deployment = tmp / "project" / "deployment"
+        deployment.mkdir(parents=True)
+        for name in scripts:
+            (deployment / name).write_text("")
+        source = SERVICES_CELL.replace('"/kaggle/working/ai-tutor-runtime"', repr((tmp / "runtime").as_posix()))
+        namespace = notebook_namespace(PROJECT_ROOT=(tmp / "project").as_posix(), LECTURE_INPUT_DIR="", APP_ENV={},
+                                       FORCE_RESTART=True, wait_for_state_restore=lambda: None)
+        process = types.SimpleNamespace(stdout=iter(()), wait=lambda: 0)
+        with patch("subprocess.Popen", return_value=process) as popen, capture(), \
+                patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, stdout="abc\n")):
+            exec(compile(source, "services-cell", "exec"), namespace)
+        program, script = popen.call_args.args[0]
+        self.assertEqual((program, Path(script).parent), ("bash", deployment))
+        return Path(script).name
+
+    def test_the_notebook_runs_the_renamed_script_and_still_starts_an_older_checkout(self):
+        self.assertEqual(self.started_script("start_colab.sh", "start_kaggle.sh"), "start_colab.sh")
+        self.assertEqual(self.started_script("start_kaggle.sh"), "start_kaggle.sh")
+
     def test_a_warm_run_without_a_chat_wait_line_ignores_an_older_value(self):
         source = SERVICES_CELL
         # The wait is read from this run's own output, never from STARTUP_TIMINGS left by an earlier run.
         self.assertIn("chat_warmup_wait = 0.0", source)
-        self.assertNotIn('STARTUP_TIMINGS.get("start_kaggle > wait for chat warmup"', source)
+        self.assertIn('STARTUP_TIMINGS[f"start_colab > {timing_match.group(1)}"]', source)
+        self.assertNotIn('STARTUP_TIMINGS.get("start_colab > wait for chat warmup"', source)
 
 
 class NotebookStructureTests(unittest.TestCase):

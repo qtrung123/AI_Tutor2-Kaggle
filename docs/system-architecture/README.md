@@ -20,7 +20,7 @@ calls and LLM calls), see the 27 diagrams in [`../simple-flows/`](../simple-flow
 | Layer | Component | Facts from the code |
 | --- | --- | --- |
 | Client | Learner's web browser | Vanilla JS, with no framework or bundler. All requests send the session cookie (`frontend/js/api.js`). |
-| Gateway (Colab only) | Cloudflare Worker → Cloudflare Quick Tunnel → nginx :7860 | Learners use one permanent Worker URL (`*.workers.dev`). The Worker proxies each request to the origin stored in Workers KV (`ORIGIN_URL`). On every start, the notebook creates a new `*.trycloudflare.com` quick tunnel to nginx and writes its URL to KV through the Cloudflare API after the tunnel has passed its health check (`AI_Tutor_Colab_Demo (1).ipynb`). nginx sends `/api/*` to FastAPI :8000 and `/` to Node :3000, so the UI and the API share one origin. Its upload limit is 100 MB and its timeouts are 600 s (`deployment/nginx.kaggle.conf`). |
+| Gateway (Colab only) | Cloudflare Worker → Cloudflare Quick Tunnel → nginx :7860 | Learners use one permanent Worker URL (`*.workers.dev`). The Worker proxies each request to the origin stored in Workers KV (`ORIGIN_URL`). On every start, the notebook creates a new `*.trycloudflare.com` quick tunnel to nginx and writes its URL to KV through the Cloudflare API after the tunnel has passed its health check (`AI_Tutor_Colab.ipynb`). nginx sends `/api/*` to FastAPI :8000 and `/` to Node :3000, so the UI and the API share one origin. Its upload limit is 100 MB and its timeouts are 600 s (`deployment/nginx.conf`). |
 | Frontend | Node.js `frontend/server.js` :3000 | Serves the static files and `/app-config.js`, which sets `API_BASE_URL`: `""` on Colab, `http://127.0.0.1:8000` locally. |
 | Backend | FastAPI + Uvicorn :8000, one worker | `backend/api/*` routers resolve the cookie to an `owner_id` (`deps.py`). `*_service.py` holds the business logic: RAG chat, ingestion and topic extraction, background summary jobs, flashcards, quiz and mastery, and the deterministic planner. `*_store.py`, `db.py` and `vector_store.py` handle persistence. Indexing uses an in-process lock, which relies on the single worker. |
 | AI inference | Ollama :11434 (GPU on Colab) | Qwen2.5-7B-Instruct Q4_K_M is the default for every generation feature. Gemma 3 12B is pulled only when a learner first selects it (`model_registry.py`). BGE-M3 provides all embeddings (1024-d). An optional vLLM server (:8001, `LLM_BACKEND=vllm`) can serve Qwen chat instead; embeddings stay on Ollama. |
@@ -41,10 +41,10 @@ configurations are:
 | Profile | How it starts | Browser path | Storage | Persistence across restarts |
 | --- | --- | --- | --- | --- |
 | **1. Local development** | `uvicorn backend.main:app --port 8000` + `npm start` (frontend) + local Ollama | Browser → Node :3000 for the UI, then directly to FastAPI :8000 for `/api` (cross-origin, allowed by CORS) | Profile A by default (an optional `DATABASE_URL` in `.env.local` switches to profile B) | The local disk |
-| **2. Google Colab, SQLite mode (active deployment)** | `AI_Tutor_Colab_Demo (1).ipynb` → `deployment/start_kaggle.sh`, with `AI_TUTOR_ALLOW_SQLITE=1` set in the notebook | Cloudflare Worker (permanent URL) → Cloudflare Quick Tunnel → nginx :7860 | Profile A in `/kaggle/working`, which is lost when the session ends | `data/` and `vectorstore/` are snapshotted to Google Drive (restored at start, saved about every 10 min, plus a manual `SAVE_STATE_NOW` backup) |
-| **3. Durable mode (optional)** | `start_kaggle.sh` without `AI_TUTOR_ALLOW_SQLITE`, plus the secrets `DATABASE_URL`, `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` | A public tunnel to nginx :7860 | Profile B (Supabase) | Built in; the runtime disk is only a cache |
+| **2. Google Colab, SQLite mode (active deployment)** | `AI_Tutor_Colab.ipynb` → `deployment/start_colab.sh`, with `AI_TUTOR_ALLOW_SQLITE=1` set in the notebook | Cloudflare Worker (permanent URL) → Cloudflare Quick Tunnel → nginx :7860 | Profile A in `/kaggle/working`, which is lost when the session ends | `data/` and `vectorstore/` are snapshotted to Google Drive (restored at start, saved about every 10 min, plus a manual `SAVE_STATE_NOW` backup) |
+| **3. Durable mode (optional)** | `start_colab.sh` without `AI_TUTOR_ALLOW_SQLITE`, plus the secrets `DATABASE_URL`, `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` | A public tunnel to nginx :7860 | Profile B (Supabase) | Built in; the runtime disk is only a cache |
 
-In profiles 2 and 3, `start_kaggle.sh` runs these steps in order:
+In profiles 2 and 3, `start_colab.sh` runs these steps in order:
 
 1. Storage check. Without `DATABASE_URL` the script stops, unless `AI_TUTOR_ALLOW_SQLITE=1` is set;
    it never falls back to SQLite silently. With `DATABASE_URL`, `backend.durable_setup` checks the
@@ -74,7 +74,7 @@ a landscape page or a slide.
 ## Notes
 
 - **The tunnel and the storage mode are independent.** The notebook runs
-  `start_kaggle.sh`, and only `AI_TUTOR_ALLOW_SQLITE` / `DATABASE_URL` choose the storage mode.
+  `start_colab.sh`, and only `AI_TUTOR_ALLOW_SQLITE` / `DATABASE_URL` choose the storage mode.
   The Colab notebook hard-codes SQLite mode.
 - **The Cloudflare Worker's source code is not in this repository.** Its behavior (proxy to the
   KV `ORIGIN_URL`) is documented from the notebook code and from

@@ -61,7 +61,7 @@ CHAT_MODEL = os.getenv("OLLAMA_CHAT_MODEL", "hf.co/bartowski/Qwen2.5-7B-Instruct
 # Comma-separated allowlist: which models the Study Session selector offers/resolves (never which
 # models are pulled at Kaggle startup - only Qwen, the default, is pulled/warmed there; every other
 # configured model here is pulled lazily on first use, see backend/model_registry.py and
-# deployment/start_kaggle.sh). Existing OLLAMA_CHAT_MODEL deployments continue to expose one model.
+# deployment/start_colab.sh). Existing OLLAMA_CHAT_MODEL deployments continue to expose one model.
 # vLLM serves Qwen 2.5 7B only, so the other models are not offered there.
 _DEFAULT_GENERATION_MODELS = (
     "qwen-2.5-7b" if LLM_BACKEND == "vllm" else "qwen-2.5-7b,gemma3-12b,llama3.1-8b,mistral-7b,phi3.5-mini"
@@ -77,7 +77,7 @@ QUIZ_VALIDATION_MODEL = os.getenv("QUIZ_VALIDATION_MODEL", CHAT_MODEL)
 # - CHAT_NUM_CTX matches the live Quiz window (backend/quiz_units.QUIZ_NUM_CTX) and the first
 #   Flashcards tier, so moving between Chat, Quiz and Flashcards keeps Qwen loaded.
 # - GENERATION_KEEP_ALIVE is sent by Chat, Quiz, Summary and Flashcards (so it
-#   holds without the Kaggle server default too); deployment/start_kaggle.sh also makes it Ollama's
+#   holds without the Kaggle server default too); deployment/start_colab.sh also makes it Ollama's
 #   server default (OLLAMA_KEEP_ALIVE) for calls that set none, and warms Qwen with both values.
 # - Summary (32768) and a large Flashcards prompt (32768 tier) deliberately use a bigger window than
 #   Chat/Quiz (16384), so they reload Qwen once at that size; nothing on a live path uses keep_alive=0.
@@ -91,7 +91,7 @@ CHAT_MAX_TOKENS = int(os.getenv("AI_TUTOR_CHAT_MAX_TOKENS", "1024"))
 GENERATION_KEEP_ALIVE = os.getenv("AI_TUTOR_GENERATION_KEEP_ALIVE", "30m")
 # Sequential model switching for a small GPU (a 15 GB T4): before a generation model is first loaded,
 # the other generation models Ollama still holds are unloaded (never bge-m3 or the Vision model), see
-# backend/model_registry.release_other_generation_models. deployment/start_kaggle.sh turns it on;
+# backend/model_registry.release_other_generation_models. deployment/start_colab.sh turns it on;
 # off by default so a local or larger-GPU setup keeps Ollama's own residency unchanged.
 GENERATION_MODEL_EXCLUSIVE = os.getenv("AI_TUTOR_EXCLUSIVE_GENERATION_MODEL", "false").lower() in {"1", "true", "yes", "on"}
 QUIZ_SEMANTIC_VALIDATION_ENABLED = os.getenv(

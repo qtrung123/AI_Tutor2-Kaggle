@@ -1,4 +1,4 @@
-"""Google Drive persistence of the Colab launcher (state cell of AI_Tutor_Colab_Demo (1).ipynb).
+"""Google Drive persistence of the Colab launcher (state cell of AI_Tutor_Colab.ipynb).
 
 The real cell source runs against temporary folders and real SQLite databases; Google Drive is a plain
 temporary directory. Nothing here reads or writes a real backup."""
@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 from backend import conversation_store, indexed_document_store, study_planner_store, subject_store
 from planner_fixtures import PlannerDatabaseMixin
-from test_colab_startup import NOTEBOOK_PATH, STATE_CELL, capture, cell, timed_namespace
+from test_colab_startup import STATE_CELL, capture, cell, timed_namespace
 
 MANIFEST = ".ai-tutor-snapshot.json"
 
@@ -98,7 +98,6 @@ class Runtime:
                 (self.project / "vectorstore" / "segment" / "index.bin").read_text()}
 
 
-@unittest.skipUnless(NOTEBOOK_PATH.exists(), "Colab notebook not present")
 class PersistenceTestCase(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())

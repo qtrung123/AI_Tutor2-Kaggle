@@ -6,7 +6,7 @@ from those files (with citations), study with generated summaries, flashcards an
 a schedule that adapts to their deadlines, availability and quiz results.
 
 The language, embedding and vision models are open models served by [Ollama](https://ollama.com),
-locally or on a Kaggle GPU. No cloud AI API is required.
+locally or on a Google Colab GPU. No cloud AI API is required.
 
 ## Key features
 
@@ -56,7 +56,7 @@ locally or on a Kaggle GPU. No cloud AI API is required.
 | Vector store | ChromaDB (local), or pgvector on PostgreSQL |
 | Database | SQLite (default), or PostgreSQL/Supabase in durable mode |
 | Document processing | pypdf, pypdfium2, RapidOCR |
-| Deployment | Kaggle notebook, nginx, Cloudflare Worker and Quick Tunnel |
+| Deployment | Google Colab notebook, nginx, Cloudflare Worker and Quick Tunnel |
 
 ## Architecture
 
@@ -174,7 +174,7 @@ deployment/             Startup, nginx and database status scripts (used on Cola
 docs/                   Architecture and flow diagrams
 tests/                  pytest suite
 config.py               Paths, models and settings
-AI_Tutor_Colab_Demo (1).ipynb        Google Colab notebook
+AI_Tutor_Colab.ipynb    Google Colab notebook
 ```
 
 ## Troubleshooting

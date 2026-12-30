@@ -11,7 +11,7 @@ from frontend_source import frontend_script_text
 
 
 ROOT = Path(__file__).parents[1]
-NOTEBOOK_PATH = ROOT / "AI_Tutor_Colab_Demo (1).ipynb"
+NOTEBOOK_PATH = ROOT / "AI_Tutor_Colab.ipynb"
 DEEPSEEK_REF = "hf.co/bartowski/DeepSeek-R1-Distill-Qwen-14B-GGUF:Q4_K_M"
 FIVE_MODELS = ("qwen-2.5-7b", "gemma3-12b", "llama3.1-8b", "mistral-7b", "phi3.5-mini")
 
@@ -52,7 +52,7 @@ class ModelRegistryTests(unittest.TestCase):
             )
 
     def test_startup_completes_the_notebook_allowlist_to_the_five_models(self):
-        startup = (ROOT / "deployment" / "start_kaggle.sh").read_text(encoding="utf-8")
+        startup = (ROOT / "deployment" / "start_colab.sh").read_text(encoding="utf-8")
         notebook = NOTEBOOK_PATH.read_text(encoding="utf-8")
 
         self.assertIn("for required_model_id in qwen-2.5-7b gemma3-12b llama3.1-8b mistral-7b phi3.5-mini; do", startup)
@@ -170,7 +170,7 @@ class ModelRegistryTests(unittest.TestCase):
 
     def test_quiz_calls_disable_reasoning_and_share_the_chat_residency(self):
         quiz = (ROOT / "backend" / "quiz_service.py").read_text(encoding="utf-8")
-        startup = (ROOT / "deployment" / "start_kaggle.sh").read_text(encoding="utf-8")
+        startup = (ROOT / "deployment" / "start_colab.sh").read_text(encoding="utf-8")
 
         # Live pipeline only (single-choice calls; fill_blank needs no call). The legacy V2 engines are gone.
         self.assertFalse((ROOT / "backend" / "quiz_legacy_v2.py").exists())
@@ -182,10 +182,10 @@ class ModelRegistryTests(unittest.TestCase):
         self.assertIn('QUIZ_DEFAULT_MODEL="${OLLAMA_QUIZ_DEFAULT_GENERATION_MODEL:-qwen-2.5-7b}"', startup)
 
     def test_startup_pulls_qwen_with_the_hugging_face_mechanism_and_no_qwen3(self):
-        """The Colab notebook configures Qwen2.5-7B (default, hf.co GGUF); start_kaggle.sh supplies the
+        """The Colab notebook configures Qwen2.5-7B (default, hf.co GGUF); start_colab.sh supplies the
         references of the other four. DeepSeek, GLM and Qwen3 are gone from both."""
         import json
-        startup = (ROOT / "deployment" / "start_kaggle.sh").read_text(encoding="utf-8")
+        startup = (ROOT / "deployment" / "start_colab.sh").read_text(encoding="utf-8")
         notebook = NOTEBOOK_PATH.read_text(encoding="utf-8")
         json.loads(notebook)  # the notebook is still valid JSON
         config_cell = "".join(json.loads(notebook)["cells"][1]["source"])
@@ -212,7 +212,7 @@ class ModelRegistryTests(unittest.TestCase):
     def test_gemma_is_not_pulled_unconditionally_at_startup(self):
         """Gemma is configured/offered but lazy: nothing in the unconditional startup path (before
         the opt-in PRELOAD_ALL_MODELS block) pulls or checks it (DeepSeek/GLM are not configured)."""
-        startup = (ROOT / "deployment" / "start_kaggle.sh").read_text(encoding="utf-8")
+        startup = (ROOT / "deployment" / "start_colab.sh").read_text(encoding="utf-8")
         unconditional_startup = startup[
             startup.index('log "Starting Ollama"'):startup.index('if [[ "$PRELOAD_ALL_MODELS"')
         ]
@@ -228,7 +228,7 @@ class ModelRegistryTests(unittest.TestCase):
         """Only Qwen (the startup default) and the embedding model are warmed at startup, both kept
         resident for AI_TUTOR_GENERATION_KEEP_ALIVE (Qwen with the Chat num_ctx); DeepSeek/Gemma/GLM
         are never pulled or warmed here."""
-        startup = (ROOT / "deployment" / "start_kaggle.sh").read_text(encoding="utf-8")
+        startup = (ROOT / "deployment" / "start_colab.sh").read_text(encoding="utf-8")
         body = startup[startup.index("start_model_warmup() {"):startup.index("assert_health_models() {")]
         requests = [line for line in body.splitlines() if '"model": os.environ[' in line]
         self.assertEqual(len(requests), 2)
@@ -299,7 +299,7 @@ class ModelRegistryTests(unittest.TestCase):
     @patch("backend.model_registry.subprocess.run")
     @patch("backend.model_registry._is_installed", return_value=False)
     def test_hf_co_pull_falls_back_to_a_plain_cli_pull_when_insecure_fails(self, _installed, run):
-        """Mirrors start_kaggle.sh's pull_model(): `ollama pull --insecure` can still fail on Kaggle
+        """Mirrors start_colab.sh's pull_model(): `ollama pull --insecure` can still fail on Kaggle
         ("blocked redirect to a different host"); the second, plain `ollama pull` is then tried and,
         if it succeeds, no error reaches the caller."""
         run.side_effect = [

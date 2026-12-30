@@ -14,11 +14,11 @@ the first time it is actually selected and used, via `prepare_generation_model`.
 GLM-4 9B are temporarily inactive (`enabled=False`): never offered, never resolved for new
 generation and never pulled, even if an operator still lists them; their entries stay so artifacts
 generated earlier keep a recognizable model (see `describe_generation_model`). `_pull_model` below pulls it with the same
-Kaggle-safe mechanism as `pull_model()` in deployment/start_kaggle.sh: any `hf.co/*` reference is
+Kaggle-safe mechanism as `pull_model()` in deployment/start_colab.sh: any `hf.co/*` reference is
 pulled with the `ollama` CLI's `--insecure` flag first (Ollama can otherwise refuse the Hugging Face
 -> CDN redirect) and falls back to a plain `ollama pull` if that fails; every other reference
 (official Ollama library models) is pulled directly through the HTTP API. See
-`deployment/start_kaggle.sh` for the startup/preload split.
+`deployment/start_colab.sh` for the startup/preload split.
 """
 import os
 import re
@@ -72,13 +72,13 @@ QWEN_3B_OLLAMA_MODEL = os.getenv(
     "hf.co/Qwen/Qwen2.5-3B-Instruct-GGUF:Q4_K_M",
 )
 # The second chat/Quiz model compared against Qwen2.5-7B: pulled from Hugging Face by Ollama
-# exactly like the Qwen model above (hf.co/<repo>:<quant>, see deployment/start_kaggle.sh).
+# exactly like the Qwen model above (hf.co/<repo>:<quant>, see deployment/start_colab.sh).
 DEEPSEEK_R1_14B_OLLAMA_MODEL = os.getenv(
     "OLLAMA_DEEPSEEK_R1_14B_MODEL",
     "hf.co/bartowski/DeepSeek-R1-Distill-Qwen-14B-GGUF:Q4_K_M",
 )
 # The Qwen3 entries are kept resolvable (but no longer offered in quiz model selection, and no
-# longer configured by the Colab notebook or start_kaggle.sh) so that quizzes generated earlier keep
+# longer configured by the Colab notebook or start_colab.sh) so that quizzes generated earlier keep
 # a readable model name and any external deployment that still sets
 # OLLAMA_GENERATION_MODELS/OLLAMA_QUIZ_DEFAULT_GENERATION_MODEL to qwen3-4b/qwen3-8b keeps working.
 QWEN3_4B_OLLAMA_MODEL = os.getenv(
@@ -230,7 +230,7 @@ def _pull_model(model: str, client: httpx.Client) -> None:
     model-specific handling (DeepSeek included).
 
     A `hf.co/*` reference goes through the exact same Kaggle-safe path as `pull_model()` in
-    deployment/start_kaggle.sh: on Kaggle's Ollama 0.34.2, the HTTP API's `"insecure": true` is not
+    deployment/start_colab.sh: on Kaggle's Ollama 0.34.2, the HTTP API's `"insecure": true` is not
     equivalent to the CLI's `--insecure` flag (Ollama can still refuse the Hugging Face -> CDN
     redirect, "blocked redirect to a different host"), so the real `ollama` CLI is used - `ollama
     pull --insecure <model>` first and, only if that fails, `ollama pull <model>` once more, with no
@@ -289,7 +289,7 @@ def release_other_generation_models(model: str) -> list[str]:
     """Sequential model switching on a small GPU: before `model` is first loaded, ask Ollama to unload
     the OTHER generation models it still holds, so two 7-12B models are never resident together.
 
-    Only when GENERATION_MODEL_EXCLUSIVE is on (deployment/start_kaggle.sh turns it on for the 15 GB T4;
+    Only when GENERATION_MODEL_EXCLUSIVE is on (deployment/start_colab.sh turns it on for the 15 GB T4;
     off by default, so local runs and tests make no extra request) and only on the Ollama backend.
     Nothing happens when `model` is already loaded, so repeated requests to one model never reload it.
     The embedding model and the Vision model are never unloaded. An unload request (empty prompt,

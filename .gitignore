@@ -25,7 +25,7 @@ node_modules/
 npm-debug.log*
 *.gguf
 
-# Kaggle/runtime processes and logs
+# Colab/runtime processes and logs
 ai-tutor-logs/
 ai-tutor-runtime/
 *.pid

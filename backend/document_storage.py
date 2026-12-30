@@ -59,7 +59,7 @@ def _settings() -> tuple[str, str]:
     if not url or not key:
         raise DocumentStorageConfigurationError(
             "Durable document storage needs SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY "
-            "(Kaggle Secrets); refusing to keep uploads only on the temporary local disk."
+            "(environment variables); refusing to keep uploads only on the temporary local disk."
         )
     if not url.startswith("https://") and not url.startswith("http://"):
         raise DocumentStorageConfigurationError("SUPABASE_URL must be the project URL (https://<ref>.supabase.co).")

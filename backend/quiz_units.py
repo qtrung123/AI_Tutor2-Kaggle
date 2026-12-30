@@ -83,7 +83,7 @@ QUIZ_NUM_CTX = 16384
 QUIZ_TOKENS_PER_QUESTION = 260        # quote + question + 4 options + explanation
 QUIZ_MAX_NEW_TOKENS = 6400
 # The HTTP request that triggers generation is cut by the reverse proxy after 600 s
-# (deployment/nginx.kaggle.conf), and the HTTP client's own timeout only measures silence between
+# (deployment/nginx.conf), and the HTTP client's own timeout only measures silence between
 # tokens, so a slow GPU could stream for far longer. The whole pipeline therefore has a wall-clock
 # budget: every call stops streaming at its deadline and keeps every complete question written so
 # far, and a call only starts if QUIZ_MIN_CALL_S is left of QUIZ_TOTAL_DEADLINE_S. When a run is

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Start Qwen 2.5 7B on a local vLLM OpenAI-compatible server for LLM_BACKEND=vllm (Kaggle T4 x2).
-# Called by deployment/start_kaggle.sh only when LLM_BACKEND=vllm; never with the Ollama default.
+# Called by deployment/start_colab.sh only when LLM_BACKEND=vllm; never with the Ollama default.
 # The model is downloaded (first run) and loaded once here, then served at $VLLM_BASE_URL.
 # T4 (compute capability 7.5) has no bfloat16, hence --dtype half.
 set -Eeuo pipefail

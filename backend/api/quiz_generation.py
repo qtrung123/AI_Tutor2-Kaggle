@@ -39,7 +39,7 @@ QUESTION_COUNT_FIELD = Field(default=None, ge=QUIZ_CUSTOM_MIN_QUESTIONS, le=QUIZ
 # recorded here under it, and the frontend polls GET /api/quiz/generation/{id} when the response is lost.
 # A POST repeating an id never starts a second generation: it gets the recorded result (or 409 while it
 # runs). In-process memory is shared by every request because the app runs one uvicorn worker
-# (deployment/start_kaggle.sh); outcomes are kept for GENERATION_TRACKING_TTL_S after they finish.
+# (deployment/start_colab.sh); outcomes are kept for GENERATION_TRACKING_TTL_S after they finish.
 GENERATION_TRACKING_TTL_S = 3600
 GENERATION_IN_PROGRESS = "quiz_generation_in_progress"
 _generation_lock = threading.Lock()

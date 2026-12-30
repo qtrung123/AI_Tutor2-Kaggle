@@ -21,7 +21,7 @@ from backend.quiz_units import QUIZ_NUM_CTX
 from config import CHAT_MAX_TOKENS, CHAT_NUM_CTX, GENERATION_KEEP_ALIVE
 
 ROOT = Path(__file__).parents[1]
-STARTUP = (ROOT / "deployment" / "start_kaggle.sh").read_text(encoding="utf-8")
+STARTUP = (ROOT / "deployment" / "start_colab.sh").read_text(encoding="utf-8")
 QWEN = "hf.co/bartowski/Qwen2.5-7B-Instruct-GGUF:Q4_K_M"
 METADATA = {"load_duration": 2_500_000, "prompt_eval_duration": 640_000_000, "eval_duration": 8_000_000_000,
             "total_duration": 8_700_000_000, "prompt_eval_count": 2150, "eval_count": 240, "done_reason": "stop"}
@@ -131,7 +131,7 @@ class TimingLogTests(unittest.TestCase):
         self.assertEqual(len([line for line in out.getvalue().splitlines() if line.startswith("[llm] call=chat ")]), 1)
 
 
-class KaggleStartupTests(unittest.TestCase):
+class StartupScriptTests(unittest.TestCase):
     def warmup(self):
         return STARTUP[STARTUP.index("start_model_warmup() {"):STARTUP.index("assert_health_models() {")]
 

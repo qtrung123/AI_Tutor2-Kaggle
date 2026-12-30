@@ -64,7 +64,7 @@ class RegistryTests(unittest.TestCase):
                 usable.assert_called_once_with("owner", "doc.pdf", model_id)
 
     def test_startup_offers_all_five_but_pulls_and_warms_only_qwen(self):
-        startup = (ROOT / "deployment" / "start_kaggle.sh").read_text(encoding="utf-8")
+        startup = (ROOT / "deployment" / "start_colab.sh").read_text(encoding="utf-8")
         self.assertIn("for required_model_id in qwen-2.5-7b gemma3-12b llama3.1-8b mistral-7b phi3.5-mini; do", startup)
         unconditional = startup[startup.index('log "Starting Ollama"'):startup.index('if [[ "$PRELOAD_ALL_MODELS"')]
         warmup = startup[startup.index("start_model_warmup() {"):startup.index("assert_health_models() {")]

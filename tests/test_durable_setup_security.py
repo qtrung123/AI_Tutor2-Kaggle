@@ -215,7 +215,7 @@ class LegacyTopicSchemaGuardTests(unittest.TestCase):
         self.assertIn("topic_mastery", str(raised.exception))
         self.assertIn("indexed_documents.topic_schema_version", str(raised.exception))
         self.assertIn("re-upload your PDFs", str(raised.exception))
-        self.assertEqual(durable_setup.main(), 1)   # start_kaggle.sh stops with this message
+        self.assertEqual(durable_setup.main(), 1)   # start_colab.sh stops with this message
         with closing(sqlite3.connect(self.database.path)) as connection:
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM indexed_documents").fetchone()[0], 1)
             self.assertIn("topic_mastery", {row[0] for row in connection.execute(

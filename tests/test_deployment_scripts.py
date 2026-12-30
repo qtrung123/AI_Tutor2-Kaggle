@@ -1,4 +1,4 @@
-"""Shared deployment scripts used by the Colab notebook: portable start_kaggle.sh paths, its
+"""Shared deployment scripts used by the Colab notebook: portable start_colab.sh paths, its
 Chroma guard, and the request-path check used for the Chapter 5 measurements.
 Nothing here needs a GPU, Ollama or network access."""
 import io
@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT))
 
 from deployment import request_path_check  # noqa: E402
 
-STARTUP = (ROOT / "deployment" / "start_kaggle.sh").read_text(encoding="utf-8")
+STARTUP = (ROOT / "deployment" / "start_colab.sh").read_text(encoding="utf-8")
 BASH = shutil.which("bash")
 
 
@@ -37,12 +37,12 @@ def run_bash(script: str, env: dict | None = None, timeout: int = 60) -> subproc
                           env={**base, **(env or {})})
 
 
-class StartKaggleStaysKaggleCompatibleTests(unittest.TestCase):
-    def test_kaggle_paths_are_only_overridable_defaults(self):
+class StartupPathTests(unittest.TestCase):
+    def test_kaggle_working_paths_are_only_overridable_defaults(self):
         for line in STARTUP.splitlines():
             if "/kaggle/working" in line and not line.lstrip().startswith("#"):
                 self.assertRegex(line, r'\$\{[A-Z_]+:-/kaggle/working[^}]*\}', line)
-        self.assertIn('NGINX_CONF="${AI_TUTOR_NGINX_CONF:-$PROJECT_ROOT/deployment/nginx.kaggle.conf}"', STARTUP)
+        self.assertIn('NGINX_CONF="${AI_TUTOR_NGINX_CONF:-$PROJECT_ROOT/deployment/nginx.conf}"', STARTUP)
         self.assertIn('MANAGED_STATE_ROOT="${AI_TUTOR_MANAGED_STATE_ROOT:-/kaggle/working}"', STARTUP)
         self.assertIn('nginx -c "$NGINX_CONF"', STARTUP)
         self.assertIn('nginx -s stop -c "$NGINX_CONF"', STARTUP)
@@ -56,14 +56,14 @@ class StartKaggleStaysKaggleCompatibleTests(unittest.TestCase):
 
 @unittest.skipUnless(BASH, "bash is required")
 class ChromaGuardTests(unittest.TestCase):
-    """prepare_kaggle_chroma with a configurable managed root (Kaggle default: /kaggle/working)."""
+    """prepare_chroma with a configurable managed root (Kaggle default: /kaggle/working)."""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         helpers = STARTUP[STARTUP.index("log() {"):STARTUP.index('stage_started="$(now)"')]
-        guard = STARTUP[STARTUP.index("prepare_kaggle_chroma() {"):STARTUP.index("# Ollama's own breakdown")]
-        (self.tmp / "harness.sh").write_text("\n".join(["set -Eeuo pipefail", helpers, guard, "prepare_kaggle_chroma",
+        guard = STARTUP[STARTUP.index("prepare_chroma() {"):STARTUP.index("# Ollama's own breakdown")]
+        (self.tmp / "harness.sh").write_text("\n".join(["set -Eeuo pipefail", helpers, guard, "prepare_chroma",
                                                        "echo HARNESS_DONE"]), encoding="utf-8", newline="\n")
 
     def run_guard(self, vectorstore: Path, root: Path, marker: str | None = None):
@@ -101,9 +101,55 @@ class ChromaGuardTests(unittest.TestCase):
 
 @unittest.skipUnless(BASH, "bash is required")
 class StartupScriptParsesTests(unittest.TestCase):
-    def test_start_kaggle_parses(self):
-        result = subprocess.run([BASH, "-n", posix(ROOT / "deployment" / "start_kaggle.sh")], capture_output=True, text=True)
+    def test_startup_scripts_parse(self):
+        for name in ("start_colab.sh", "start_kaggle.sh", "start_vllm.sh"):
+            with self.subTest(script=name):
+                result = subprocess.run([BASH, "-n", posix(ROOT / "deployment" / name)], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+
+@unittest.skipUnless(BASH, "bash is required")
+class OldNotebookCompatibilityTests(unittest.TestCase):
+    """Copies of the notebook saved before the rename run `bash <project>/deployment/start_kaggle.sh`."""
+
+    def run_old_name(self, startup_body, *args, **env):
+        """The real start_kaggle.sh next to a stand-in for start_colab.sh, called as those notebooks do."""
+        project = Path(tempfile.mkdtemp()) / "project with space"
+        self.addCleanup(shutil.rmtree, project.parent, ignore_errors=True)
+        (project / "deployment").mkdir(parents=True)
+        shutil.copy(ROOT / "deployment" / "start_kaggle.sh", project / "deployment")
+        (project / "deployment" / "start_colab.sh").write_text(startup_body, encoding="utf-8", newline="\n")
+        return subprocess.run([BASH, posix(project / "deployment" / "start_kaggle.sh"), *args], cwd=project,
+                              capture_output=True, text=True, timeout=60, env={**os.environ, **env})
+
+    def test_arguments_environment_output_and_directory_pass_through(self):
+        result = self.run_old_name('printf "[%s]" "$@"; echo; echo "$OLLAMA_CHAT_MODEL"; basename "$PWD"; echo problem >&2\n',
+                                   "one", "two words", "", OLLAMA_CHAT_MODEL="hf.co/some/model:Q4")
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["[one][two words][]", "hf.co/some/model:Q4", "project with space"])
+        self.assertEqual(result.stderr.strip(), "problem")
+
+    def test_exit_codes_pass_through(self):
+        for code in (0, 1, 37):
+            with self.subTest(code=code):
+                self.assertEqual(self.run_old_name(f"exit {code}\n").returncode, code)
+
+    def test_it_only_forwards_and_replaces_its_own_process(self):
+        """exec: stopping the process the notebook started stops the real script, not a wrapper around it."""
+        lines = (ROOT / "deployment" / "start_kaggle.sh").read_text(encoding="utf-8").splitlines()
+        code = [line for line in lines if line and not line.startswith("#")]
+        self.assertEqual(code, ['exec bash "$(dirname "${BASH_SOURCE[0]}")/start_colab.sh" "$@"'])
+
+    def test_the_output_older_notebooks_parse_is_still_printed(self):
+        """Their services cell splits the startup time with these lines of the script."""
+        for marker in ("Chroma embedding marker", "Initialized Chroma", "WARNING: Embedding model",
+                       "Incrementally indexing", "Starting FastAPI", 'log_timing "wait for chat warmup"',
+                       'printf "[timing] %s: %.1fs\\n"'):
+            self.assertIn(marker, STARTUP)
+
+    def test_the_nginx_config_the_startup_script_uses_exists(self):
+        self.assertTrue((ROOT / "deployment" / "nginx.conf").is_file())
+        self.assertFalse((ROOT / "deployment" / "nginx.kaggle.conf").exists())
 
 
 class FakeResponse(io.BytesIO):
