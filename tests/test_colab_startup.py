@@ -31,8 +31,8 @@ def cell(cell_id: str) -> str:
     return "".join(match["source"])
 
 
-STATE_CELL, SERVICES_CELL, EARLY_TUNNEL_CELL, CLOUDFLARE_CELL, TIMING_CELL = (
-    "57fe69ec", "b57020be", "3f1c2a7e", "57b57f91", "168f3c96")
+STATE_CELL, SERVICES_CELL, EARLY_TUNNEL_CELL, CLOUDFLARE_CELL, TIMING_CELL, TESTS_CELL = (
+    "57fe69ec", "b57020be", "3f1c2a7e", "57b57f91", "168f3c96", "9076d7d3")
 
 
 @contextmanager
@@ -382,6 +382,33 @@ class GatewayCheckTests(unittest.TestCase):
         self.assertFalse(namespace["GATEWAY_READY"])
         self.assertIn("another instance id", self.output)
         self.assertIn("the existing deployment keeps the gateway", self.output)
+
+
+class TestsCellTests(unittest.TestCase):
+    """The optional tests cell: pytest (so tests/conftest.py isolates the data paths), without the launcher's
+    settings, secrets or database."""
+
+    def run_cell(self, quick_start):
+        environment = {"PATH": "/usr/bin", "HOME": "/root", "LLM_BACKEND": "ollama", "OLLAMA_MODELS": "/cache",
+                       "OLLAMA_GENERATION_MODELS": "qwen-2.5-7b", "AI_TUTOR_DATABASE_PATH": "/live/data/conversations.db",
+                       "AI_TUTOR_ALLOW_SQLITE": "1", "DATABASE_URL": "postgresql://live", "SUPABASE_URL": "https://live",
+                       "GOOGLE_CLIENT_SECRET": "secret"}
+        namespace = {"QUICK_START": quick_start, "PROJECT_ROOT": "/kaggle/working/AI_Tutor2",
+                     "APP_ENV": {"LLM_BACKEND": "ollama", "OLLAMA_GENERATION_MODELS": "qwen-2.5-7b"},
+                     "SECRET_KEYS": ["GOOGLE_CLIENT_SECRET"]}
+        with patch.dict("os.environ", environment, clear=True), patch("subprocess.run") as run, capture():
+            exec(compile(cell(TESTS_CELL), "tests-cell", "exec"), namespace)
+        return run.call_args_list
+
+    def test_runs_pytest_without_the_live_settings_or_secrets(self):
+        [call] = self.run_cell(quick_start=False)
+        self.assertEqual(call.args[0][1:4], ["-m", "pytest", "tests"])
+        self.assertEqual(call.kwargs["cwd"], "/kaggle/working/AI_Tutor2")
+        self.assertTrue(call.kwargs["check"])
+        self.assertEqual(call.kwargs["env"], {"PATH": "/usr/bin", "HOME": "/root"})
+
+    def test_normal_run_all_skips_the_tests(self):
+        self.assertEqual(self.run_cell(quick_start=True), [])
 
 
 if __name__ == "__main__":
