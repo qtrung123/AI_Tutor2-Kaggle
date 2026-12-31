@@ -95,3 +95,17 @@ mode. To enable it, remove `AI_TUTOR_ALLOW_SQLITE` from `APP_ENV`, and add `DATA
 - Existing SQLite data is not migrated.
 - `python -m deployment.db_status --email <account>` prints the stored record counts, to compare before and
   after a restart.
+
+## 7. Verification status
+
+Live check on 31 December 2026: commit `54664f1`, Tesla T4, one session.
+
+| Check | Result |
+| --- | --- |
+| Startup, permanent URL and five models offered | Passed |
+| Existing snapshot restored from Google Drive, database integrity | Passed |
+| Original files of all indexed documents present | Failed for 3 of 9 documents. All three belong to accounts other than the final evaluation account, whose five documents are complete. The files were already missing from the snapshot. |
+| New data saved, runtime deleted, data restored | **Not verified on the final version** |
+
+The automated tests cover saving and restoring with simulated Drive folders, including interrupted saves. They
+do not replace the last check in a real Colab runtime.
